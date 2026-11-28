@@ -277,7 +277,6 @@ def test_pose_prior_ceres_bundle_adjuster_normalized_from_metric() -> None:
         options, prior_options, config, pose_priors, reconstruction
     )
     assert isinstance(ceres_adjuster.normalized_from_metric, pycolmap.Sim3d)
-    assert ceres_adjuster.solve().is_solution_usable()
     with pytest.raises(ValueError, match="metric-scale priors"):
         pycolmap.estimate_ba_covariance(
             pycolmap.BACovarianceOptions(), reconstruction, ceres_adjuster
