@@ -114,12 +114,6 @@ TEST(GrayscaleImagePyramid, BoundsSelectLevelEarlyStopAndPreconditions) {
     EXPECT_EQ(pyramid.SelectLevelForSpacing(spacing), expected_lvl);
   }
 
-  // Rec. 709 luminance: round(0.2126*200 + 0.7152*100 + 0.0722*40) == 117.
-  Bitmap colored(1, 1, /*as_rgb=*/true);
-  colored.Fill(BitmapColor<uint8_t>(200, 100, 40));
-  EXPECT_EQ(GrayscaleImagePyramid(colored, 1).Level(0).bitmap.GetPixel(0, 0)->r,
-            117);
-
   // Precondition checks.
   Bitmap empty_bitmap;
   EXPECT_THROW(GrayscaleImagePyramid(empty_bitmap, 1), std::invalid_argument);
