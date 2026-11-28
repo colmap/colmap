@@ -437,11 +437,8 @@ Point3D* FindPoint3DInProblem(const Point2D& point2D,
   return &point3D;
 }
 
-std::vector<PosePrior> FilterPosePriorsInProblem(
-    std::vector<PosePrior> pose_priors,
-    const BundleAdjustmentConfig& config,
-    const Eigen::Vector3d& position_stddev,
-    const bool overwrite_position_covariance) {
+std::vector<PosePrior> FilterPosePriorsInConfig(
+    std::vector<PosePrior> pose_priors, const BundleAdjustmentConfig& config) {
   pose_priors.erase(
       std::remove_if(pose_priors.begin(),
                      pose_priors.end(),
@@ -452,9 +449,6 @@ std::vector<PosePrior> FilterPosePriorsInProblem(
                               !config.HasImage(pose_prior.corr_data_id.id);
                      }),
       pose_priors.end());
-
-  SetPosePriorPositionCovariances(
-      position_stddev, overwrite_position_covariance, pose_priors);
   return pose_priors;
 }
 
@@ -776,11 +770,11 @@ class PosePriorBundleAdjuster : public CeresBundleAdjuster {
 
     THROW_CHECK(prior_options.Check());
 
-    pose_priors = FilterPosePriorsInProblem(
-        std::move(pose_priors),
-        config_,
+    pose_priors = FilterPosePriorsInConfig(std::move(pose_priors), config_);
+    SetPosePriorPositionCovariances(
         Eigen::Vector3d::Constant(prior_options.prior_position_fallback_stddev),
-        /*overwrite_position_covariance=*/false);
+        /*overwrite=*/false,
+        pose_priors);
 
     const bool use_prior_position =
         pose_priors.size() >= 3 &&
