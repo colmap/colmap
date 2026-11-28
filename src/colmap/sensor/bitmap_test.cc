@@ -461,6 +461,8 @@ TEST(Bitmap, InterpolateBilinearOutOfBounds) {
   EXPECT_FALSE(bitmap.InterpolateBilinear(-0.5, 5.0).has_value());
   // Negative y: y0=-1 < 0
   EXPECT_FALSE(bitmap.InterpolateBilinear(5.0, -0.5).has_value());
+  // Empty bitmap
+  EXPECT_FALSE(Bitmap().InterpolateBilinear(0.0, 0.0).has_value());
 }
 
 TEST(Bitmap, RescaleRGB) {

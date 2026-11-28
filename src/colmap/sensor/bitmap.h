@@ -375,9 +375,10 @@ std::optional<BitmapColor<float>> Bitmap::InterpolateBilinear(
     return std::nullopt;
   }
 
-  if (!IsRGB() || !IsValidBilinearCoord(x, y)) {
+  if (!IsValidBilinearCoord(x, y)) {
     return std::nullopt;
   }
+  THROW_CHECK(IsRGB());
 
   const int x0 = static_cast<int>(x);
   const int y0 = static_cast<int>(y);
