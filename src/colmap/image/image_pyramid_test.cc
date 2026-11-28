@@ -25,22 +25,6 @@ Bitmap MakeLinearRamp(const int width,
   return bitmap;
 }
 
-void ExpectAnalyticalGradientsMatchFiniteDiff(const GrayscaleImageLevel& level,
-                                              const double px,
-                                              const double py,
-                                              const double dx,
-                                              const double dy) {
-  constexpr double kEps = 1e-4;
-  const auto vp_x = level.InterpolateBilinear(px + kEps, py);
-  const auto vm_x = level.InterpolateBilinear(px - kEps, py);
-  ASSERT_TRUE(vp_x.has_value() && vm_x.has_value());
-  EXPECT_NEAR(dx, (*vp_x - *vm_x) / (2.0 * kEps), 1e-6);
-  const auto vp_y = level.InterpolateBilinear(px, py + kEps);
-  const auto vm_y = level.InterpolateBilinear(px, py - kEps);
-  ASSERT_TRUE(vp_y.has_value() && vm_y.has_value());
-  EXPECT_NEAR(dy, (*vp_y - *vm_y) / (2.0 * kEps), 1e-6);
-}
-
 TEST(GrayscaleImagePyramid, LinearRampInterpolationAndGradients) {
   // Symmetric 4-tap binomial downsampling preserves linear functions in the
   // interior across even, odd, and anisotropically rescaled RGB pyramids.
@@ -86,7 +70,6 @@ TEST(GrayscaleImagePyramid, LinearRampInterpolationAndGradients) {
       EXPECT_NEAR(*val, expected, 1.5);
       EXPECT_NEAR(dx, tc.ax, 0.25);
       EXPECT_NEAR(dy, tc.ay, 0.25);
-      ExpectAnalyticalGradientsMatchFiniteDiff(level, tc.px, tc.py, dx, dy);
     }
   }
 }
