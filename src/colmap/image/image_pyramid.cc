@@ -101,8 +101,6 @@ GrayscaleImagePyramid::GrayscaleImagePyramid(const Bitmap& bitmap,
   THROW_CHECK(!bitmap.IsEmpty());
   THROW_CHECK_GE(num_levels, 1);
 
-  levels_.reserve(std::min(num_levels, 32));
-
   Bitmap grey = bitmap.CloneAsGrey();
   if (max_image_size > 0) {
     grey.Thumbnail(max_image_size);
