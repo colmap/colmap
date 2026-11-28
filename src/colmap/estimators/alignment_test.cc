@@ -108,21 +108,26 @@ TEST(Alignment, AlignReconstructionToPosePriors) {
       src_reconstruction, tgt_pose_priors, ransac_options, &tgt_from_src));
   ExpectEqualSim3d(gt_tgt_from_src, tgt_from_src);
 
-  for (const auto invalid_coord_sys :
-       {PosePrior::CoordinateSystem::WGS84,
-        PosePrior::CoordinateSystem::UNDEFINED}) {
-    std::vector<PosePrior> invalid_priors = tgt_pose_priors;
-    invalid_priors[0].coordinate_system = invalid_coord_sys;
-    EXPECT_THAT(
-        [&]() {
-          AlignReconstructionToPosePriors(src_reconstruction,
-                                          invalid_priors,
-                                          ransac_options,
-                                          &tgt_from_src);
-        },
-        testing::ThrowsMessage<std::invalid_argument>(
-            testing::HasSubstr("Cartesian coordinate system")));
+  std::vector<PosePrior> undefined_priors = tgt_pose_priors;
+  for (PosePrior& pose_prior : undefined_priors) {
+    pose_prior.coordinate_system = PosePrior::CoordinateSystem::UNDEFINED;
   }
+  Sim3d undefined_tgt_from_src;
+  ASSERT_TRUE(AlignReconstructionToPosePriors(src_reconstruction,
+                                              undefined_priors,
+                                              ransac_options,
+                                              &undefined_tgt_from_src));
+  ExpectEqualSim3d(gt_tgt_from_src, undefined_tgt_from_src);
+
+  std::vector<PosePrior> wgs84_priors = tgt_pose_priors;
+  wgs84_priors[0].coordinate_system = PosePrior::CoordinateSystem::WGS84;
+  EXPECT_THAT(
+      [&]() {
+        AlignReconstructionToPosePriors(
+            src_reconstruction, wgs84_priors, ransac_options, &tgt_from_src);
+      },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("Cartesian coordinate system")));
 
   // Without covariances, the maximum error cannot be derived automatically.
   ransac_options.max_error = 0.0;
