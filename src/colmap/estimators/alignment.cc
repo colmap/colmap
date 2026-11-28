@@ -224,25 +224,24 @@ bool AlignReconstructionToPosePriors(
   rms_vars.reserve(tgt_pose_priors.size());
 
   NodeHashMap<image_t, PosePrior> tgt_image_to_pose_prior;
-  bool has_undefined_coord_sys = false;
   for (const auto& pose_prior : tgt_pose_priors) {
     if (pose_prior.corr_data_id.sensor_id.type == SensorType::CAMERA &&
         pose_prior.HasPosition()) {
-      THROW_CHECK(pose_prior.coordinate_system ==
-                      PosePrior::CoordinateSystem::CARTESIAN ||
-                  pose_prior.coordinate_system ==
-                      PosePrior::CoordinateSystem::UNDEFINED)
-          << "Pose priors must be in a Cartesian coordinate system";
-      has_undefined_coord_sys |= pose_prior.coordinate_system ==
-                                 PosePrior::CoordinateSystem::UNDEFINED;
+      if (pose_prior.coordinate_system ==
+          PosePrior::CoordinateSystem::UNDEFINED) {
+        LOG_FIRST_N(WARNING, 1) << "Pose priors have UNDEFINED coordinate "
+                                   "system; assuming Cartesian.";
+      } else {
+        THROW_CHECK(pose_prior.coordinate_system ==
+                    PosePrior::CoordinateSystem::CARTESIAN)
+            << "Pose priors must be in a Cartesian coordinate system";
+      }
       THROW_CHECK(tgt_image_to_pose_prior
                       .emplace(pose_prior.corr_data_id.id, pose_prior)
                       .second)
           << "Duplicate pose prior for image " << pose_prior.corr_data_id.id;
     }
   }
-  LOG_IF(WARNING, has_undefined_coord_sys)
-      << "Pose priors have UNDEFINED coordinate system; assuming Cartesian.";
 
   for (const image_t image_id : src_reconstruction.RegImageIds()) {
     const auto pose_prior_it = tgt_image_to_pose_prior.find(image_id);
