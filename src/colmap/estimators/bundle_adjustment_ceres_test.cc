@@ -3,6 +3,7 @@
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 
 #include "colmap/geometry/rigid3_matchers.h"
+#include "colmap/scene/database_sqlite.h"
 #include "colmap/scene/reconstruction_matchers.h"
 #include "colmap/scene/synthetic.h"
 #include "colmap/sensor/models.h"
@@ -1164,6 +1165,83 @@ TEST(CeresPosePriorBundleAdjustmentOptions, CheckGemanMcClure) {
        {0.0, 1e-200, 1e200, std::numeric_limits<double>::infinity()}) {
     options.prior_position_loss_scale = bad_scale;
     EXPECT_FALSE(options.Check());
+  }
+}
+
+TEST(PosePriorBundleAdjuster, ConstantPosesSkipAlignment) {
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_options;
+  synthetic_options.num_rigs = 1;
+  synthetic_options.num_cameras_per_rig = 2;
+  synthetic_options.num_frames_per_rig = 4;
+  synthetic_options.num_points3D = 50;
+  synthetic_options.prior_position = true;
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+  const std::vector<PosePrior> pose_priors = database->ReadAllPosePriors();
+
+  // Start in a frame far from the priors so an unwanted Sim3d alignment is
+  // clearly detectable.
+  Reconstruction shifted_reconstruction = gt_reconstruction;
+  shifted_reconstruction.Transform(Sim3d(
+      2.5,
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.4, Eigen::Vector3d::UnitZ())),
+      Eigen::Vector3d(10.0, -5.0, 2.0)));
+
+  BundleAdjustmentConfig base_config;
+  for (const image_t image_id : shifted_reconstruction.RegImageIds()) {
+    base_config.AddImage(image_id);
+  }
+
+  struct TestCase {
+    const char* name;
+    bool refine_rig_from_world;
+    bool constant_rig_from_world_rotation;
+    bool all_frames_constant;
+  };
+  const TestCase kCases[] = {
+      {"refine_rig_from_world=false", false, false, false},
+      {"constant_rig_from_world_rotation=true", true, true, false},
+      {"all_frames_constant", true, false, true},
+  };
+
+  for (const TestCase& tc : kCases) {
+    SCOPED_TRACE(tc.name);
+    Reconstruction reconstruction = shifted_reconstruction;
+    BundleAdjustmentOptions ba_options;
+    ba_options.refine_rig_from_world = tc.refine_rig_from_world;
+    ba_options.constant_rig_from_world_rotation =
+        tc.constant_rig_from_world_rotation;
+    ba_options.refine_sensor_from_rig = true;
+    BundleAdjustmentConfig ba_config = base_config;
+    if (tc.all_frames_constant) {
+      for (const frame_t frame_id : reconstruction.RegFrameIds()) {
+        ba_config.SetConstantRigFromWorldPose(frame_id);
+      }
+    }
+
+    PosePriorBundleAdjustmentOptions prior_options;
+    prior_options.alignment_ransac_options.random_seed = 0;
+    auto adjuster = CreatePosePriorBundleAdjuster(
+        ba_options, prior_options, ba_config, pose_priors, reconstruction);
+    ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+
+    for (const frame_t frame_id : reconstruction.RegFrameIds()) {
+      const Rigid3d& orig_pose =
+          shifted_reconstruction.Frame(frame_id).RigFromWorld();
+      const Rigid3d& solved_pose =
+          reconstruction.Frame(frame_id).RigFromWorld();
+      if (tc.constant_rig_from_world_rotation) {
+        EXPECT_NEAR(
+            solved_pose.rotation().angularDistance(orig_pose.rotation()),
+            0.0,
+            kConstantPoseVarEps);
+      } else {
+        EXPECT_THAT(
+            solved_pose,
+            Rigid3dNear(orig_pose, kConstantPoseVarEps, kConstantPoseVarEps));
+      }
+    }
   }
 }
 

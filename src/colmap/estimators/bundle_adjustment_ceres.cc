@@ -790,21 +790,17 @@ class PosePriorBundleAdjuster : public CeresBundleAdjuster {
         /*overwrite=*/false,
         pose_priors);
 
-    bool use_prior_position = false;
-    if (pose_priors.size() >= 3) {
-      if (!HasVariableRigFromWorldPose(options_, config_, reconstruction_)) {
-        LOG_IF(WARNING,
-               options_.refine_rig_from_world &&
-                   options_.constant_rig_from_world_rotation)
-            << "Position priors require variable rig_from_world rotations; "
-               "ignoring position priors.";
-      } else {
-        use_prior_position =
-            AlignReconstruction(prior_options.alignment_ransac_options,
-                                pose_priors,
-                                reconstruction_);
-      }
-    }
+    LOG_IF(WARNING,
+           pose_priors.size() >= 3 && options_.refine_rig_from_world &&
+               options_.constant_rig_from_world_rotation)
+        << "Position priors require variable rig_from_world rotations; "
+           "ignoring position priors.";
+    const bool use_prior_position =
+        pose_priors.size() >= 3 &&
+        HasVariableRigFromWorldPose(options_, config_, reconstruction_) &&
+        AlignReconstruction(prior_options.alignment_ransac_options,
+                            pose_priors,
+                            reconstruction_);
 
     if (use_prior_position) {
       // Normalize the reconstruction to avoid any numerical instability but
