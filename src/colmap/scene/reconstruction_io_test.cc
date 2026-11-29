@@ -10,6 +10,7 @@
 #include <iterator>
 #include <locale>
 #include <sstream>
+#include <stdexcept>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -367,6 +368,36 @@ TEST_P(ParameterizedReaderWriterTests, RoundtripImageNamesWithWhitespace) {
   reader_writer->ReadFrames(test);
   reader_writer->ReadImages(test);
   EXPECT_EQ(orig.Images(), test.Images());
+}
+
+TEST(ReconstructionBinary, ReadImagesRejectsUnterminatedNames) {
+  SyntheticDatasetOptions options;
+  options.num_rigs = 1;
+  options.num_cameras_per_rig = 1;
+  options.num_frames_per_rig = 1;
+  Reconstruction original;
+  SynthesizeDataset(options, &original);
+  const std::string name = "binary_image_name.png";
+  original.Image(original.RegImageIds().front()).SetName(name);
+
+  ReaderWriterBinaryStringStream reader_writer;
+  reader_writer.WriteCameras(original);
+  reader_writer.WriteRigs(original);
+  reader_writer.WriteFrames(original);
+  reader_writer.WriteImages(original);
+  Reconstruction reconstruction;
+  reader_writer.ReadCameras(reconstruction);
+  reader_writer.ReadRigs(reconstruction);
+  reader_writer.ReadFrames(reconstruction);
+
+  const std::string bytes = reader_writer.ImagesStr();
+  const size_t offset = bytes.find(name);
+  ASSERT_NE(offset, std::string::npos);
+  std::istringstream stream(bytes.substr(0, offset + name.size()));
+  EXPECT_THAT([&] { ReadImagesBinary(reconstruction, stream); },
+              testing::ThrowsMessage<std::invalid_argument>(
+                  testing::HasSubstr("Image name must be null-terminated")));
+  EXPECT_EQ(reconstruction.NumImages(), 0);
 }
 
 INSTANTIATE_TEST_SUITE_P(
