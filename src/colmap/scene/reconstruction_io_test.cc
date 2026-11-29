@@ -10,6 +10,7 @@
 #include <iterator>
 #include <locale>
 #include <sstream>
+#include <stdexcept>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -377,6 +378,31 @@ INSTANTIATE_TEST_SUITE_P(
         []() { return std::make_unique<ReaderWriterBinaryStringStream>(); },
         []() { return std::make_unique<ReaderWriterTextFileStream>(); },
         []() { return std::make_unique<ReaderWriterBinaryFileStream>(); }));
+
+TEST(BinaryFileIO, ReportsWriteFailure) {
+#if defined(__linux__)
+  const std::filesystem::path path = "/dev/full";
+  if (!std::filesystem::is_character_file(path)) {
+    GTEST_SKIP() << "Requires /dev/full";
+  }
+  const Reconstruction reconstruction;
+  const auto reports_write_failure =
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("Failed to write binary file:"));
+  EXPECT_THAT([&] { WriteRigsBinary(reconstruction, path); },
+              reports_write_failure);
+  EXPECT_THAT([&] { WriteCamerasBinary(reconstruction, path); },
+              reports_write_failure);
+  EXPECT_THAT([&] { WriteFramesBinary(reconstruction, path); },
+              reports_write_failure);
+  EXPECT_THAT([&] { WriteImagesBinary(reconstruction, path); },
+              reports_write_failure);
+  EXPECT_THAT([&] { WritePoints3DBinary(reconstruction, path); },
+              reports_write_failure);
+#else
+  GTEST_SKIP() << "Requires Linux /dev/full";
+#endif
+}
 
 TEST(ExportNVM, Nominal) {
   Reconstruction reconstruction;

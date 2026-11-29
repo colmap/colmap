@@ -13,9 +13,19 @@
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/types.h"
 
+#include <filesystem>
 #include <fstream>
 
 namespace colmap {
+
+namespace {
+
+void CloseBinaryFile(std::ofstream& file, const std::filesystem::path& path) {
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write binary file: " << path;
+}
+
+}  // namespace
 
 void ReadRigsBinary(Reconstruction& reconstruction, std::istream& stream) {
   THROW_CHECK(stream.good());
@@ -308,6 +318,7 @@ void WriteRigsBinary(const Reconstruction& reconstruction,
   std::ofstream file(path, std::ios::trunc | std::ios::binary);
   THROW_CHECK_FILE_OPEN(file, path);
   WriteRigsBinary(reconstruction, file);
+  CloseBinaryFile(file, path);
 }
 
 void WriteCamerasBinary(const Reconstruction& reconstruction,
@@ -333,6 +344,7 @@ void WriteCamerasBinary(const Reconstruction& reconstruction,
   std::ofstream file(path, std::ios::trunc | std::ios::binary);
   THROW_CHECK_FILE_OPEN(file, path);
   WriteCamerasBinary(reconstruction, file);
+  CloseBinaryFile(file, path);
 }
 
 void WriteFramesBinary(const Reconstruction& reconstruction,
@@ -376,6 +388,7 @@ void WriteFramesBinary(const Reconstruction& reconstruction,
   std::ofstream file(path, std::ios::trunc | std::ios::binary);
   THROW_CHECK_FILE_OPEN(file, path);
   WriteFramesBinary(reconstruction, file);
+  CloseBinaryFile(file, path);
 }
 
 void WriteImagesBinary(const Reconstruction& reconstruction,
@@ -417,6 +430,7 @@ void WriteImagesBinary(const Reconstruction& reconstruction,
   std::ofstream file(path, std::ios::trunc | std::ios::binary);
   THROW_CHECK_FILE_OPEN(file, path);
   WriteImagesBinary(reconstruction, file);
+  CloseBinaryFile(file, path);
 }
 
 void WritePoints3DBinary(const Reconstruction& reconstruction,
@@ -451,6 +465,7 @@ void WritePoints3DBinary(const Reconstruction& reconstruction,
   std::ofstream file(path, std::ios::trunc | std::ios::binary);
   THROW_CHECK_FILE_OPEN(file, path);
   WritePoints3DBinary(reconstruction, file);
+  CloseBinaryFile(file, path);
 }
 
 }  // namespace colmap
