@@ -290,3 +290,11 @@ if(HIP_ENABLED)
     )
     set_source_files_properties(gpu_mat_test.cu PROPERTIES LANGUAGE HIP)
 endif()
+
+if(TARGET colmap_mvs_cuda)
+    COLMAP_ADD_TEST(
+        NAME patch_match_controller_test
+        SRCS patch_match_controller_test.cc
+        LINK_LIBS colmap_mvs_cuda
+    )
+endif()
