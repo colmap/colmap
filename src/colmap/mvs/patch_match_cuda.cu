@@ -459,6 +459,7 @@ struct PhotoConsistencyCostComputer {
     __syncthreads();
   }
 
+  template <bool kStageTextureRow = false>
   __device__ inline float Compute() const {
     float tform[9];
     ComposeHomography(
@@ -494,19 +495,44 @@ struct PhotoConsistencyCostComputer {
     float src_ref_color_sum = 0.0f;
     float bilateral_weight_sum = 0.0f;
 
-    for (int row = -kWindowRadius; row <= kWindowRadius; row += kWindowStep) {
-      for (int col = -kWindowRadius; col <= kWindowRadius; col += kWindowStep) {
-        const float inv_z = 1.0f / z;
-        const float norm_col_src = inv_z * col_src + 0.5f;
-        const float norm_row_src = inv_z * row_src + 0.5f;
-        const float ref_color = local_ref_image.data[ref_image_idx];
+    const auto sample_source =
+        [&](float sample_col, float sample_row, float sample_z) {
+          const float inv_z = 1.0f / sample_z;
+          const float norm_col_src = inv_z * sample_col + 0.5f;
+          const float norm_row_src = inv_z * sample_row + 0.5f;
 #if defined(__GFX9__)
-        const float src_color = SampleLayeredBilinear(
-            src_images_texture_, norm_col_src, norm_row_src, src_image_idx);
+          return SampleLayeredBilinear(
+              src_images_texture_, norm_col_src, norm_row_src, src_image_idx);
 #else
-        const float src_color = tex2DLayered<float>(
-            src_images_texture_, norm_col_src, norm_row_src, src_image_idx);
+          return tex2DLayered<float>(
+              src_images_texture_, norm_col_src, norm_row_src, src_image_idx);
 #endif
+        };
+
+    constexpr int kColumnSamples = 2 * kWindowRadius / kWindowStep + 1;
+    for (int row = -kWindowRadius; row <= kWindowRadius; row += kWindowStep) {
+      float src_colors[kColumnSamples];
+      if constexpr (kStageTextureRow) {
+        // Stage one row of source samples. Keep the coordinate recurrence and
+        // weighted accumulation order identical to the interleaved loop.
+#pragma unroll
+        for (int i = 0; i < kColumnSamples; ++i) {
+          src_colors[i] = sample_source(col_src, row_src, z);
+          col_src += tform_step[0];
+          row_src += tform_step[3];
+          z += tform_step[6];
+        }
+      }
+
+      int src_color_idx = 0;
+      for (int col = -kWindowRadius; col <= kWindowRadius; col += kWindowStep) {
+        const float ref_color = local_ref_image.data[ref_image_idx];
+        float src_color;
+        if constexpr (kStageTextureRow) {
+          src_color = src_colors[src_color_idx++];
+        } else {
+          src_color = sample_source(col_src, row_src, z);
+        }
 
         const float bilateral_weight = bilateral_weight_computer_.Compute(
             row, col, ref_center_color, ref_color);
@@ -524,9 +550,11 @@ struct PhotoConsistencyCostComputer {
         // errors. Note that this is necessary since coordinates usually are in
         // the order of 1000s as opposed to the color values which are
         // normalized to the range [0, 1].
-        col_src += tform_step[0];
-        row_src += tform_step[3];
-        z += tform_step[6];
+        if constexpr (!kStageTextureRow) {
+          col_src += tform_step[0];
+          row_src += tform_step[3];
+          z += tform_step[6];
+        }
       }
 
       ref_image_base_idx += kWindowStep * 3 * THREADS_PER_BLOCK;
@@ -1130,7 +1158,10 @@ __global__ void SweepFromTopToBottom(
       for (int i = 1; i < kNumCosts; ++i) {
         pcc_computer.depth = depths[i];
         pcc_computer.normal = normals[i];
-        costs[i] += pcc_computer.Compute();
+        constexpr bool kStageTextureRow =
+            kWindowSize == 11 && kWindowStep == 1 && !kGeomConsistencyTerm &&
+            !kFilterPhotoConsistency && !kFilterGeomConsistency;
+        costs[i] += pcc_computer.template Compute<kStageTextureRow>();
         if (kGeomConsistencyTerm) {
           costs[i] +=
               options.geom_consistency_regularizer *
