@@ -14,6 +14,7 @@
 #include "colmap/util/misc.h"
 #include "colmap/util/threading.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 
@@ -437,6 +438,19 @@ Point3D* FindPoint3DInProblem(const Point2D& point2D,
   return &point3D;
 }
 
+bool HasVariableRigFromWorldPose(const BundleAdjustmentOptions& options,
+                                 const BundleAdjustmentConfig& config,
+                                 const Reconstruction& reconstruction) {
+  return options.refine_rig_from_world &&
+         !options.constant_rig_from_world_rotation &&
+         std::any_of(config.Images().begin(),
+                     config.Images().end(),
+                     [&](const image_t image_id) {
+                       return !config.HasConstantRigFromWorldPose(
+                           reconstruction.Image(image_id).FrameId());
+                     });
+}
+
 std::vector<PosePrior> FilterPosePriorsInConfig(
     std::vector<PosePrior> pose_priors, const BundleAdjustmentConfig& config) {
   pose_priors.erase(
@@ -776,8 +790,14 @@ class PosePriorBundleAdjuster : public CeresBundleAdjuster {
         /*overwrite=*/false,
         pose_priors);
 
+    LOG_IF(WARNING,
+           pose_priors.size() >= 3 && options_.refine_rig_from_world &&
+               options_.constant_rig_from_world_rotation)
+        << "Position priors require variable rig_from_world rotations; "
+           "ignoring position priors.";
     const bool use_prior_position =
         pose_priors.size() >= 3 &&
+        HasVariableRigFromWorldPose(options_, config_, reconstruction_) &&
         AlignReconstruction(prior_options.alignment_ransac_options,
                             pose_priors,
                             reconstruction_);
