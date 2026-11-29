@@ -1158,10 +1158,14 @@ __global__ void SweepFromTopToBottom(
       for (int i = 1; i < kNumCosts; ++i) {
         pcc_computer.depth = depths[i];
         pcc_computer.normal = normals[i];
+#ifdef COLMAP_HIP_ENABLED
+        costs[i] += pcc_computer.Compute();
+#else
         constexpr bool kStageTextureRow =
             kWindowSize == 11 && kWindowStep == 1 && !kGeomConsistencyTerm &&
             !kFilterPhotoConsistency && !kFilterGeomConsistency;
         costs[i] += pcc_computer.template Compute<kStageTextureRow>();
+#endif
         if (kGeomConsistencyTerm) {
           costs[i] +=
               options.geom_consistency_regularizer *
