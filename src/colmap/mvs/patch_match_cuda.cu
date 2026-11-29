@@ -10,6 +10,7 @@
 #define _USE_MATH_DEFINES
 
 #include "colmap/mvs/patch_match_cuda.h"
+#include "colmap/mvs/patch_match_rng_perimeter.h"
 #include "colmap/util/cuda.h"
 #include "colmap/util/cudacc.h"
 #include "colmap/util/logging.h"
@@ -831,20 +832,60 @@ class LikelihoodComputer {
   const float ncc_norm_factor_;
 };
 
-// Generate random normals for each pixel in the normal map.
-__global__ void InitNormalMap(const RefCamera ref_camera,
-                              GpuMatView<float> normal_map,
-                              GpuMatView<curandState> rand_state_map) {
-  const int row = blockDim.y * blockIdx.y + threadIdx.y;
-  const int col = blockDim.x * blockIdx.x + threadIdx.x;
-  if (col < normal_map.GetWidth() && row < normal_map.GetHeight()) {
-    curandState rand_state = rand_state_map.Get(row, col);
-    float normal[3];
-    GenerateRandomNormal(ref_camera, row, col, &rand_state, normal);
-    normal_map.SetSlice(row, col, normal);
-    rand_state_map.Set(row, col, rand_state);
+namespace {
+
+// Preserve the original GpuMatPRNG 32x16 block-major pixel seeds regardless of
+// this initializer's launch geometry, including the 32-bit block-index wrap.
+__device__ inline size_t PatchMatchPixelSeed(const size_t row,
+                                             const size_t col,
+                                             const size_t width) {
+  constexpr size_t kBlockWidth = 32;
+  constexpr size_t kBlockHeight = 16;
+  const size_t blocks_x = (width - 1) / kBlockWidth + 1;
+  const uint32_t block_index = static_cast<uint32_t>(
+      (row / kBlockHeight) * blocks_x + col / kBlockWidth);
+  return static_cast<size_t>(block_index) * kBlockWidth * kBlockHeight +
+         (row % kBlockHeight) * kBlockWidth + col % kBlockWidth;
+}
+
+// PHOTO advances each pixel's state through depth and normal initialization,
+// then retains only the states that a subsequent sweep can consume.
+__global__ void InitDepthNormalMaps(const RefCamera ref_camera,
+                                    GpuMatView<float> depth_map,
+                                    GpuMatView<float> normal_map,
+                                    GpuMatView<curandState> perimeter,
+                                    const PatchMatchRngPerimeter layout,
+                                    const float depth_min,
+                                    const float depth_max) {
+  const size_t row = blockDim.y * blockIdx.y + threadIdx.y;
+  const size_t col = blockDim.x * blockIdx.x + threadIdx.x;
+  if (row >= layout.height || col >= layout.width) return;
+  curandState state;
+  curand_init(PatchMatchPixelSeed(row, col, layout.width), 0, 0, &state);
+  depth_map.Set(row, col, GenerateRandomDepth(depth_min, depth_max, &state));
+  float normal[3];
+  GenerateRandomNormal(ref_camera, row, col, &state, normal);
+  normal_map.SetSlice(row, col, normal);
+  if (row == 0 || col == 0 || row + 1 == layout.height ||
+      col + 1 == layout.width) {
+    perimeter.Set(0, layout.Index(row, col), state);
   }
 }
+
+// GEO uses supplied maps, so its initial states have consumed no draws.
+__global__ void InitPerimeter(GpuMatView<curandState> perimeter,
+                              const PatchMatchRngPerimeter layout) {
+  const size_t index = blockIdx.x * blockDim.x + threadIdx.x;
+  if (index >= layout.Count()) return;
+  size_t row, col;
+  layout.Coordinates(index, &row, &col);
+  curand_init(PatchMatchPixelSeed(row, col, layout.width),
+              0,
+              0,
+              &perimeter.GetRef(0, index));
+}
+
+}  // namespace
 
 // Rotate normals by 90deg around z-axis in counter-clockwise direction.
 __global__ void RotateNormalMap(GpuMatView<float> normal_map) {
@@ -942,6 +983,8 @@ __global__ void SweepFromTopToBottom(
     const RefCamera ref_camera,
     GpuMatView<float> global_workspace,
     GpuMatView<curandState> rand_state_map,
+    const PatchMatchRngPerimeter rand_state_layout,
+    const unsigned int rand_state_rotation,
     GpuMatView<float> cost_map,
     GpuMatView<float> depth_map,
     GpuMatView<float> normal_map,
@@ -1026,7 +1069,8 @@ __global__ void SweepFromTopToBottom(
 
   if (col < cost_map.GetWidth()) {
     // Read random state for current column.
-    rand_state = rand_state_map.Get(0, col);
+    rand_state = rand_state_map.Get(
+        0, rand_state_layout.SweepIndex(rand_state_rotation, col));
     // Parameters for first row in column.
     prev_param_state.depth = depth_map.Get(0, col);
     normal_map.GetSlice(0, col, prev_param_state.normal);
@@ -1297,7 +1341,8 @@ __global__ void SweepFromTopToBottom(
   }
 
   if (col < cost_map.GetWidth()) {
-    rand_state_map.Set(0, col, rand_state);
+    rand_state_map.Set(
+        0, rand_state_layout.SweepIndex(rand_state_rotation, col), rand_state);
   }
 }
 
@@ -1467,31 +1512,33 @@ void PatchMatchCuda::RunWithWindowSizeAndStep() {
 
       const bool last_sweep = iter == options_.num_iterations - 1 && sweep == 3;
 
-#define CALL_SWEEP_FUNC                                     \
-  SweepFromTopToBottom<kWindowSize,                         \
-                       kWindowStep,                         \
-                       kGeomConsistencyTerm,                \
-                       kFilterPhotoConsistency,             \
-                       kFilterGeomConsistency>              \
-      <<<sweep_grid_size_, sweep_block_size_>>>(            \
-          RefCamera(ref_K_host_[rotation_in_half_pi_],      \
-                    ref_inv_K_host_[rotation_in_half_pi_]), \
-          global_workspace_->View(),                        \
-          rand_state_map_->View(),                          \
-          cost_map_->View(),                                \
-          depth_map_->View(),                               \
-          normal_map_->View(),                              \
-          consistency_mask_->View(),                        \
-          sel_prob_map_->View(),                            \
-          prev_sel_prob_map_->View(),                       \
-          ref_image_texture_->GetObj(),                     \
-          ref_image_->sum_image->View(),                    \
-          ref_image_->squared_sum_image->View(),            \
-          src_images_texture_->GetObj(),                    \
-          src_depth_maps_texture_ == nullptr                \
-              ? 0                                           \
-              : src_depth_maps_texture_->GetObj(),          \
-          poses_texture_[rotation_in_half_pi_]->GetObj(),   \
+#define CALL_SWEEP_FUNC                                      \
+  SweepFromTopToBottom<kWindowSize,                          \
+                       kWindowStep,                          \
+                       kGeomConsistencyTerm,                 \
+                       kFilterPhotoConsistency,              \
+                       kFilterGeomConsistency>               \
+      <<<sweep_grid_size_, sweep_block_size_>>>(             \
+          RefCamera(ref_K_host_[rotation_in_half_pi_],       \
+                    ref_inv_K_host_[rotation_in_half_pi_]),  \
+          global_workspace_->View(),                         \
+          rand_state_map_->View(),                           \
+          (PatchMatchRngPerimeter{ref_width_, ref_height_}), \
+          static_cast<unsigned int>(rotation_in_half_pi_),   \
+          cost_map_->View(),                                 \
+          depth_map_->View(),                                \
+          normal_map_->View(),                               \
+          consistency_mask_->View(),                         \
+          sel_prob_map_->View(),                             \
+          prev_sel_prob_map_->View(),                        \
+          ref_image_texture_->GetObj(),                      \
+          ref_image_->sum_image->View(),                     \
+          ref_image_->squared_sum_image->View(),             \
+          src_images_texture_->GetObj(),                     \
+          src_depth_maps_texture_ == nullptr                 \
+              ? 0                                            \
+              : src_depth_maps_texture_->GetObj(),           \
+          poses_texture_[rotation_in_half_pi_]->GetObj(),    \
           sweep_options);
 
       if (last_sweep) {
@@ -1831,7 +1878,15 @@ void PatchMatchCuda::InitTransforms() {
 }
 
 void PatchMatchCuda::InitWorkspaceMemory() {
-  rand_state_map_ = std::make_unique<GpuMatPRNG>(ref_width_, ref_height_);
+  THROW_CHECK_GT(ref_width_, 0);
+  THROW_CHECK_GT(ref_height_, 0);
+  const PatchMatchRngPerimeter layout{ref_width_, ref_height_};
+  rand_state_map_ = std::make_unique<GpuMat<curandState>>(layout.Count(), 1);
+  if (options_.geom_consistency) {
+    constexpr size_t kThreads = 256;
+    InitPerimeter<<<(layout.Count() - 1) / kThreads + 1, kThreads>>>(
+        rand_state_map_->View(), layout);
+  }
 
   depth_map_ = std::make_unique<GpuMat<float>>(ref_width_, ref_height_);
   if (options_.geom_consistency) {
@@ -1839,9 +1894,6 @@ void PatchMatchCuda::InitWorkspaceMemory() {
         problem_.depth_maps->at(problem_.ref_image_idx);
     depth_map_->CopyToDevice(init_depth_map.GetPtr(),
                              init_depth_map.GetWidth() * sizeof(float));
-  } else {
-    depth_map_->FillWithRandomNumbers(
-        options_.depth_min, options_.depth_max, *rand_state_map_);
   }
 
   normal_map_ = std::make_unique<GpuMat<float>>(ref_width_, ref_height_, 3);
@@ -1874,10 +1926,14 @@ void PatchMatchCuda::InitWorkspaceMemory() {
     normal_map_->CopyToDevice(init_normal_map.GetPtr(),
                               init_normal_map.GetWidth() * sizeof(float));
   } else {
-    InitNormalMap<<<elem_wise_grid_size_, elem_wise_block_size_>>>(
+    InitDepthNormalMaps<<<elem_wise_grid_size_, elem_wise_block_size_>>>(
         RefCamera(ref_K_host_[0], ref_inv_K_host_[0]),
+        depth_map_->View(),
         normal_map_->View(),
-        rand_state_map_->View());
+        rand_state_map_->View(),
+        layout,
+        options_.depth_min,
+        options_.depth_max);
   }
 }
 
@@ -1892,14 +1948,6 @@ void PatchMatchCuda::Rotate() {
   } else {
     width = ref_height_;
     height = ref_width_;
-  }
-
-  // Rotate random map.
-  {
-    std::unique_ptr<GpuMatPRNG> rotated_rand_state_map(
-        new GpuMatPRNG(width, height));
-    rand_state_map_->Rotate(rotated_rand_state_map.get());
-    rand_state_map_.swap(rotated_rand_state_map);
   }
 
   // Rotate depth map.
