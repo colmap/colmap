@@ -2,11 +2,26 @@
 
 #include "colmap/mvs/mat.h"
 
+#include <fstream>
+#include <stdexcept>
+
 #include <gtest/gtest.h>
 
 namespace colmap {
 namespace mvs {
 namespace {
+
+#ifdef __linux__
+TEST(Mat, ReportsIncompleteWrite) {
+  if (!std::ofstream("/dev/full", std::ios::binary).is_open()) {
+    GTEST_SKIP() << "Cannot open /dev/full";
+  }
+  for (const size_t width : {2, 8192}) {
+    const Mat<float> mat(width, 1, 1);
+    EXPECT_THROW(mat.Write("/dev/full"), std::invalid_argument);
+  }
+}
+#endif
 
 TEST(Mat, Empty) {
   Mat<int> mat;
