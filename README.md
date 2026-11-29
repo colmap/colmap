@@ -80,7 +80,8 @@ enable affine shape estimation, so use `--quality medium` or lower to extract
 SIFT features on the GPU. Feature matching uses the CPU FAISS index by default;
 pass `--FeatureMatching.use_metal_index 1` (or `--use_metal_index 1` for
 `automatic_reconstructor`) to run the exact brute-force descriptor search on the
-GPU instead.
+GPU instead. Bundle adjustment remains on the CPU: Ceres' GPU solvers are
+CUDA-only, and Metal does not provide a sparse linear solver.
 
 Getting Started
 ---------------

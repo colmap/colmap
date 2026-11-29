@@ -151,6 +151,13 @@ ceres::Solver::Options CeresBundleAdjustmentOptions::CreateSolverOptions(
     THROW_CHECK_GT(gpu_indices.size(), 0);
     SetBestCudaDevice(gpu_indices[0]);
   }
+#elif defined(COLMAP_METAL_ENABLED)
+  if (use_gpu) {
+    LOG_FIRST_N(WARNING, 1)
+        << "Requested to use GPU for bundle adjustment, but Metal does not "
+           "provide a sparse linear solver. Falling back to CPU-based "
+           "solvers.";
+  }
 #else
   if (use_gpu) {
     LOG_FIRST_N(WARNING, 1)
