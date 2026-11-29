@@ -76,17 +76,14 @@ void ConsistencyGraph::Read(const std::filesystem::path& path) {
 }
 
 void ConsistencyGraph::Write(const std::filesystem::path& path) const {
-  std::fstream text_file(path, std::ios::out);
-  THROW_CHECK_FILE_OPEN(text_file, path);
-  SetFullPrecTextStream(text_file);
-  text_file << map_.cols() << "&" << map_.rows() << "&" << 1 << "&";
-  text_file.close();
-
-  std::fstream binary_file(path,
-                           std::ios::out | std::ios::binary | std::ios::app);
-  THROW_CHECK_FILE_OPEN(binary_file, path);
-  WriteBinaryLittleEndian<int>(&binary_file, {data_.data(), data_.size()});
-  binary_file.close();
+  std::ofstream file(path, std::ios::binary);
+  THROW_CHECK_FILE_OPEN(file, path);
+  SetFullPrecTextStream(file);
+  file << map_.cols() << "&" << map_.rows() << "&" << 1 << "&";
+  THROW_CHECK(file) << path;
+  WriteBinaryLittleEndian<int>(&file, {data_.data(), data_.size()});
+  file.close();
+  THROW_CHECK(file) << path;
 }
 
 void ConsistencyGraph::InitializeMap(const size_t width, const size_t height) {
