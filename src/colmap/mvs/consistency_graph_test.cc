@@ -4,6 +4,7 @@
 
 #include "colmap/util/testing.h"
 
+#include <fstream>
 #include <stdexcept>
 
 #include <gmock/gmock.h>
@@ -12,6 +13,16 @@
 namespace colmap {
 namespace mvs {
 namespace {
+
+#ifdef __linux__
+TEST(ConsistencyGraph, ReportsIncompleteWrite) {
+  if (!std::ofstream("/dev/full", std::ios::binary).is_open()) {
+    GTEST_SKIP() << "Cannot open /dev/full";
+  }
+  const ConsistencyGraph graph(2, 1, {1, 0, 1, 7});
+  EXPECT_THROW(graph.Write("/dev/full"), std::invalid_argument);
+}
+#endif
 
 TEST(ConsistencyGraph, Empty) {
   const std::vector<int> data;
