@@ -80,8 +80,7 @@ class AutomaticReconstructionController : public Thread {
     bool sparse = true;
 
 // Whether to perform dense mapping.
-#if (defined(COLMAP_CUDA_ENABLED) || defined(COLMAP_HIP_ENABLED)) && \
-    defined(COLMAP_MVS_ENABLED)
+#if defined(COLMAP_PATCH_MATCH_ENABLED)
     bool dense = true;
 #else
     bool dense = false;
@@ -109,6 +108,10 @@ class AutomaticReconstructionController : public Thread {
     // Whether to use the GPU in feature extraction, feature matching, and
     // bundle adjustment.
     bool use_gpu = true;
+
+    // Whether to run the descriptor nearest-neighbor search on the GPU through
+    // Metal. Disabled by default because the CPU FAISS index is usually faster.
+    bool use_metal_index = false;
 
     // Index of the GPU used for GPU stages. For multi-GPU computation in
     // feature extraction/matching, you should separate multiple GPU indices by

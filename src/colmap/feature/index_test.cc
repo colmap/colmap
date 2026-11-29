@@ -5,6 +5,10 @@
 #include "colmap/feature/utils.h"
 #include "colmap/math/random.h"
 
+#if defined(COLMAP_METAL_ENABLED)
+#include "colmap/feature/index_metal.h"
+#endif
+
 #include <gtest/gtest.h>
 #include <omp.h>
 
@@ -43,6 +47,13 @@ class ParameterizedFeatureDescriptorIndexTests
 
 TEST_P(ParameterizedFeatureDescriptorIndexTests, Nominal) {
   const auto& params = GetParam();
+
+#if defined(COLMAP_METAL_ENABLED)
+  if (params.index_type == FeatureDescriptorIndex::Type::METAL &&
+      !IsMetalFeatureDescriptorIndexAvailable()) {
+    GTEST_SKIP() << "No Metal device available";
+  }
+#endif
 
   std::unique_ptr<FeatureDescriptorIndex> index;
   try {
@@ -90,14 +101,17 @@ TEST_P(ParameterizedFeatureDescriptorIndexTests, Nominal) {
                 1e-6);
   }
 
-  index->Search(/*num_neighbors=*/index_descriptors.data.rows() + 1,
-                query_descriptors,
-                indices,
-                distances);
-  ASSERT_EQ(indices.rows(), query_descriptors.data.rows());
-  ASSERT_EQ(indices.cols(), index_descriptors.data.rows());
-  ASSERT_EQ(distances.rows(), query_descriptors.data.rows());
-  ASSERT_EQ(distances.cols(), index_descriptors.data.rows());
+  // The Metal index supports at most 8 neighbors.
+  if (params.index_type != FeatureDescriptorIndex::Type::METAL) {
+    index->Search(/*num_neighbors=*/index_descriptors.data.rows() + 1,
+                  query_descriptors,
+                  indices,
+                  distances);
+    ASSERT_EQ(indices.rows(), query_descriptors.data.rows());
+    ASSERT_EQ(indices.cols(), index_descriptors.data.rows());
+    ASSERT_EQ(distances.rows(), query_descriptors.data.rows());
+    ASSERT_EQ(distances.cols(), index_descriptors.data.rows());
+  }
 
   FeatureDescriptorsFloat empty_queries;
   empty_queries.type = params.extractor_type;
@@ -140,22 +154,37 @@ TEST(FeatureDescriptorIndexTests, TypeMismatch) {
                std::invalid_argument);
 }
 
+std::vector<FeatureDescriptorIndexTestParams>
+GetFeatureDescriptorIndexTestParams() {
+  std::vector<FeatureDescriptorIndexTestParams> params = {
+      {FeatureDescriptorIndex::Type::FAISS, FeatureExtractorType::SIFT, 100},
+      {FeatureDescriptorIndex::Type::FAISS, FeatureExtractorType::SIFT, 1000},
+      {FeatureDescriptorIndex::Type::FAISS,
+       FeatureExtractorType::ALIKED_N16ROT,
+       100},
+      {FeatureDescriptorIndex::Type::FAISS,
+       FeatureExtractorType::ALIKED_N16ROT,
+       1000},
+  };
+#if defined(COLMAP_METAL_ENABLED)
+  params.push_back(
+      {FeatureDescriptorIndex::Type::METAL, FeatureExtractorType::SIFT, 100});
+  params.push_back(
+      {FeatureDescriptorIndex::Type::METAL, FeatureExtractorType::SIFT, 1000});
+  params.push_back({FeatureDescriptorIndex::Type::METAL,
+                    FeatureExtractorType::ALIKED_N16ROT,
+                    100});
+  params.push_back({FeatureDescriptorIndex::Type::METAL,
+                    FeatureExtractorType::ALIKED_N16ROT,
+                    1000});
+#endif
+  return params;
+}
+
 INSTANTIATE_TEST_SUITE_P(
     FeatureDescriptorIndexTests,
     ParameterizedFeatureDescriptorIndexTests,
-    ::testing::Values(
-        FeatureDescriptorIndexTestParams{FeatureDescriptorIndex::Type::FAISS,
-                                         FeatureExtractorType::SIFT,
-                                         100},
-        FeatureDescriptorIndexTestParams{FeatureDescriptorIndex::Type::FAISS,
-                                         FeatureExtractorType::SIFT,
-                                         1000},
-        FeatureDescriptorIndexTestParams{FeatureDescriptorIndex::Type::FAISS,
-                                         FeatureExtractorType::ALIKED_N16ROT,
-                                         100},
-        FeatureDescriptorIndexTestParams{FeatureDescriptorIndex::Type::FAISS,
-                                         FeatureExtractorType::ALIKED_N16ROT,
-                                         1000}));
+    ::testing::ValuesIn(GetFeatureDescriptorIndexTestParams()));
 
 }  // namespace
 }  // namespace colmap

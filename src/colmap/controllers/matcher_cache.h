@@ -22,7 +22,8 @@ namespace colmap {
 class FeatureMatcherCache {
  public:
   FeatureMatcherCache(size_t cache_size,
-                      const std::shared_ptr<Database>& database);
+                      const std::shared_ptr<Database>& database,
+                      bool use_metal_index = false);
 
   // Executes a function that accesses the database. This function is thread
   // safe and ensures that only one function can access the database at a time.
@@ -72,6 +73,7 @@ class FeatureMatcherCache {
   void MaybeLoadPosePriors();
 
   const size_t cache_size_;
+  const bool use_metal_index_;
   const std::shared_ptr<Database> database_;
   std::mutex database_mutex_;
   std::unique_ptr<NodeHashMap<camera_t, Camera>> cameras_cache_;

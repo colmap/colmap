@@ -62,8 +62,17 @@ void ValidateKeypoints(const FeatureKeypoints& keypoints,
 
 void ValidateDescriptorNorms(const FeatureDescriptors& descriptors) {
   EXPECT_EQ(descriptors.type, FeatureExtractorType::SIFT);
+  // The Metal implementation computes the descriptor histogram in a slightly
+  // different order, so the quantization error of the normalized descriptor is
+  // marginally larger than for VLFeat/SiftGPU.
+#if defined(COLMAP_METAL_ENABLED)
+  constexpr float kNormTolerance = 3.0f;
+#else
+  constexpr float kNormTolerance = 1.0f;
+#endif
   for (Eigen::Index i = 0; i < descriptors.data.rows(); ++i) {
-    EXPECT_LT(std::abs(descriptors.data.row(i).cast<float>().norm() - 512), 1);
+    EXPECT_LT(std::abs(descriptors.data.row(i).cast<float>().norm() - 512),
+              kNormTolerance);
   }
 }
 

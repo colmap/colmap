@@ -2,6 +2,11 @@
 
 set(FOLDER_NAME "feature")
 
+set(METAL_SRCS)
+if(METAL_ENABLED)
+    set(METAL_SRCS index_metal.h index_metal.mm)
+endif()
+
 COLMAP_ADD_LIBRARY(
     NAME colmap_feature_types
     SRCS
@@ -31,6 +36,7 @@ COLMAP_ADD_LIBRARY(
         sift.h sift.cc
         types.h types.cc
         utils.h utils.cc
+        ${METAL_SRCS}
     PUBLIC_LINK_LIBS
         colmap_feature_types
         colmap_scene_types
@@ -44,7 +50,14 @@ COLMAP_ADD_LIBRARY(
         faiss
 )
 
-if(GPU_ENABLED)
+if(METAL_ENABLED)
+    target_link_libraries(colmap_feature PRIVATE colmap_sift_metal)
+    target_link_libraries(colmap_feature PRIVATE
+        "-framework Metal"
+        "-framework Foundation")
+    target_compile_options(colmap_feature
+        PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+elseif(GPU_ENABLED)
     target_link_libraries(colmap_feature PRIVATE colmap_sift_gpu)
     if(NOT GUI_ENABLED)
         target_link_libraries(colmap_feature PRIVATE GLEW::GLEW)

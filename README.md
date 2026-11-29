@@ -1,6 +1,22 @@
 COLMAP
 ======
 
+> **Metal support branch.** This is a fork of
+> [COLMAP](https://github.com/colmap/colmap) that adds Metal GPU support on
+> macOS for SIFT feature extraction, feature matching, and dense
+> reconstruction. It is experimental and not an official COLMAP release. It
+> builds on:
+>
+> - [colmap/colmap#4944](https://github.com/colmap/colmap/pull/4944) — Metal
+>   PatchMatch stereo.
+> - [byplay-io/colmap-metal](https://github.com/byplay-io/colmap-metal) — Metal
+>   SIFT feature extraction, based on
+>   [SIFTMetal](https://github.com/lukevanin/SIFTMetal) by Luke Van In.
+> - A Metal descriptor index for feature matching, added in this branch.
+>
+> See [Building with Metal on macOS](#building-with-metal-on-macos) below. The
+> upstream COLMAP README follows.
+
 About
 -----
 
@@ -31,6 +47,40 @@ Download
   AMD GPUs are supported via HIP/ROCm when building from source (see
   install docs).
 * To **build from source**, please see https://colmap.github.io/install.html.
+
+Building with Metal on macOS
+----------------------------
+
+On Apple silicon, COLMAP can run SIFT feature extraction and dense
+reconstruction (`patch_match_stereo`) on the GPU through Metal. Metal is enabled
+by default on macOS when CUDA and HIP are disabled. Building the SIFT shaders
+requires the Metal toolchain that ships with Xcode; the patch match shaders are
+compiled at runtime.
+
+Install the dependencies from the
+[installation docs](https://colmap.github.io/install.html#mac), then configure
+and build with:
+
+```bash
+cmake -S . -B build -GNinja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DMETAL_ENABLED=ON \
+  -DCUDA_ENABLED=OFF \
+  -DGUI_ENABLED=OFF \
+  -DOPENGL_ENABLED=OFF \
+  -DCMAKE_PREFIX_PATH=/opt/homebrew
+cmake --build build -j"$(sysctl -n hw.ncpu)"
+cmake --install build --prefix ./install
+```
+
+Use `-DGUI_ENABLED=ON` (and `-DOPENGL_ENABLED=ON`) to build the Qt GUI. Metal
+SIFT is used when `--FeatureExtraction.use_gpu 1` and affine shape estimation is
+disabled; the `high` and `extreme` quality presets of `automatic_reconstructor`
+enable affine shape estimation, so use `--quality medium` or lower to extract
+SIFT features on the GPU. Feature matching uses the CPU FAISS index by default;
+pass `--FeatureMatching.use_metal_index 1` (or `--use_metal_index 1` for
+`automatic_reconstructor`) to run the exact brute-force descriptor search on the
+GPU instead.
 
 Getting Started
 ---------------

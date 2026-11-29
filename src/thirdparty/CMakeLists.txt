@@ -25,7 +25,9 @@ if(LSD_ENABLED)
     add_subdirectory(LSD)
 endif()
 add_subdirectory(PoissonRecon)
-if(GPU_ENABLED)
+if(METAL_ENABLED)
+    add_subdirectory(SiftMetal)
+elseif(GPU_ENABLED)
     add_subdirectory(SiftGPU)
 endif()
 add_subdirectory(VLFeat)
@@ -55,8 +57,8 @@ endif()
 if(FETCH_FAISS)
     include(FetchContent)
     FetchContent_Declare(faiss
-        URL https://github.com/facebookresearch/faiss/archive/refs/tags/v1.15.1.zip
-        URL_HASH SHA256=f46290cc461f5ae88bc52f400e2066c537746328e494f79faa1fa719815e7b66
+        URL https://github.com/facebookresearch/faiss/archive/refs/tags/v1.16.0.zip
+        URL_HASH SHA256=c42a8662c41222e622b8134c9ddeb5de3f19804aaa8059d3fe81f7cc1b212481
         ${_fetch_content_declare_args}
     )
     message(STATUS "Configuring faiss...")
@@ -70,7 +72,7 @@ if(FETCH_FAISS)
     set(FAISS_ENABLE_MKL OFF)
     set(BUILD_TESTING OFF)
     FetchContent_MakeAvailable(faiss)
-    # faiss v1.15 dynamic dispatch unconditionally compiles AVX512 sources,
+    # faiss v1.15+ dynamic dispatch unconditionally compiles AVX512 sources,
     # two of which need newer compilers than our minimum (GCC 10, used for
     # CUDA builds on Ubuntu 22.04):
     # - impl/scalar_quantizer/sq-avx512.cpp uses _mm256_loadu_epi8, which

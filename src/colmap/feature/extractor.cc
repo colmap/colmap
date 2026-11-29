@@ -66,7 +66,8 @@ bool FeatureExtractionOptions::RequiresOpenGL() const {
           sift->force_covariant_extractor) {
         return false;
       }
-#if defined(COLMAP_CUDA_ENABLED) || defined(COLMAP_HIP_ENABLED)
+#if defined(COLMAP_CUDA_ENABLED) || defined(COLMAP_HIP_ENABLED) || \
+    defined(COLMAP_METAL_ENABLED)
       return false;
 #else
       return use_gpu;

@@ -55,7 +55,8 @@ bool FeatureMatchingOptions::UsesDescriptors() const {
 bool FeatureMatchingOptions::RequiresOpenGL() const {
   switch (type) {
     case FeatureMatcherType::SIFT_BRUTEFORCE: {
-#if defined(COLMAP_CUDA_ENABLED) || defined(COLMAP_HIP_ENABLED)
+#if defined(COLMAP_CUDA_ENABLED) || defined(COLMAP_HIP_ENABLED) || \
+    defined(COLMAP_METAL_ENABLED)
       return false;
 #else
       return use_gpu;

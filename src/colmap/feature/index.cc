@@ -4,6 +4,10 @@
 
 #include "colmap/util/logging.h"
 
+#if defined(COLMAP_METAL_ENABLED)
+#include "colmap/feature/index_metal.h"
+#endif
+
 #include <faiss/IndexFlat.h>
 #include <faiss/IndexIVFFlat.h>
 #include <faiss/IndexIVFPQ.h>
@@ -143,6 +147,13 @@ std::unique_ptr<FeatureDescriptorIndex> FeatureDescriptorIndex::Create(
   switch (type) {
     case Type::FAISS:
       return std::make_unique<FaissFeatureDescriptorIndex>(num_threads);
+    case Type::METAL:
+#if defined(COLMAP_METAL_ENABLED)
+      return CreateMetalFeatureDescriptorIndex(num_threads);
+#else
+      throw std::runtime_error(
+          "Metal feature descriptor index is not available in this build");
+#endif
     default:
       throw std::runtime_error("Feature descriptor index not implemented");
   }

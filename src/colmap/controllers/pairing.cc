@@ -329,6 +329,12 @@ std::vector<std::pair<image_t, image_t>> VocabTreePairGenerator::Next() {
 
 void VocabTreePairGenerator::IndexImages(
     const std::vector<image_t>& image_ids) {
+  // Without any images there is nothing to index, and creating/preparing the
+  // visual index below would dereference a null index.
+  if (image_ids.empty()) {
+    return;
+  }
+
   retrieval::VisualIndex::IndexOptions index_options;
   // We only assign each feature to a single visual word in the indexing phase.
   // During the query phase, we check for overlap in possibly multiple nearest
@@ -375,6 +381,12 @@ void VocabTreePairGenerator::Query(const image_t image_id) {
   // push an empty result and skip retrieval for this image. Otherwise, the
   // consumer would block indefinitely waiting for a result that never arrives.
   try {
+    if (visual_index_ == nullptr) {
+      retrieval.image_scores.clear();
+      THROW_CHECK(queue_.Push(std::move(retrieval)));
+      return;
+    }
+
     auto keypoints = *cache_->GetKeypoints(image_id);
     auto descriptors = *cache_->GetDescriptors(image_id);
     if (options_.max_num_features > 0 &&

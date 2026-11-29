@@ -173,6 +173,22 @@ AutomaticReconstructionController::AutomaticReconstructionController(
 
   option_manager_.feature_extraction->use_gpu = options_.use_gpu;
   option_manager_.feature_matching->use_gpu = options_.use_gpu;
+  option_manager_.feature_matching->use_metal_index = options_.use_metal_index;
+
+#if defined(COLMAP_METAL_ENABLED)
+  // Affine shape estimation is only implemented in the CPU covariant SIFT
+  // extractor, so the high/extreme quality presets silently fall back to CPU
+  // extraction even when the GPU is requested. Make that explicit.
+  if (options_.use_gpu && options_.extraction &&
+      option_manager_.feature_extraction->type == FeatureExtractorType::SIFT &&
+      option_manager_.feature_extraction->sift->estimate_affine_shape) {
+    LOG(WARNING) << "Affine shape estimation is not supported by the Metal SIFT "
+                    "extractor, so SIFT features are extracted on the CPU. Use "
+                    "--quality medium or lower to extract SIFT features on the "
+                    "GPU.";
+  }
+#endif  // COLMAP_METAL_ENABLED
+
   option_manager_.mapper->ba_use_gpu = options_.use_gpu;
   option_manager_.mapper->ba_local_backend = options_.ba_backend;
   option_manager_.mapper->ba_global_backend = options_.ba_backend;
@@ -278,6 +294,17 @@ void AutomaticReconstructionController::Run() {
 
   if (IsStopped()) {
     return;
+  }
+
+  {
+    auto database = Database::Open(*option_manager_.database_path);
+    if (database->NumImages() == 0) {
+      LOG(FATAL_THROW) << "No images found in the image path. Aborting.";
+    }
+    if (database->NumKeypoints() == 0) {
+      LOG(FATAL_THROW)
+          << "No features were extracted from the images. Aborting.";
+    }
   }
 
   if (single_view_calibrator_ != nullptr) {
@@ -483,7 +510,7 @@ void AutomaticReconstructionController::RunDenseMapper() {
 
     // Patch match stereo.
 
-#if defined(COLMAP_CUDA_ENABLED) || defined(COLMAP_HIP_ENABLED)
+#if defined(COLMAP_PATCH_MATCH_ENABLED)
     {
       mvs::PatchMatchController patch_match_controller(
           *option_manager_.patch_match_stereo, dense_path, "COLMAP", "");
@@ -495,7 +522,7 @@ void AutomaticReconstructionController::RunDenseMapper() {
     LOG(WARNING)
         << "Skipping patch match stereo because no GPU backend is available";
     return;
-#endif  // COLMAP_CUDA_ENABLED || COLMAP_HIP_ENABLED
+#endif  // COLMAP_PATCH_MATCH_ENABLED
 
     if (IsStopped()) {
       return;

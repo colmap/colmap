@@ -2,17 +2,30 @@
 
 #include "colmap/controllers/matcher_cache.h"
 
+#if defined(COLMAP_METAL_ENABLED)
+#include "colmap/feature/index_metal.h"
+#endif
 #include "colmap/util/hash_containers.h"
 
 namespace colmap {
 
 FeatureMatcherCache::FeatureMatcherCache(
-    const size_t cache_size, const std::shared_ptr<Database>& database)
+    const size_t cache_size,
+    const std::shared_ptr<Database>& database,
+    const bool use_metal_index)
     : cache_size_(cache_size),
+      use_metal_index_(use_metal_index),
       database_(THROW_CHECK_NOTNULL(database)),
       descriptor_index_cache_(cache_size_, [this](const image_t image_id) {
         auto descriptors = GetDescriptors(image_id);
-        auto index = FeatureDescriptorIndex::Create();
+        FeatureDescriptorIndex::Type index_type =
+            FeatureDescriptorIndex::Type::FAISS;
+#if defined(COLMAP_METAL_ENABLED)
+        if (use_metal_index_ && IsMetalFeatureDescriptorIndexAvailable()) {
+          index_type = FeatureDescriptorIndex::Type::METAL;
+        }
+#endif
+        auto index = FeatureDescriptorIndex::Create(index_type);
         index->Build(descriptors->ToFloat());
         return index;
       }) {

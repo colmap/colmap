@@ -544,14 +544,16 @@ Available functionality without GPU/CUDA
 If you do not have a CUDA-enabled GPU but some other GPU, you can use all COLMAP
 functionality except the dense reconstruction part. However, you can use
 external dense reconstruction software as an alternative, as described in the
-:ref:`Tutorial <dense-reconstruction>`. If you have a GPU with low compute power
-or you want to execute COLMAP on a machine without an attached display and
-without CUDA support, you can run all steps on the CPU by specifying the
-appropriate options (e.g., ``--FeatureExtraction.use_gpu=false`` for the feature
-extraction step). But note that this might result in a significant slow-down of
-the reconstruction pipeline. Please, also note that feature extraction on the
-CPU can consume excessive RAM for large images in the default settings, which
-might require manually reducing the maximum image size using
+:ref:`Tutorial <dense-reconstruction>`. On Apple silicon, both SIFT feature
+extraction and dense reconstruction run on the GPU through Metal (see the
+:ref:`installation instructions <installation>`). If you have a GPU with low
+compute power or you want to execute COLMAP on a machine without an attached
+display and without CUDA support, you can run all steps on the CPU by specifying
+the appropriate options (e.g., ``--FeatureExtraction.use_gpu=false`` for the
+feature extraction step). But note that this might result in a significant
+slow-down of the reconstruction pipeline. Please, also note that feature
+extraction on the CPU can consume excessive RAM for large images in the default
+settings, which might require manually reducing the maximum image size using
 ``--FeatureExtraction.max_image_size`` and/or setting
 ``--SiftExtraction.first_octave 0`` or by manually limiting the number of
 threads using ``--FeatureExtraction.num_threads``.
@@ -860,7 +862,9 @@ for CUDA-enabled GPUs, e.g., ``--PatchMatchStereo.gpu_index=0,1,2,3`` runs the d
 reconstruction on 4 GPUs in parallel. You can also run multiple dense
 reconstruction threads on the same GPU by specifying the same GPU index twice,
 e.g., ``--PatchMatchStereo.gpu_index=0,0,1,1,2,3``. By default, COLMAP runs one
-dense reconstruction thread per CUDA-enabled GPU.
+dense reconstruction thread per CUDA-enabled GPU. With Metal, there is a single
+GPU on Apple silicon, which a single dense reconstruction thread already
+saturates.
 
 
 .. _faq-dense-timeout:
@@ -868,13 +872,13 @@ dense reconstruction thread per CUDA-enabled GPU.
 Fix GPU freezes and timeouts during dense reconstruction
 --------------------------------------------------------
 
-The stereo reconstruction pipeline runs on the GPU using CUDA and puts the GPU
-under heavy load. You might experience a display freeze or even a program crash
-during the reconstruction. As a solution to this problem, you could use a
-secondary GPU in your system, that is not connected to your display by setting
-the GPU indices explicitly (usually index 0 corresponds to the card that the
-display is attached to). Alternatively, you can increase the GPU timeouts of
-your system, as detailed in the following.
+The stereo reconstruction pipeline runs on the GPU using CUDA (or HIP / Metal)
+and puts the GPU under heavy load. You might experience a display freeze or even
+a program crash during the reconstruction. As a solution to this problem, you
+could use a secondary GPU in your system, that is not connected to your display
+by setting the GPU indices explicitly (usually index 0 corresponds to the card
+that the display is attached to). Alternatively, you can increase the GPU
+timeouts of your system, as detailed in the following.
 
 By default, the Windows operating system detects response problems from the GPU,
 and recovers to a functional desktop by resetting the card and aborting the

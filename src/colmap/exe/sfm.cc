@@ -103,6 +103,8 @@ int RunAutomaticReconstructor(int argc, char** argv) {
   options.AddDefaultOption("num_threads", &reconstruction_options.num_threads);
   options.AddDefaultOption("random_seed", &reconstruction_options.random_seed);
   options.AddDefaultOption("use_gpu", &reconstruction_options.use_gpu);
+  options.AddDefaultOption("use_metal_index",
+                           &reconstruction_options.use_metal_index);
   options.AddDefaultOption("gpu_index", &reconstruction_options.gpu_index);
   options.AddDefaultOption("Mapper.ba_backend", &ba_backend, "{ceres, caspar}");
   if (!options.Parse(argc, argv)) {
@@ -147,14 +149,19 @@ int RunAutomaticReconstructor(int argc, char** argv) {
 
   AutomaticReconstructionController controller(reconstruction_options,
                                                reconstruction_manager);
-  if (controller.RequiresOpenGL()) {
-    QApplication app(argc, argv);
-    controller.Setup();
-    RunThreadWithOpenGLContext(&controller);
-  } else {
-    controller.Setup();
-    controller.Start();
-    controller.Wait();
+  try {
+    if (controller.RequiresOpenGL()) {
+      QApplication app(argc, argv);
+      controller.Setup();
+      RunThreadWithOpenGLContext(&controller);
+    } else {
+      controller.Setup();
+      controller.Start();
+      controller.Wait();
+    }
+  } catch (const std::exception& e) {
+    LOG(ERROR) << "Automatic reconstruction failed: " << e.what();
+    return EXIT_FAILURE;
   }
 
   if (signal_handler && signal_handler->ReceivedSignal() != 0) {

@@ -726,6 +726,50 @@ else()
     message(STATUS "Disabling MVS support")
 endif()
 
+# Metal is used for SIFT feature extraction and, when MVS is enabled, for
+# patch match stereo on Apple GPUs. The patch match shaders are compiled at
+# runtime, but the SIFT shaders are compiled at build time, so the Metal
+# toolchain (part of Xcode) is required.
+if(METAL_ENABLED AND APPLE AND NOT CUDA_ENABLED AND NOT HIP_ENABLED)
+    find_library(METAL_FRAMEWORK Metal)
+    find_library(FOUNDATION_FRAMEWORK Foundation)
+    find_program(XCRUN_EXECUTABLE xcrun)
+    set(METAL_COMPILER_FOUND OFF)
+    if(XCRUN_EXECUTABLE)
+        execute_process(
+            COMMAND ${XCRUN_EXECUTABLE} -sdk macosx --find metal
+            OUTPUT_VARIABLE METAL_COMPILER
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET)
+        if(METAL_COMPILER)
+            set(METAL_COMPILER_FOUND ON)
+        endif()
+    endif()
+    if(METAL_FRAMEWORK AND FOUNDATION_FRAMEWORK AND METAL_COMPILER_FOUND)
+        # Use the same compiler (and C++ standard library) as for C++.
+        if(NOT CMAKE_OBJCXX_COMPILER AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            set(CMAKE_OBJCXX_COMPILER "${CMAKE_CXX_COMPILER}")
+        endif()
+        enable_language(OBJCXX)
+        set(CMAKE_OBJCXX_STANDARD 17)
+        set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+        list(APPEND COLMAP_COMPILE_DEFINITIONS COLMAP_METAL_ENABLED)
+        message(STATUS "Enabling Metal support")
+    else()
+        message(STATUS "Disabling Metal support (frameworks or Metal compiler not found)")
+        set(METAL_ENABLED OFF)
+    endif()
+else()
+    message(STATUS "Disabling Metal support")
+    set(METAL_ENABLED OFF)
+endif()
+
+# Patch match stereo needs a GPU backend, which is distinct from CUDA being
+# available (e.g., CUDA is also used for SIFT and bundle adjustment).
+if(MVS_ENABLED AND (CUDA_ENABLED OR HIP_ENABLED OR METAL_ENABLED))
+    list(APPEND COLMAP_COMPILE_DEFINITIONS COLMAP_PATCH_MATCH_ENABLED)
+endif()
+
 if(OPENGL_ENABLED)
     if(NOT GUI_ENABLED)
         message(STATUS "Disabling GUI also disables OpenGL")
@@ -738,8 +782,8 @@ else()
 endif()
 
 set(GPU_ENABLED OFF)
-if(OPENGL_ENABLED OR CUDA_ENABLED OR HIP_ENABLED)
+if(OPENGL_ENABLED OR CUDA_ENABLED OR HIP_ENABLED OR METAL_ENABLED)
     list(APPEND COLMAP_COMPILE_DEFINITIONS COLMAP_GPU_ENABLED)
-    message(STATUS "Enabling GPU support (OpenGL: ${OPENGL_ENABLED}, CUDA: ${CUDA_ENABLED}, HIP: ${HIP_ENABLED})")
+    message(STATUS "Enabling GPU support (OpenGL: ${OPENGL_ENABLED}, CUDA: ${CUDA_ENABLED}, HIP: ${HIP_ENABLED}, Metal: ${METAL_ENABLED})")
     set(GPU_ENABLED ON)
 endif()

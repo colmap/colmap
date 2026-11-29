@@ -374,6 +374,8 @@ void OptionManager::AddFeatureMatchingOptions() {
   AddDefaultOption("FeatureMatching.num_threads",
                    &feature_matching->num_threads);
   AddDefaultOption("FeatureMatching.use_gpu", &feature_matching->use_gpu);
+  AddDefaultOption("FeatureMatching.use_metal_index",
+                   &feature_matching->use_metal_index);
   AddDefaultOption("FeatureMatching.gpu_index", &feature_matching->gpu_index);
   AddDefaultOption("FeatureMatching.guided_matching",
                    &feature_matching->guided_matching);

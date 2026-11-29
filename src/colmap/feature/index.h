@@ -14,6 +14,7 @@ class FeatureDescriptorIndex {
   enum class Type {
     DEFAULT = 1,
     FAISS = 1,
+    METAL = 2,
   };
 
   virtual ~FeatureDescriptorIndex() = default;

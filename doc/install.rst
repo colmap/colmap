@@ -310,6 +310,26 @@ link your Qt 5 installation while configuring CMake::
     brew unlink qt && brew link --force qt
     cmake ...
 
+On Apple silicon, SIFT feature extraction and dense reconstruction
+(``patch_match_stereo``) run on the GPU through **Metal**. This is enabled by
+default (``-DMETAL_ENABLED=ON``) when CUDA and HIP are disabled. Building the
+SIFT shaders requires the Metal toolchain that ships with Xcode; the patch match
+shaders are compiled at runtime. The Metal backends implement the same
+algorithms as the CUDA backends, but SIFT uses a different descriptor
+implementation and patch match a different random number generator, so the
+results are statistically equivalent but not bit-identical. Use
+``-DMETAL_ENABLED=OFF`` to build without Metal.
+
+Metal SIFT is used when ``--FeatureExtraction.use_gpu 1`` and affine shape
+estimation is disabled. The ``high`` and ``extreme`` quality presets of
+``automatic_reconstructor`` enable affine shape estimation, which is only
+implemented in the CPU covariant SIFT extractor, so use ``--quality medium`` or
+lower to extract SIFT features on the GPU. Feature matching uses the CPU FAISS
+descriptor index by default. An exact Metal brute-force index is available with
+``--FeatureMatching.use_metal_index 1`` (or ``--use_metal_index 1`` for
+``automatic_reconstructor``), but it is usually slower than FAISS because it
+does not use an approximate IVF index.
+
 Run COLMAP::
 
     colmap -h

@@ -55,6 +55,12 @@ struct FeatureMatchingOptions : public FeatureMatchingTypeOptions {
   // you should separate multiple GPU indices by comma, e.g., "0,1,2,3".
   std::string gpu_index = "-1";
 
+  // Whether to run the descriptor nearest-neighbor search on the GPU through
+  // Metal. The Metal index is an exact brute-force search, whereas the default
+  // CPU FAISS index uses an approximate IVF index and is usually faster, so
+  // this is disabled by default.
+  bool use_metal_index = false;
+
   // Maximum number of matches.
   int max_num_matches = 32768;
 

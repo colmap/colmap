@@ -12,13 +12,15 @@
 #include "colmap/util/opengl_utils.h"
 #include "colmap/util/string.h"
 
-#if defined(COLMAP_GPU_ENABLED)
+#if defined(COLMAP_METAL_ENABLED)
+#include "thirdparty/SiftMetal/SiftMetal.h"
+#elif defined(COLMAP_GPU_ENABLED)
 #include "thirdparty/SiftGPU/SiftGPU.h"
 #if !defined(COLMAP_GUI_ENABLED)
 // GLEW symbols are already defined by Qt.
 #include <GL/glew.h>
 #endif  // COLMAP_GUI_ENABLED
-#endif  // COLMAP_GPU_ENABLED
+#endif  // COLMAP_METAL_ENABLED
 #include "colmap/util/eigen_alignment.h"
 
 #include "thirdparty/VLFeat/covdet.h"
@@ -522,7 +524,7 @@ class CovariantSiftCPUFeatureExtractor : public FeatureExtractor {
   const FeatureExtractionOptions options_;
 };
 
-#if defined(COLMAP_GPU_ENABLED)
+#if defined(COLMAP_GPU_ENABLED) && !defined(COLMAP_METAL_ENABLED)
 // Mutexes that ensure that only one thread extracts/matches on the same GPU
 // at the same time, since SiftGPU internally uses static variables.
 static std::map<int, std::unique_ptr<std::mutex>> sift_gpu_mutexes_;
@@ -716,7 +718,112 @@ class SiftGPUFeatureExtractor : public FeatureExtractor {
   SiftGPU sift_gpu_;
   std::vector<SiftKeypoint> keypoints_buffer_;
 };
-#endif  // COLMAP_GPU_ENABLED
+#endif  // COLMAP_GPU_ENABLED && !COLMAP_METAL_ENABLED
+
+#if defined(COLMAP_METAL_ENABLED)
+class SiftMetalFeatureExtractor : public FeatureExtractor {
+ public:
+  explicit SiftMetalFeatureExtractor(const FeatureExtractionOptions& options)
+      : options_(options) {
+    THROW_CHECK(options_.Check());
+  }
+
+  static std::unique_ptr<FeatureExtractor> Create(
+      const FeatureExtractionOptions& options) {
+    // SiftMetal keeps per-instance state, but initialization touches global
+    // Metal state, so serialize it like the SiftGPU path does.
+    static std::mutex mutex;
+    std::lock_guard<std::mutex> lock(mutex);
+
+    if (options.sift->darkness_adaptivity) {
+      LOG(WARNING) << "Darkness adaptivity is not supported by the Metal SIFT "
+                      "extractor and will be ignored.";
+    }
+
+    const std::vector<int> gpu_indices = CSVToVector<int>(options.gpu_index);
+    if (gpu_indices.size() != 1 ||
+        (gpu_indices[0] != -1 && gpu_indices[0] != 0)) {
+      LOG(WARNING) << "The Metal SIFT extractor uses the default Metal device; "
+                      "the gpu_index option is ignored.";
+    }
+
+    auto extractor = std::make_unique<SiftMetalFeatureExtractor>(options);
+
+    sift_metal::Options metal_options;
+    metal_options.num_octaves = options.sift->num_octaves;
+    metal_options.scales_per_octave = options.sift->octave_resolution;
+    metal_options.first_octave = options.sift->first_octave;
+    metal_options.peak_threshold =
+        static_cast<float>(options.sift->peak_threshold);
+    metal_options.edge_threshold =
+        static_cast<float>(options.sift->edge_threshold);
+    metal_options.max_num_features = options.sift->max_num_features;
+    metal_options.max_num_orientations = options.sift->max_num_orientations;
+    metal_options.upright = options.sift->upright;
+
+    const int max_image_size = options.EffMaxImageSize();
+    if (!extractor->extractor_.Init(
+            metal_options, max_image_size, max_image_size)) {
+      LOG(ERROR) << "Failed to initialize Metal SIFT extractor";
+      return nullptr;
+    }
+
+    return extractor;
+  }
+
+  bool Extract(const Bitmap& bitmap,
+               FeatureKeypoints* keypoints,
+               FeatureDescriptors* descriptors) override {
+    THROW_CHECK(bitmap.IsGrey());
+    THROW_CHECK_NOTNULL(keypoints);
+    THROW_CHECK_NOTNULL(descriptors);
+
+    sift_metal::ExtractResult metal_result;
+    if (!extractor_.Extract(bitmap.RowMajorData().data(),
+                            bitmap.Width(),
+                            bitmap.Height(),
+                            &metal_result)) {
+      return false;
+    }
+
+    const size_t num_features = metal_result.keypoints.size();
+    keypoints->resize(num_features);
+    for (size_t i = 0; i < num_features; ++i) {
+      const sift_metal::Keypoint& keypoint = metal_result.keypoints[i];
+      (*keypoints)[i] = FeatureKeypoint(
+          keypoint.x, keypoint.y, keypoint.sigma, keypoint.orientation);
+    }
+
+    FeatureDescriptorsFloatData descriptors_float(num_features,
+                                                  kSiftDescriptorDim);
+    for (size_t i = 0; i < num_features; ++i) {
+      for (int j = 0; j < kSiftDescriptorDim; ++j) {
+        descriptors_float(i, j) =
+            metal_result.descriptors[i * kSiftDescriptorDim + j];
+      }
+    }
+
+    if (options_.sift->normalization ==
+        SiftExtractionOptions::Normalization::L2) {
+      L2NormalizeFeatureDescriptors(&descriptors_float);
+    } else if (options_.sift->normalization ==
+               SiftExtractionOptions::Normalization::L1_ROOT) {
+      L1RootNormalizeFeatureDescriptors(&descriptors_float);
+    } else {
+      LOG(FATAL_THROW) << "Normalization type not supported";
+    }
+
+    descriptors->data = FeatureDescriptorsToUnsignedByte(descriptors_float);
+    descriptors->type = FeatureExtractorType::SIFT;
+
+    return true;
+  }
+
+ private:
+  const FeatureExtractionOptions options_;
+  sift_metal::SiftMetalExtractor extractor_;
+};
+#endif  // COLMAP_METAL_ENABLED
 
 }  // namespace
 
@@ -728,12 +835,15 @@ std::unique_ptr<FeatureExtractor> CreateSiftFeatureExtractor(
     LOG(INFO) << "Creating Covariant SIFT CPU feature extractor";
     return CovariantSiftCPUFeatureExtractor::Create(options);
   } else if (options.use_gpu) {
-#if defined(COLMAP_GPU_ENABLED)
+#if defined(COLMAP_METAL_ENABLED)
+    LOG(INFO) << "Creating SIFT Metal feature extractor";
+    return SiftMetalFeatureExtractor::Create(options);
+#elif defined(COLMAP_GPU_ENABLED)
     LOG(INFO) << "Creating SIFT GPU feature extractor";
     return SiftGPUFeatureExtractor::Create(options);
 #else
     return nullptr;
-#endif  // COLMAP_GPU_ENABLED
+#endif  // COLMAP_METAL_ENABLED
   } else {
     LOG(INFO) << "Creating SIFT CPU feature extractor";
     return SiftCPUFeatureExtractor::Create(options);
@@ -1057,9 +1167,15 @@ class SiftCPUFeatureMatcher : public FeatureMatcher {
 
     matches->clear();
 
+    // The descriptor index cache is optional. Without it (e.g., when the
+    // matcher is used directly rather than through the matching controller),
+    // fall back to the brute-force matcher.
+    const bool use_descriptor_index =
+        !options_.sift->cpu_brute_force_matcher &&
+        options_.sift->cpu_descriptor_index_cache != nullptr;
     std::shared_ptr<FeatureDescriptorIndex> index1;
     std::shared_ptr<FeatureDescriptorIndex> index2;
-    if (!options_.sift->cpu_brute_force_matcher) {
+    if (use_descriptor_index) {
       auto get_index = [this](const Image& image) {
         return options_.sift->cpu_descriptor_index_cache->Get(image.image_id);
       };
@@ -1072,7 +1188,7 @@ class SiftCPUFeatureMatcher : public FeatureMatcher {
       return;
     }
 
-    if (options_.sift->cpu_brute_force_matcher) {
+    if (!use_descriptor_index) {
       const Eigen::RowMajorMatrixXf dot_products =
           ComputeSiftDistanceMatrix(DistanceType::DOT_PRODUCT,
                                     image1.descriptors->data,
@@ -1260,7 +1376,7 @@ class SiftCPUFeatureMatcher : public FeatureMatcher {
   ImageFeatureCache<std::shared_ptr<FeatureDescriptorIndex>> index_cache_;
 };
 
-#if defined(COLMAP_GPU_ENABLED)
+#if defined(COLMAP_GPU_ENABLED) && !defined(COLMAP_METAL_ENABLED)
 
 // Number of floats per feature in the SiftGPU bearing-plus-Jacobian layout:
 // the unit bearing followed by the two columns of d(bearing) / d(pixel).
@@ -1618,7 +1734,7 @@ class SiftGPUFeatureMatcher : public FeatureMatcher {
   std::optional<Camera> prev_norm_camera1_;
   std::optional<Camera> prev_norm_camera2_;
 };
-#endif  // COLMAP_GPU_ENABLED
+#endif  // COLMAP_GPU_ENABLED && !COLMAP_METAL_ENABLED
 
 }  // namespace
 
@@ -1629,12 +1745,16 @@ std::unique_ptr<FeatureMatcher> CreateSiftFeatureMatcher(
     return CreateLightGlueONNXFeatureMatcher(options, options.sift->lightglue);
   } else if (options.type == FeatureMatcherType::SIFT_BRUTEFORCE) {
     if (options.use_gpu) {
-#ifdef COLMAP_GPU_ENABLED
+#if defined(COLMAP_GPU_ENABLED) && !defined(COLMAP_METAL_ENABLED)
       LOG(INFO) << "Creating SIFT GPU feature matcher";
       return SiftGPUFeatureMatcher::Create(options);
+#elif defined(COLMAP_METAL_ENABLED)
+      // Metal accelerates feature extraction; matching uses the CPU index.
+      LOG(INFO) << "Creating SIFT CPU feature matcher (Metal build)";
+      return SiftCPUFeatureMatcher::Create(options);
 #else
       return nullptr;
-#endif  // COLMAP_GPU_ENABLED
+#endif  // COLMAP_GPU_ENABLED && !COLMAP_METAL_ENABLED
     } else {
       LOG(INFO) << "Creating SIFT CPU feature matcher";
       return SiftCPUFeatureMatcher::Create(options);

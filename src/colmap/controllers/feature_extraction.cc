@@ -484,6 +484,18 @@ class FeatureExtractorController : public Thread {
 
     for (auto& extractor : extractors_) {
       if (!extractor->CheckValidSetup()) {
+        // Tear down the pipeline, otherwise the worker threads stay blocked on
+        // their queues and their destructors terminate the process.
+        resizer_queue_->Stop();
+        extractor_queue_->Stop();
+        writer_queue_->Stop();
+        for (auto& resizer : resizers_) {
+          resizer->Wait();
+        }
+        for (auto& extractor : extractors_) {
+          extractor->Wait();
+        }
+        writer_->Wait();
         return;
       }
     }

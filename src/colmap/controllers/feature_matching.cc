@@ -136,7 +136,9 @@ class FeatureMatcherThread : public Thread {
       const std::filesystem::path& database_path) {
     auto database = Database::Open(database_path);
     auto cache = std::make_shared<FeatureMatcherCache>(
-        pairing_options.CacheSize(), database);
+        pairing_options.CacheSize(),
+        database,
+        matching_options.use_gpu && matching_options.use_metal_index);
     return std::make_unique<FeatureMatcherThread>(
         matching_options,
         geometry_options,
