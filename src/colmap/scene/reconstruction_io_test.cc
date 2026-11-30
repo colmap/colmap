@@ -349,8 +349,11 @@ TEST_P(ParameterizedReaderWriterTests, RoundtripImageNamesWithWhitespace) {
   synthetic_dataset_options.num_points3D = 10;
   SynthesizeDataset(synthetic_dataset_options, &orig);
 
+  // Exercise a name that spans the binary writer's 32 KiB buffer.
   const std::vector<std::string> names = {
-      "image (1).jpg", "sub dir/image  2.jpg", "image3.jpg"};
+      "image (1).jpg",
+      "sub dir/" + std::string(32 * 1024, 'x') + " 2.jpg",
+      "image3.jpg"};
   const std::vector<image_t> image_ids = orig.RegImageIds();
   ASSERT_EQ(image_ids.size(), names.size());
   for (size_t i = 0; i < names.size(); ++i) {
