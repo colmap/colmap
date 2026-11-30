@@ -101,20 +101,20 @@ void WriteCOLMAPCommands(const bool geometric,
     *file << indent << "  --input_type photometric \\\n";
   }
   *file << indent << "  --output_path "
-        << workspace_path / (output_prefix + "fused.ply") << " \\\n";
+        << workspace_path / (output_prefix + "fused.ply") << '\n';
 
   *file << indent << "$COLMAP_EXE_PATH/colmap poisson_mesher \\\n";
   *file << indent << "  --input_path "
         << workspace_path / (output_prefix + "fused.ply") << " \\\n";
   *file << indent << "  --output_path "
-        << workspace_path / (output_prefix + "meshed-poisson.ply") << " \\\n";
+        << workspace_path / (output_prefix + "meshed-poisson.ply") << '\n';
 
   *file << indent << "$COLMAP_EXE_PATH/colmap delaunay_mesher \\\n";
   *file << indent << "  --input_path " << workspace_path / output_prefix
         << " \\\n";
   *file << indent << "  --input_type dense \\\n";
   *file << indent << "  --output_path "
-        << workspace_path / (output_prefix + "meshed-delaunay.ply") << " \\\n";
+        << workspace_path / (output_prefix + "meshed-delaunay.ply") << '\n';
 }
 
 }  // namespace
@@ -215,27 +215,19 @@ bool COLMAPUndistorter::Undistort(const image_t image_id) const {
   const auto input_image_path = image_path_ / image.Name();
   const auto output_image_path = output_path_ / "images" / image.Name();
 
-  // Non-perspective cameras (e.g. EQUIRECTANGULAR) have no pinhole image plane
-  // to undistort to. Without a size limit they are copied through unchanged
-  // (they cannot be rescaled to a pinhole image for MVS); with a max_image_size
-  // they still go through UndistortImage below, which resizes them to a smaller
-  // image of the same model.
-  if (!camera.IsPerspective() && camera_options_.max_image_size < 0 &&
-      ExistsFile(input_image_path)) {
-    LOG(WARNING) << "Cannot undistort image " << image.Name()
-                 << " with non-perspective camera model " << camera.ModelName()
-                 << "; copying the original image.";
-    FileCopy(input_image_path, output_image_path, options_.copy_type);
-    return true;
-  }
-
-  // Already-undistorted perspective images are copied through only when no
-  // rescaling or target camera is requested; otherwise they still go through
+  // Copy through images that need no undistortion (see IsUndistortionNoOp).
+  // With a max_image_size or target camera, they still go through
   // UndistortImage below.
   if (IsUndistortionNoOp(camera_options_, camera) &&
       ExistsFile(input_image_path)) {
-    LOG(INFO) << "Copying already undistorted image to location: "
-              << output_image_path;
+    if (camera.IsSpherical()) {
+      LOG(WARNING) << "Cannot undistort image " << image.Name()
+                   << " with spherical camera model " << camera.ModelName()
+                   << "; copying the original image.";
+    } else {
+      LOG(INFO) << "Copying already undistorted image to location: "
+                << output_image_path;
+    }
     FileCopy(input_image_path, output_image_path, options_.copy_type);
     return true;
   }
@@ -640,6 +632,10 @@ void StandaloneImageUndistorter::Run() {
   run_timer.Start();
 
   CreateDirIfNotExists(output_path_);
+  for (const auto& [image_name, camera] : options_.image_names_and_cameras) {
+    CreateDirIfNotExists((output_path_ / image_name).parent_path(),
+                         /*recursive=*/true);
+  }
 
   ThreadPool thread_pool(options_.num_threads);
   std::vector<std::shared_future<bool>> futures;

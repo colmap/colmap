@@ -88,27 +88,16 @@ void GenerateReconstruction(const image_t num_images,
 
   Camera camera =
       Camera::CreateFromModelId(1, CameraModelId::kPinhole, 1, 1, 1);
-  reconstruction->AddCamera(camera);
-  Rig rig;
-  rig.SetRigId(1);
-  rig.AddRefSensor(camera.SensorId());
-  reconstruction->AddRig(rig);
+  reconstruction->AddCameraWithTrivialRig(camera);
 
   for (image_t image_id = 1; image_id <= num_images; ++image_id) {
-    Frame frame;
-    frame.SetFrameId(image_id);
-    frame.SetRigId(rig.RigId());
-    frame.AddDataId(data_t(camera.SensorId(), image_id));
-    frame.SetRigFromWorld(Rigid3d());
-    reconstruction->AddFrame(frame);
     Image image;
     image.SetImageId(image_id);
     image.SetCameraId(camera.camera_id);
-    image.SetFrameId(frame.FrameId());
     image.SetName("image" + std::to_string(image_id));
     image.SetPoints2D(
         std::vector<Eigen::Vector2d>(kNumPoints2D, Eigen::Vector2d::Zero()));
-    reconstruction->AddImage(image);
+    reconstruction->AddImageWithTrivialFrame(image, Rigid3d());
   }
 }
 
@@ -574,6 +563,27 @@ TEST(Reconstruction, AddObservation) {
   EXPECT_EQ(reconstruction.Image(3).NumPoints3D(), 1);
   EXPECT_TRUE(reconstruction.Image(3).Point2D(2).HasPoint3D());
   EXPECT_EQ(reconstruction.Point3D(point3D_id).track.Length(), 3);
+}
+
+TEST(Reconstruction, FailedAdditionsPreserveState) {
+  Reconstruction reconstruction;
+  GenerateReconstruction(2, &reconstruction);
+  Track track;
+  track.AddElement(2, 0);
+  const point3D_t point3D_id =
+      reconstruction.AddPoint3D(Eigen::Vector3d::Zero(), track);
+  track.SetElements({{1, 0}, {2, 0}});
+  EXPECT_THROW(reconstruction.AddPoint3D(Eigen::Vector3d::Zero(), track),
+               std::invalid_argument);
+  EXPECT_THROW(reconstruction.AddPoint3D(kInvalidPoint3DId, Point3D()),
+               std::invalid_argument);
+  EXPECT_THROW(
+      reconstruction.AddObservation(point3D_id + 1, TrackElement(1, 0)),
+      std::out_of_range);
+  EXPECT_FALSE(reconstruction.Image(1).Point2D(0).HasPoint3D());
+  EXPECT_EQ(reconstruction.AddPoint3D(Eigen::Vector3d::Zero(), Track()),
+            point3D_id + 1);
+  EXPECT_TRUE(reconstruction.IsValid());
 }
 
 TEST(Reconstruction, MergePoints3D) {
@@ -1127,31 +1137,17 @@ TEST(Reconstruction, TranscribeImageIdsToDatabase) {
 
   // Create a reconstruction with different image IDs but same names.
   Reconstruction reconstruction;
-  reconstruction.AddCamera(camera);
-  Rig rig;
-  rig.SetRigId(1);
-  rig.AddRefSensor(camera.SensorId());
-  reconstruction.AddRig(rig);
+  reconstruction.AddCameraWithTrivialRig(camera);
 
   const std::vector<image_t> recon_image_ids = {100, 200, 300};
   for (size_t i = 0; i < 3; ++i) {
-    const image_t image_id = recon_image_ids.at(i);
-
-    Frame frame;
-    frame.SetFrameId(image_id);
-    frame.SetRigId(rig.RigId());
-    frame.AddDataId(data_t(camera.SensorId(), image_id));
-    frame.SetRigFromWorld(Rigid3d());
-    reconstruction.AddFrame(frame);
-
     Image image;
-    image.SetImageId(image_id);
+    image.SetImageId(recon_image_ids.at(i));
     image.SetCameraId(camera.camera_id);
-    image.SetFrameId(frame.FrameId());
     image.SetName(kImageNames.at(i));
     image.SetPoints2D(
         std::vector<Eigen::Vector2d>(10, Eigen::Vector2d::Zero()));
-    reconstruction.AddImage(image);
+    reconstruction.AddImageWithTrivialFrame(image, Rigid3d());
   }
 
   // Add a 3D point with observations to test track updates.

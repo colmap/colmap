@@ -14,6 +14,7 @@
 #include "colmap/util/types.h"
 
 #include <fstream>
+#include <string>
 
 namespace colmap {
 
@@ -176,23 +177,14 @@ void ReadImagesBinary(Reconstruction& reconstruction, std::istream& stream) {
 
     image.SetCameraId(ReadBinaryLittleEndian<camera_t>(&stream));
 
-    if (is_legacy_reconstruction) {
-      CreateFrameForImage(image, cam_from_world, reconstruction);
-      image.SetFrameId(image.ImageId());
-      image.SetFramePtr(&reconstruction.Frame(image.ImageId()));
-    } else {
+    if (!is_legacy_reconstruction) {
       Frame* frame = image_to_frame.at(image.ImageId());
       image.SetFrameId(frame->FrameId());
       image.SetFramePtr(frame);
     }
 
-    char name_char;
-    do {
-      stream.read(&name_char, 1);
-      if (name_char != '\0') {
-        image.Name() += name_char;
-      }
-    } while (name_char != '\0');
+    std::getline(stream, image.Name(), '\0');
+    THROW_CHECK(stream.good()) << "Image name must be null-terminated";
 
     const size_t num_points2D = ReadBinaryLittleEndian<uint64_t>(&stream);
 
@@ -216,7 +208,11 @@ void ReadImagesBinary(Reconstruction& reconstruction, std::istream& stream) {
       }
     }
 
-    reconstruction.AddImage(std::move(image));
+    if (is_legacy_reconstruction) {
+      reconstruction.AddImageWithTrivialFrame(std::move(image), cam_from_world);
+    } else {
+      reconstruction.AddImage(std::move(image));
+    }
   }
 }
 
