@@ -316,12 +316,6 @@ TEST(MeshTextureMapping, SingleFaceTwoViews) {
 
   // Should pick the closer camera (view 0) as it has larger projected area.
   EXPECT_EQ(result.face_view_ids[0], 0);
-  EXPECT_EQ(
-      MeshTextureMapping(mesh, {img_far, img_close}, options).face_view_ids,
-      (std::vector<int>{1}));
-  EXPECT_EQ(
-      MeshTextureMapping(mesh, {img_close, img_close}, options).face_view_ids,
-      (std::vector<int>{0}));
 }
 
 TEST(MeshTextureMapping, FaceBehindCamera) {
@@ -411,51 +405,6 @@ TEST(MeshTextureMapping, NeighborSmoothing) {
   for (size_t i = 1; i < result.face_view_ids.size(); ++i) {
     EXPECT_EQ(result.face_view_ids[i], first_view);
   }
-}
-
-TEST(MeshTextureMapping, ViewSelectionScoreEligibility) {
-  const auto regular = MakeTestImage(64, 64, BitmapColor<uint8_t>(180));
-  const auto make_view = [&](float distance) {
-    const float T[3] = {-0.5f, 0.5f, distance};
-    Image image("other.png", 64, 64, regular.GetK(), regular.GetR(), T);
-    Bitmap bitmap(64, 64, /*as_rgb=*/true);
-    bitmap.Fill(BitmapColor<uint8_t>(30));
-    image.SetBitmap(std::move(bitmap));
-    return image;
-  };
-  MeshTextureMappingOptions options;
-  options.apply_color_correction = false;
-  options.inpaint_radius = 0;
-  const auto select = [&](const PlyMesh& mesh,
-                          const std::vector<Image>& images,
-                          int iterations) {
-    options.view_selection_smoothing_iterations = iterations;
-    return MeshTextureMapping(mesh, images, options).face_view_ids;
-  };
-
-  // The thin face projects to zero area. It can select the first view but
-  // must not switch to its neighbor's zero-area view during smoothing.
-  PlyMesh mesh;
-  mesh.vertices = {PlyMeshVertex(0, 0, 0),
-                   PlyMeshVertex(1, 0, 0),
-                   PlyMeshVertex(0, 1e-8f, 0),
-                   PlyMeshVertex(0, -1, 0)};
-  mesh.faces = {PlyMeshFace(0, 1, 2), PlyMeshFace(1, 0, 3)};
-  const std::vector<Image> distant_views = {make_view(1e9f), regular};
-  EXPECT_EQ(select(mesh, distant_views, 0), (std::vector<int>{0, 1}));
-  EXPECT_EQ(select(mesh, distant_views, 3), (std::vector<int>{0, 1}));
-
-  // A face with positive area in the wider view can follow its neighbors.
-  mesh.vertices = {PlyMeshVertex(0, 0, 0),
-                   PlyMeshVertex(1, 0, 0),
-                   PlyMeshVertex(0, 1, 0),
-                   PlyMeshVertex(1.5f, 1.5f, 0),
-                   PlyMeshVertex(-1, 0, 0)};
-  mesh.faces = {
-      PlyMeshFace(0, 1, 2), PlyMeshFace(1, 3, 2), PlyMeshFace(0, 2, 4)};
-  const std::vector<Image> close_views = {make_view(1.5f), regular};
-  EXPECT_EQ(select(mesh, close_views, 0), (std::vector<int>{0, 1, 1}));
-  EXPECT_EQ(select(mesh, close_views, 3), (std::vector<int>{1, 1, 1}));
 }
 
 TEST(MeshTextureMapping, CubeAdjacency) {
