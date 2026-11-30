@@ -227,8 +227,8 @@ class DelaunayMeshingInput {
 
       const K::Point_3 point_position = EigenToCGAL(point.position);
 
-      // Insert point into triangulation until there is one cell.
-      if (triangulation.number_of_vertices() < 4) {
+      // Insert points until the triangulation contains a 3D cell.
+      if (triangulation.dimension() < 3) {
         triangulation.insert(point_position);
         continue;
       }
@@ -604,6 +604,13 @@ PlyMesh DelaunayMeshing(const DelaunayMeshingOptions& options,
   const auto triangulation = input_data.CreateSubSampledDelaunayTriangulation(
       options.max_proj_dist, options.max_depth_dist);
 
+  // Ray traversal and graph construction require three-dimensional cells.
+  if (triangulation.dimension() < 3) {
+    LOG(WARNING) << "Input points do not form a 3D triangulation; returning "
+                    "an empty mesh.";
+    return {};
+  }
+
   // Helper class to efficiently trace rays through the triangulation.
   LOG(INFO) << "Initializing ray tracer...";
   const DelaunayTriangulationRayCaster ray_caster(triangulation);
@@ -714,6 +721,9 @@ PlyMesh DelaunayMeshing(const DelaunayMeshingOptions& options,
         int behind_neighbor_idx = -1;
         double behind_distance_squared = 0.0;
         for (int neighbor_idx = 0; neighbor_idx < 4; ++neighbor_idx) {
+          if (triangulation.is_infinite(behind_point_cell, neighbor_idx)) {
+            continue;
+          }
           const K::Triangle_3 triangle =
               triangulation.triangle(behind_point_cell, neighbor_idx);
 
@@ -891,6 +901,9 @@ PlyMesh DelaunayMeshing(const DelaunayMeshingOptions& options,
   LOG(INFO) << "Creating surface mesh model...";
 
   PlyMesh mesh;
+  if (surface_facets.empty()) {
+    return mesh;
+  }
 
   NodeHashMap<const Delaunay::Vertex_handle, size_t> surface_vertex_indices;
   surface_vertex_indices.reserve(surface_vertices.size());
