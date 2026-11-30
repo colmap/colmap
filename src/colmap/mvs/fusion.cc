@@ -48,6 +48,33 @@ int FindNextImage(const std::vector<std::vector<int>>& overlapping_images,
 
 }  // namespace internal
 
+// Scratch belongs to one row task and retains capacity only within that task.
+struct StereoFusion::FusionBuffers {
+  void Clear() {
+    fusion_queue.clear();
+    fused_point_x.clear();
+    fused_point_y.clear();
+    fused_point_z.clear();
+    fused_point_nx.clear();
+    fused_point_ny.clear();
+    fused_point_nz.clear();
+    fused_point_r.clear();
+    fused_point_g.clear();
+    fused_point_b.clear();
+  }
+
+  std::vector<FusionData> fusion_queue;
+  std::vector<float> fused_point_x;
+  std::vector<float> fused_point_y;
+  std::vector<float> fused_point_z;
+  std::vector<float> fused_point_nx;
+  std::vector<float> fused_point_ny;
+  std::vector<float> fused_point_nz;
+  std::vector<uint8_t> fused_point_r;
+  std::vector<uint8_t> fused_point_g;
+  std::vector<uint8_t> fused_point_b;
+};
+
 void StereoFusionOptions::Print() const {
 #define PrintOption(option) LOG(INFO) << #option ": " << (option);
   LOG_HEADING2("StereoFusion::Options");
@@ -231,6 +258,7 @@ void StereoFusion::Run() {
                                     const int width,
                                     const int image_idx) {
     const auto& fused_pixel_mask = fused_pixel_masks_[image_idx];
+    FusionBuffers buffers;
     const int row_end = std::min(height, row_start + kRowStride);
     for (int row = row_start; row < row_end; ++row) {
       for (int col = 0; col < width; ++col) {
@@ -239,7 +267,7 @@ void StereoFusion::Run() {
           continue;
         }
         const int thread_id = thread_pool.GetThreadIndex();
-        Fuse(thread_id, image_idx, row, col);
+        Fuse(thread_id, image_idx, row, col, buffers);
       }
     }
   };
@@ -346,24 +374,27 @@ void StereoFusion::InitFusedPixelMask(int image_idx,
 void StereoFusion::Fuse(const int thread_id,
                         const int image_idx,
                         const int row,
-                        const int col) {
+                        const int col,
+                        FusionBuffers& buffers) {
+  buffers.Clear();
+
   // Next points to fuse.
-  std::vector<FusionData> fusion_queue;
+  auto& fusion_queue = buffers.fusion_queue;
   fusion_queue.emplace_back(image_idx, row, col, 0);
 
   Eigen::Vector4f fused_ref_point = Eigen::Vector4f::Zero();
   Eigen::Vector3f fused_ref_normal = Eigen::Vector3f::Zero();
 
   // Points of different pixels of the currently point to be fused.
-  std::vector<float> fused_point_x;
-  std::vector<float> fused_point_y;
-  std::vector<float> fused_point_z;
-  std::vector<float> fused_point_nx;
-  std::vector<float> fused_point_ny;
-  std::vector<float> fused_point_nz;
-  std::vector<uint8_t> fused_point_r;
-  std::vector<uint8_t> fused_point_g;
-  std::vector<uint8_t> fused_point_b;
+  auto& fused_point_x = buffers.fused_point_x;
+  auto& fused_point_y = buffers.fused_point_y;
+  auto& fused_point_z = buffers.fused_point_z;
+  auto& fused_point_nx = buffers.fused_point_nx;
+  auto& fused_point_ny = buffers.fused_point_ny;
+  auto& fused_point_nz = buffers.fused_point_nz;
+  auto& fused_point_r = buffers.fused_point_r;
+  auto& fused_point_g = buffers.fused_point_g;
+  auto& fused_point_b = buffers.fused_point_b;
   FlatHashSet<int> fused_point_visibility;
 
   while (!fusion_queue.empty()) {
