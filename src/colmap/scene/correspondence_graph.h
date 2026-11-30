@@ -157,6 +157,9 @@ class CorrespondenceGraph {
     struct TwoViewGeometry two_view_geometry;
   };
 
+  CorrespondenceRange FindCorrespondencesInImage(const Image& image,
+                                                 point2D_t point2D_idx) const;
+
   bool finalized_ = false;
   // image_pairs_ is only inserted into during graph construction and is
   // read-only after Finalize(), so a flat (open-addressing) map is safe and
