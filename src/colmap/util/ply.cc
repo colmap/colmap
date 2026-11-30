@@ -55,6 +55,11 @@ bool IsPlyFloatType(const std::string& type) {
          type == "float64";
 }
 
+// Whether a PLY scalar property type is an unsigned 8-bit integer type.
+bool IsPlyUint8Type(const std::string& type) {
+  return type == "uchar" || type == "uint8";
+}
+
 }  // namespace
 
 std::vector<PlyPoint> ReadPly(const std::filesystem::path& path) {
@@ -149,7 +154,8 @@ std::vector<PlyPoint> ReadPly(const std::filesystem::path& path) {
       const std::string& dtype = line_elems[1];
       const std::string& pname = line_elems[2];
       const bool is_float = IsPlyFloatType(dtype);
-      THROW_CHECK(is_float || dtype == "uchar")
+      const bool is_uint8 = IsPlyUint8Type(dtype);
+      THROW_CHECK(is_float || is_uint8)
           << "PLY import only supports float, double, and uchar data types";
 
       if (is_float && pname == "x") {
@@ -176,18 +182,18 @@ std::vector<PlyPoint> ReadPly(const std::filesystem::path& path) {
         NZ_index = index;
         NZ_byte_pos = num_bytes_per_line;
         NZ_double = (dtype == "double" || dtype == "float64");
-      } else if (dtype == "uchar" &&
+      } else if (is_uint8 &&
                  (pname == "r" || pname == "red" || pname == "diffuse_red" ||
                   pname == "ambient_red" || pname == "specular_red")) {
         R_index = index;
         R_byte_pos = num_bytes_per_line;
-      } else if (dtype == "uchar" &&
+      } else if (is_uint8 &&
                  (pname == "g" || pname == "green" ||
                   pname == "diffuse_green" || pname == "ambient_green" ||
                   pname == "specular_green")) {
         G_index = index;
         G_byte_pos = num_bytes_per_line;
-      } else if (dtype == "uchar" &&
+      } else if (is_uint8 &&
                  (pname == "b" || pname == "blue" || pname == "diffuse_blue" ||
                   pname == "ambient_blue" || pname == "specular_blue")) {
         B_index = index;
@@ -199,7 +205,7 @@ std::vector<PlyPoint> ReadPly(const std::filesystem::path& path) {
         num_bytes_per_line += 4;
       } else if (line_elems[1] == "double" || line_elems[1] == "float64") {
         num_bytes_per_line += 8;
-      } else if (line_elems[1] == "uchar") {
+      } else if (is_uint8) {
         num_bytes_per_line += 1;
       } else {
         LOG(FATAL_THROW) << "Invalid data type: " << line_elems[1];
