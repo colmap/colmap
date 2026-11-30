@@ -166,7 +166,7 @@ TEST(ReadPointsVisibility, TruncatedFile) {
     WritePointsVisibility(vis_path, data);
     std::filesystem::resize_file(vis_path, num_bytes);
     EXPECT_THROW(ReadPointsVisibility(vis_path, data.size()),
-                 std::ios_base::failure);
+                 std::invalid_argument);
   }
 }
 
