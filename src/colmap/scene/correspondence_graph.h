@@ -150,15 +150,15 @@ class CorrespondenceGraph {
     std::vector<point2D_t> flat_corr_begs;
   };
 
-  CorrespondenceRange FindCorrespondencesInImage(const Image& image,
-                                                 point2D_t point2D_idx) const;
-
   struct ImagePair {
     // The number of inlier matches between pairs of images.
     point2D_t num_matches = 0;
     // The two-view geometry of the image pair without matches.
     struct TwoViewGeometry two_view_geometry;
   };
+
+  CorrespondenceRange FindCorrespondencesInImage(const Image& image,
+                                                 point2D_t point2D_idx) const;
 
   bool finalized_ = false;
   // image_pairs_ is only inserted into during graph construction and is
