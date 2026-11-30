@@ -20,20 +20,9 @@ DepthMap::DepthMap(const size_t width,
       depth_min_(depth_min),
       depth_max_(depth_max) {}
 
-DepthMap::DepthMap(const Mat<float>& mat,
-                   const float depth_min,
-                   const float depth_max)
-    : DepthMap(0, 0, depth_min, depth_max) {
-  THROW_CHECK_EQ(mat.GetDepth(), 1);
-  Mat<float>::operator=(mat);
-}
-
-DepthMap::DepthMap(Mat<float>&& mat,
-                   const float depth_min,
-                   const float depth_max)
-    : DepthMap(0, 0, depth_min, depth_max) {
-  THROW_CHECK_EQ(mat.GetDepth(), 1);
-  Mat<float>::operator=(std::move(mat));
+DepthMap::DepthMap(Mat<float> mat, const float depth_min, const float depth_max)
+    : Mat<float>(std::move(mat)), depth_min_(depth_min), depth_max_(depth_max) {
+  THROW_CHECK_EQ(GetDepth(), 1);
 }
 
 void DepthMap::Rescale(const float factor) {

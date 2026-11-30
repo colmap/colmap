@@ -14,14 +14,8 @@ NormalMap::NormalMap() : Mat<float>(0, 0, 3) {}
 NormalMap::NormalMap(const size_t width, const size_t height)
     : Mat<float>(width, height, 3) {}
 
-NormalMap::NormalMap(const Mat<float>& mat) : NormalMap() {
-  THROW_CHECK_EQ(mat.GetDepth(), 3);
-  Mat<float>::operator=(mat);
-}
-
-NormalMap::NormalMap(Mat<float>&& mat) : NormalMap() {
-  THROW_CHECK_EQ(mat.GetDepth(), 3);
-  Mat<float>::operator=(std::move(mat));
+NormalMap::NormalMap(Mat<float> mat) : Mat<float>(std::move(mat)) {
+  THROW_CHECK_EQ(GetDepth(), 3);
 }
 
 void NormalMap::Rescale(const float factor) {
