@@ -1556,27 +1556,20 @@ __global__ void SweepFromTopToBottomCooperative(
       if (owner && valid) {
         // Separate photo and geometric additions preserve scalar sample order.
         for (int slot = 0; slot < sample_count; ++slot) {
-          if (data.sources[slot][lane] < 0) continue;
-          // Restore duplicate slots before the ordered accumulation.
+          const int source = data.sources[slot][lane];
+          if (source < 0) continue;
+          int cost_slot = slot;
           for (int prev_slot = 0; prev_slot < slot; ++prev_slot) {
-            if (data.sources[prev_slot][lane] != data.sources[slot][lane]) {
-              continue;
+            if (data.sources[prev_slot][lane] == source) {
+              cost_slot = prev_slot;
+              break;
             }
-            for (int i = 0; i < kCooperativeNumCosts; ++i) {
-              data.photo_costs[slot][i][lane] =
-                  data.photo_costs[prev_slot][i][lane];
-              if constexpr (kGeomConsistencyTerm) {
-                data.geom_costs[slot][i][lane] =
-                    data.geom_costs[prev_slot][i][lane];
-              }
-            }
-            break;
           }
           for (int i = 0; i < kCooperativeNumCosts; ++i) {
-            costs[i] += data.photo_costs[slot][i][lane];
+            costs[i] += data.photo_costs[cost_slot][i][lane];
             if constexpr (kGeomConsistencyTerm) {
               costs[i] += options.geom_consistency_regularizer *
-                          data.geom_costs[slot][i][lane];
+                          data.geom_costs[cost_slot][i][lane];
             }
           }
         }
