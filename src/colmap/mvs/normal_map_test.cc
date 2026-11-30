@@ -2,6 +2,9 @@
 
 #include "colmap/mvs/normal_map.h"
 
+#include <stdexcept>
+#include <utility>
+
 #include <gtest/gtest.h>
 
 namespace colmap {
@@ -20,6 +23,32 @@ TEST(NormalMap, NonEmpty) {
   EXPECT_EQ(normal_map.GetWidth(), 1);
   EXPECT_EQ(normal_map.GetHeight(), 2);
   EXPECT_EQ(normal_map.GetDepth(), 3);
+}
+
+TEST(NormalMap, TakesTemporaryMatStorage) {
+  Mat<float> mat(2, 1, 3);
+  mat.Set(0, 0, 2, -1.0f);
+  const auto values = mat.GetData();
+  const float* const data = mat.GetPtr();
+
+  const NormalMap copied(mat);
+  const NormalMap moved(std::move(mat));
+  EXPECT_NE(copied.GetPtr(), data);
+  EXPECT_EQ(copied.GetData(), values);
+  EXPECT_EQ(moved.GetPtr(), data);
+  EXPECT_EQ(moved.GetData(), values);
+  EXPECT_EQ(moved.GetWidth(), 2);
+  EXPECT_EQ(moved.GetHeight(), 1);
+  EXPECT_EQ(moved.GetDepth(), 3);
+}
+
+TEST(NormalMap, WrongChannelsPreserveTemporaryMatStorage) {
+  Mat<float> mat(1, 1, 1);
+  const float* const data = mat.GetPtr();
+  EXPECT_THROW((NormalMap{std::move(mat)}), std::invalid_argument);
+  // Channel validation throws before consuming mat.
+  // NOLINTNEXTLINE(bugprone-use-after-move)
+  EXPECT_EQ(mat.GetPtr(), data);
 }
 
 TEST(NormalMap, Rescale) {

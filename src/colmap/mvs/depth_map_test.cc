@@ -2,6 +2,9 @@
 
 #include "colmap/mvs/depth_map.h"
 
+#include <stdexcept>
+#include <utility>
+
 #include <gtest/gtest.h>
 
 namespace colmap {
@@ -24,6 +27,35 @@ TEST(DepthMap, NonEmpty) {
   EXPECT_EQ(depth_map.GetDepth(), 1);
   EXPECT_EQ(depth_map.GetDepthMin(), 0);
   EXPECT_EQ(depth_map.GetDepthMax(), 1);
+}
+
+TEST(DepthMap, TakesTemporaryMatStorage) {
+  Mat<float> mat(2, 1, 1);
+  mat.Set(0, 0, 1.0f);
+  mat.Set(0, 1, 2.0f);
+  const auto values = mat.GetData();
+  const float* const data = mat.GetPtr();
+
+  const DepthMap copied(mat, 0.5f, 4.0f);
+  const DepthMap moved(std::move(mat), 0.5f, 4.0f);
+  EXPECT_NE(copied.GetPtr(), data);
+  EXPECT_EQ(copied.GetData(), values);
+  EXPECT_EQ(moved.GetPtr(), data);
+  EXPECT_EQ(moved.GetData(), values);
+  EXPECT_EQ(moved.GetWidth(), 2);
+  EXPECT_EQ(moved.GetHeight(), 1);
+  EXPECT_EQ(moved.GetDepth(), 1);
+  EXPECT_EQ(moved.GetDepthMin(), 0.5f);
+  EXPECT_EQ(moved.GetDepthMax(), 4.0f);
+}
+
+TEST(DepthMap, WrongChannelsPreserveTemporaryMatStorage) {
+  Mat<float> mat(1, 1, 3);
+  const float* const data = mat.GetPtr();
+  EXPECT_THROW((DepthMap{std::move(mat), 0.5f, 4.0f}), std::invalid_argument);
+  // Channel validation throws before consuming mat.
+  // NOLINTNEXTLINE(bugprone-use-after-move)
+  EXPECT_EQ(mat.GetPtr(), data);
 }
 
 TEST(DepthMap, Rescale) {

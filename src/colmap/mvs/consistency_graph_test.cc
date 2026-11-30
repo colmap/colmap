@@ -5,6 +5,7 @@
 #include "colmap/util/testing.h"
 
 #include <stdexcept>
+#include <utility>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -56,6 +57,19 @@ TEST(ConsistencyGraph, Zero) {
   EXPECT_EQ(num_images, 0);
   EXPECT_TRUE(image_idxs == nullptr);
   EXPECT_EQ(consistency_graph.GetNumBytes(), 20);
+}
+
+TEST(ConsistencyGraph, TakesTemporaryPayloadStorage) {
+  std::vector<int> data = {0, 1, 2, 5, 33};
+  const int* const indices = data.data() + 3;
+  const ConsistencyGraph graph(3, 2, std::move(data));
+  int num_images;
+  const int* image_idxs;
+  graph.GetImageIdxs(1, 0, &num_images, &image_idxs);
+  ASSERT_EQ(num_images, 2);
+  EXPECT_EQ(image_idxs, indices);
+  EXPECT_EQ(image_idxs[0], 5);
+  EXPECT_EQ(image_idxs[1], 33);
 }
 
 TEST(ConsistencyGraph, Full) {
