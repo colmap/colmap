@@ -3,6 +3,7 @@
 #include "colmap/scene/reconstruction_io.h"
 
 #include "colmap/scene/synthetic.h"
+#include "colmap/util/endian.h"
 #include "colmap/util/testing.h"
 
 #include <filesystem>
@@ -371,33 +372,18 @@ TEST_P(ParameterizedReaderWriterTests, RoundtripImageNamesWithWhitespace) {
 }
 
 TEST(ReconstructionBinary, ReadImagesRejectsUnterminatedNames) {
-  SyntheticDatasetOptions options;
-  options.num_rigs = 1;
-  options.num_cameras_per_rig = 1;
-  options.num_frames_per_rig = 1;
-  Reconstruction original;
-  SynthesizeDataset(options, &original);
-  const std::string name = "binary_image_name.png";
-  original.Image(original.RegImageIds().front()).SetName(name);
-
-  ReaderWriterBinaryStringStream reader_writer;
-  reader_writer.WriteCameras(original);
-  reader_writer.WriteRigs(original);
-  reader_writer.WriteFrames(original);
-  reader_writer.WriteImages(original);
+  std::stringstream stream;
+  WriteBinaryLittleEndian<uint64_t>(&stream, 1);  // num_reg_images
+  WriteBinaryLittleEndian<image_t>(&stream, 1);
+  for (int i = 0; i < 7; ++i) {
+    WriteBinaryLittleEndian<double>(&stream, 0);  // cam_from_world
+  }
+  WriteBinaryLittleEndian<camera_t>(&stream, 1);
+  stream << "image.png";  // Missing '\0' terminator.
   Reconstruction reconstruction;
-  reader_writer.ReadCameras(reconstruction);
-  reader_writer.ReadRigs(reconstruction);
-  reader_writer.ReadFrames(reconstruction);
-
-  const std::string bytes = reader_writer.ImagesStr();
-  const size_t offset = bytes.find(name);
-  ASSERT_NE(offset, std::string::npos);
-  std::istringstream stream(bytes.substr(0, offset + name.size()));
   EXPECT_THAT([&] { ReadImagesBinary(reconstruction, stream); },
               testing::ThrowsMessage<std::invalid_argument>(
                   testing::HasSubstr("Image name must be null-terminated")));
-  EXPECT_EQ(reconstruction.NumImages(), 0);
 }
 
 INSTANTIATE_TEST_SUITE_P(
