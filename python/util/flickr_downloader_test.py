@@ -2,6 +2,7 @@
 
 import io
 import runpy
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from unittest.mock import patch
@@ -64,3 +65,50 @@ def test_parse_page_returns_empty_after_repeated_timeouts() -> None:
     }
     assert photos == ()
     assert urlopen_mock.call_count == downloader["MAX_PAGE_REQUESTS"]
+
+
+def test_search_query_round_trip() -> None:
+    downloader = runpy.run_path(
+        str(Path(__file__).with_name("flickr_downloader.py"))
+    )
+    text = "café & bridge #2 + hill"
+    api_key = "test-key+&=#"
+    url = downloader["compose_url"](2, api_key, text, 10, 20)
+    parsed = urllib.parse.urlsplit(url)
+    query = urllib.parse.parse_qs(parsed.query)
+    assert query["text"] == [text]
+    assert query["api_key"] == [api_key]
+    assert query["page"] == ["2"]
+    assert query["max_upload_date"] == ["20"]
+    assert parsed.fragment == ""
+
+
+def test_main_preserves_search_spaces(tmp_path: Path) -> None:
+    text = "City of London"
+    args = [
+        "flickr_downloader.py",
+        "--search_text",
+        text,
+        "--api_key",
+        "key",
+        "--image_path",
+        str(tmp_path),
+        "--max_days_without_image",
+        "1",
+    ]
+    response = io.BytesIO(b'<rsp stat="ok"><photos pages="0"/></rsp>')
+    with (
+        patch("sys.argv", args),
+        patch("multiprocessing.Pool"),
+        patch.object(
+            urllib.request, "urlopen", return_value=response
+        ) as request,
+    ):
+        runpy.run_path(
+            str(Path(__file__).with_name("flickr_downloader.py")),
+            run_name="__main__",
+        )
+    query = urllib.parse.parse_qs(
+        urllib.parse.urlsplit(request.call_args.args[0]).query
+    )
+    assert query["text"] == [text]

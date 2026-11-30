@@ -41,8 +41,8 @@ def compose_url(
     page: int, api_key: str, text: str, min_date: float, max_date: float
 ) -> str:
     return URL % (
-        api_key,
-        text,
+        urllib.parse.quote_plus(api_key),
+        urllib.parse.quote_plus(text),
         SORT,
         PER_PAGE,
         page,
@@ -131,13 +131,11 @@ def main() -> None:
 
     days_in_row = 0
 
-    search_text = args.search_text.replace(" ", "-")
-
     while num_pages > page:
         page += 1
 
         metadata, photos = parse_page(
-            page, args.api_key, search_text, min_date, max_date
+            page, args.api_key, args.search_text, min_date, max_date
         )
 
         num_pages = int(metadata["pages"])
