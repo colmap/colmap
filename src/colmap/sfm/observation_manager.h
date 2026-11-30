@@ -190,18 +190,18 @@ class ObservationManager {
   struct ImageStat {
     // The number of image points that have at least one correspondence to
     // another image.
-    point2D_t num_observations;
+    point2D_t num_observations = 0;
 
     // The sum of correspondences per image point.
-    point2D_t num_correspondences;
+    point2D_t num_correspondences = 0;
 
     // The sum of correspondences that have a corresponding registered image.
-    point2D_t num_visible_correspondences;
+    point2D_t num_visible_correspondences = 0;
 
     // The number of 2D points, which have at least one corresponding 2D point
     // in another image that is part of a 3D point track, i.e. the sum of
     // `points2D` where `num_tris > 0`.
-    point2D_t num_visible_points3D;
+    point2D_t num_visible_points3D = 0;
 
     // Per image point, the number of correspondences that have a 3D point.
     std::vector<point2D_t> num_correspondences_have_point3D;

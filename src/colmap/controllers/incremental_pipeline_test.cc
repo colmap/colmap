@@ -422,6 +422,38 @@ TEST(IncrementalPipeline, FixExistingFrames) {
   }
 }
 
+TEST(IncrementalPipeline, ContinueWithRegImageWithoutCorrespondences) {
+  const auto database_path = CreateTestDir() / "database.db";
+
+  auto database = Database::Open(database_path);
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 1;
+  synthetic_dataset_options.num_cameras_per_rig = 1;
+  synthetic_dataset_options.num_frames_per_rig = 5;
+  synthetic_dataset_options.num_points3D = 50;
+  SynthesizeDataset(
+      synthetic_dataset_options, &gt_reconstruction, database.get());
+
+  auto reconstruction_manager = std::make_shared<ReconstructionManager>();
+  auto options = std::make_shared<IncrementalPipelineOptions>();
+  IncrementalPipeline(options, database, reconstruction_manager).Run();
+  ASSERT_EQ(reconstruction_manager->Size(), 1);
+
+  // Continue after all verified pairs of a registered image were removed,
+  // e.g., after re-matching or with a stricter min_num_matches.
+  const image_t image_id = reconstruction_manager->Get(0)->RegImageIds()[0];
+  for (const auto& [pair_id, _] : database->ReadTwoViewGeometries()) {
+    const auto [image_id1, image_id2] = PairIdToImagePair(pair_id);
+    if (image_id1 == image_id || image_id2 == image_id) {
+      database->DeleteTwoViewGeometry(image_id1, image_id2);
+    }
+  }
+  IncrementalPipeline(options, database, reconstruction_manager).Run();
+  ASSERT_EQ(reconstruction_manager->Size(), 1);
+  EXPECT_TRUE(reconstruction_manager->Get(0)->Image(image_id).HasPose());
+}
+
 TEST(IncrementalPipeline, ChainedMatches) {
   const auto database_path = CreateTestDir() / "database.db";
 

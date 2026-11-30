@@ -48,7 +48,11 @@ DatabaseCache::Options CreateDatabaseCacheOptions(
       database_cache_options.image_names.insert(image.Name());
     }
   }
-  database_cache_options.load_all_images = options.load_all_images;
+  // Registered images of a continued reconstruction must be loaded even if
+  // they have no valid correspondences (e.g., after re-matching or with a
+  // stricter min_num_matches), as the reconstruction references them.
+  database_cache_options.load_all_images =
+      options.load_all_images || reconstruction_manager.Size() > 0;
   database_cache_options.convert_pose_priors_to_enu =
       options.use_prior_position;
   return database_cache_options;
