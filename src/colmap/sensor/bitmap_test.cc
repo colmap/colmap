@@ -406,6 +406,50 @@ TEST(Bitmap, InterpolateBilinearGrey) {
   EXPECT_NEAR(color->r, 25.0f, 1e-5);
 }
 
+TEST(Bitmap, InterpolateBilinearGreyWithGradients) {
+  Bitmap bitmap(11, 10, /*as_rgb=*/false);
+  for (int y = 0; y < bitmap.Height(); ++y) {
+    for (int x = 0; x < bitmap.Width(); ++x) {
+      bitmap.SetPixel(x, y, BitmapColor<uint8_t>(2 * x + 3 * y + 10));
+    }
+  }
+  double dx = 0.0;
+  double dy = 0.0;
+  auto val = bitmap.InterpolateBilinearGrey(4.35, 3.65, &dx, &dy);
+  ASSERT_TRUE(val.has_value());
+  EXPECT_DOUBLE_EQ(*val, 2.0 * 4.35 + 3.0 * 3.65 + 10.0);
+  EXPECT_DOUBLE_EQ(dx, 2.0);
+  EXPECT_DOUBLE_EQ(dy, 3.0);
+
+  // Finite-difference check on a non-linear pixel neighborhood.
+  bitmap.SetPixel(5, 4, BitmapColor<uint8_t>(200));
+  val = bitmap.InterpolateBilinearGrey(4.35, 3.65, &dx, &dy);
+  ASSERT_TRUE(val.has_value());
+  const double eps = 1e-5;
+  const auto vp_x = bitmap.InterpolateBilinearGrey(4.35 + eps, 3.65);
+  const auto vm_x = bitmap.InterpolateBilinearGrey(4.35 - eps, 3.65);
+  ASSERT_TRUE(vp_x.has_value() && vm_x.has_value());
+  EXPECT_NEAR(dx, (*vp_x - *vm_x) / (2.0 * eps), 1e-8);
+  const auto vp_y = bitmap.InterpolateBilinearGrey(4.35, 3.65 + eps);
+  const auto vm_y = bitmap.InterpolateBilinearGrey(4.35, 3.65 - eps);
+  ASSERT_TRUE(vp_y.has_value() && vm_y.has_value());
+  EXPECT_NEAR(dy, (*vp_y - *vm_y) / (2.0 * eps), 1e-8);
+
+  // Out-of-bounds and NaN return std::nullopt; RGB and empty bitmaps throw.
+  EXPECT_FALSE(bitmap.InterpolateBilinearGrey(-0.1, 3.0).has_value());
+  EXPECT_FALSE(bitmap.InterpolateBilinearGrey(10.0, 3.0).has_value());
+  EXPECT_FALSE(bitmap.InterpolateBilinearGrey(3.0, 9.0).has_value());
+  EXPECT_FALSE(bitmap
+                   .InterpolateBilinearGrey(
+                       std::numeric_limits<double>::quiet_NaN(), 3.0)
+                   .has_value());
+  Bitmap rgb(11, 10, /*as_rgb=*/true);
+  EXPECT_THROW(rgb.InterpolateBilinearGrey(3.0, 3.0, &dx, &dy),
+               std::invalid_argument);
+  Bitmap empty;
+  EXPECT_THROW(empty.InterpolateBilinearGrey(0.0, 0.0), std::invalid_argument);
+}
+
 TEST(Bitmap, InterpolateBilinearOutOfBounds) {
   Bitmap bitmap(11, 10, /*as_rgb=*/true);
   bitmap.Fill(BitmapColor<uint8_t>(1, 2, 3));
@@ -417,6 +461,8 @@ TEST(Bitmap, InterpolateBilinearOutOfBounds) {
   EXPECT_FALSE(bitmap.InterpolateBilinear(-0.5, 5.0).has_value());
   // Negative y: y0=-1 < 0
   EXPECT_FALSE(bitmap.InterpolateBilinear(5.0, -0.5).has_value());
+  // Empty bitmap
+  EXPECT_FALSE(Bitmap().InterpolateBilinear(0.0, 0.0).has_value());
 }
 
 TEST(Bitmap, RescaleRGB) {
@@ -808,6 +854,25 @@ TEST(Bitmap, CloneMetaData) {
   EXPECT_EQ(value, kValue);
 }
 
+TEST(Bitmap, CloneMetaDataPreservesTargetChannels) {
+  for (const bool as_rgb : {false, true}) {
+    SCOPED_TRACE(as_rgb);
+    const Bitmap source(3, 2, /*as_rgb=*/!as_rgb);
+    Bitmap target(5, 4, as_rgb);
+    target.Fill(BitmapColor<uint8_t>(12, 34, 56));
+    source.CloneMetadata(&target);
+    int metadata_channels = 0;
+    ASSERT_TRUE(target.GetMetaData("nchannels", "int", &metadata_channels));
+    ASSERT_EQ(metadata_channels, target.Channels());
+
+    const auto path = CreateTestDir() / "cloned_metadata.png";
+    ASSERT_TRUE(target.Write(path));
+    Bitmap read_bitmap;
+    ASSERT_TRUE(read_bitmap.Read(path, as_rgb));
+    EXPECT_EQ(read_bitmap.RowMajorData(), target.RowMajorData());
+  }
+}
+
 TEST(Bitmap, ExifOrientation) {
   Bitmap bitmap(100, 80, /*as_rgb=*/true);
 
@@ -846,6 +911,21 @@ TEST(Bitmap, ExifCameraModelNoModel) {
       "Exif:FocalLengthIn35mmFilm", "float", &focal_length_in_35mm_film);
 
   EXPECT_FALSE(bitmap.ExifCameraModel().has_value());
+}
+
+TEST(Bitmap, ExifCameraModelUnknownFocalLength) {
+  Bitmap bitmap(100, 80, /*as_rgb=*/true);
+  bitmap.SetMetaData("Make", "make");
+  bitmap.SetMetaData("Model", "model");
+  const float unknown_focal_length = 0.f;
+  bitmap.SetMetaData(
+      "Exif:FocalLengthIn35mmFilm", "float", &unknown_focal_length);
+  bitmap.SetMetaData("Exif:FocalLength", "float", &unknown_focal_length);
+  EXPECT_FALSE(bitmap.ExifCameraModel().has_value());
+
+  const float focal_length = 35.f;
+  bitmap.SetMetaData("Exif:FocalLength", "float", &focal_length);
+  EXPECT_EQ(bitmap.ExifCameraModel(), "make-model-35.000000-100x80");
 }
 
 TEST(Bitmap, ExifCameraModelNoFocalLength) {

@@ -14,6 +14,7 @@
 #include "colmap/util/types.h"
 
 #include <fstream>
+#include <string>
 
 namespace colmap {
 
@@ -182,13 +183,8 @@ void ReadImagesBinary(Reconstruction& reconstruction, std::istream& stream) {
       image.SetFramePtr(frame);
     }
 
-    char name_char;
-    do {
-      stream.read(&name_char, 1);
-      if (name_char != '\0') {
-        image.Name() += name_char;
-      }
-    } while (name_char != '\0');
+    std::getline(stream, image.Name(), '\0');
+    THROW_CHECK(stream.good()) << "Image name must be null-terminated";
 
     const size_t num_points2D = ReadBinaryLittleEndian<uint64_t>(&stream);
 
