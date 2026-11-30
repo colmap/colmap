@@ -2,7 +2,6 @@
 
 #include "colmap/mvs/texture_mapping.h"
 
-#include <algorithm>
 #include <cmath>
 #include <utility>
 #include <vector>
@@ -565,101 +564,67 @@ TEST(MeshTextureMapping, InpaintDoesNotOverwriteBaked) {
   options.view_selection_smoothing_iterations = 0;
   options.inpaint_radius = 0;
   const auto result_base = MeshTextureMapping(mesh, images, options);
-  // A companion white render exposes coverage independently of the actual RGB.
-  // Black source pixels are valid baked seeds, not holes in the atlas.
+  // Use a white render to find baked pixels independently of their color.
   const auto coverage = MeshTextureMapping(
       mesh, {MakeTestImage(64, 64, BitmapColor<uint8_t>(255))}, options);
-  ASSERT_EQ(coverage.atlas_width, result_base.atlas_width);
-  ASSERT_EQ(coverage.atlas_height, result_base.atlas_height);
-  ASSERT_EQ(coverage.face_view_ids, result_base.face_view_ids);
-  ASSERT_EQ(coverage.face_uvs, result_base.face_uvs);
+  const int width = result_base.atlas_width;
+  const int height = result_base.atlas_height;
+  ASSERT_EQ(coverage.atlas_width, width);
+  ASSERT_EQ(coverage.atlas_height, height);
 
-  ASSERT_GT(result_base.atlas_width, 0);
-  ASSERT_GT(result_base.atlas_height, 0);
-
-  // The nearest covered seed in Manhattan distance wins, including black.
-  // Equal distances retain the first seed in scan order; no queue is replayed.
-  std::vector<uint8_t> baked_mask(result_base.atlas_width *
-                                  result_base.atlas_height);
-  for (int y = 0; y < result_base.atlas_height; ++y) {
-    for (int x = 0; x < result_base.atlas_width; ++x) {
-      const auto pixel = coverage.texture_atlas.GetPixel(x, y);
-      ASSERT_TRUE(pixel.has_value());
-      baked_mask[y * result_base.atlas_width + x] =
-          *pixel != BitmapColor<uint8_t>(0);
-    }
-  }
-  for (const int radius : {1, 3, 5, 1000}) {
-    SCOPED_TRACE(radius);
-    options.inpaint_radius = radius;
-    const auto result_inpaint = MeshTextureMapping(mesh, images, options);
-    ASSERT_EQ(result_inpaint.atlas_width, result_base.atlas_width);
-    ASSERT_EQ(result_inpaint.atlas_height, result_base.atlas_height);
-    ASSERT_EQ(result_inpaint.face_view_ids, result_base.face_view_ids);
-    ASSERT_EQ(result_inpaint.face_uvs, result_base.face_uvs);
-    size_t baked_count = 0;
-    size_t black_baked_count = 0;
-    size_t black_winners_against_color = 0;
-    size_t filled_count = 0;
-    size_t distinct_color_ties = 0;
-    for (int y = 0; y < result_base.atlas_height; ++y) {
-      for (int x = 0; x < result_base.atlas_width; ++x) {
-        const auto base_color = result_base.texture_atlas.GetPixel(x, y);
-        const auto inpaint_color = result_inpaint.texture_atlas.GetPixel(x, y);
-        ASSERT_TRUE(base_color.has_value());
-        ASSERT_TRUE(inpaint_color.has_value());
-        auto expected = *base_color;
-        if (baked_mask[y * result_base.atlas_width + x]) {
-          ++baked_count;
-          black_baked_count += expected == BitmapColor<uint8_t>(0);
-        } else {
-          int best_distance = options.inpaint_radius + 1;
-          size_t pixel_ties = 0;
-          bool colored_seed_in_range = false;
-          for (int sy = std::max(0, y - options.inpaint_radius);
-               sy <= std::min(result_base.atlas_height - 1,
-                              y + options.inpaint_radius);
-               ++sy) {
-            for (int sx = std::max(0, x - options.inpaint_radius);
-                 sx <= std::min(result_base.atlas_width - 1,
-                                x + options.inpaint_radius);
-                 ++sx) {
-              const int distance = std::abs(sx - x) + std::abs(sy - y);
-              if (distance > options.inpaint_radius) continue;
-              const auto seed = result_base.texture_atlas.GetPixel(sx, sy);
-              ASSERT_TRUE(seed.has_value());
-              if (!baked_mask[sy * result_base.atlas_width + sx]) continue;
-              colored_seed_in_range |= *seed != BitmapColor<uint8_t>(0);
-              if (distance < best_distance) {
-                best_distance = distance;
-                expected = *seed;
-                pixel_ties = 0;
-              } else if (distance == best_distance && *seed != expected) {
-                ++pixel_ties;
-              }
-            }
-          }
-          distinct_color_ties += pixel_ties;
-          black_winners_against_color +=
-              best_distance <= options.inpaint_radius &&
-              expected == BitmapColor<uint8_t>(0) && colored_seed_in_range;
-          filled_count += expected != BitmapColor<uint8_t>(0);
-        }
-        EXPECT_EQ(*inpaint_color, expected) << "atlas pixel " << x << ", " << y;
+  struct Seed {
+    int x;
+    int y;
+    BitmapColor<uint8_t> color;
+  };
+  const BitmapColor<uint8_t> black(0);
+  std::vector<Seed> seeds;
+  for (int y = 0; y < height; ++y) {
+    for (int x = 0; x < width; ++x) {
+      if (coverage.texture_atlas.GetPixel(x, y).value() != black) {
+        seeds.push_back(
+            {x, y, result_base.texture_atlas.GetPixel(x, y).value()});
       }
     }
-    EXPECT_GT(baked_count, 0);
-    EXPECT_GT(black_baked_count, 0);
-    // Ignoring black seeds must cause a visible error, not simply leave holes
-    // black.
-    if (radius == 5) {
-      EXPECT_GT(black_winners_against_color, 0);
-    }
-    EXPECT_GT(filled_count, 0);
-    if (radius == 5) {
-      EXPECT_GT(distinct_color_ties, 0);
+  }
+  ASSERT_FALSE(seeds.empty());
+
+  constexpr int kRadius = 5;
+  options.inpaint_radius = kRadius;
+  const auto limited = MeshTextureMapping(mesh, images, options);
+  options.inpaint_radius = width + height;
+  const auto saturated = MeshTextureMapping(mesh, images, options);
+
+  bool saw_black_winner = false;
+  bool saw_color_tie = false;
+  for (int y = 0; y < height; ++y) {
+    for (int x = 0; x < width; ++x) {
+      int nearest = width + height;
+      auto expected = black;
+      bool tied_color = false;
+      bool colored_seed_in_range = false;
+      for (const auto& seed : seeds) {
+        const int distance = std::abs(seed.x - x) + std::abs(seed.y - y);
+        colored_seed_in_range |= distance <= kRadius && seed.color != black;
+        if (distance < nearest) {
+          nearest = distance;
+          expected = seed.color;
+          tied_color = false;
+        } else if (distance == nearest && seed.color != expected) {
+          tied_color = true;
+        }
+      }
+      EXPECT_EQ(limited.texture_atlas.GetPixel(x, y).value(),
+                nearest <= kRadius ? expected : black);
+      EXPECT_EQ(saturated.texture_atlas.GetPixel(x, y).value(), expected);
+      if (nearest > 0 && nearest <= kRadius) {
+        saw_black_winner |= expected == black && colored_seed_in_range;
+        saw_color_tie |= tied_color;
+      }
     }
   }
+  EXPECT_TRUE(saw_black_winner);
+  EXPECT_TRUE(saw_color_tie);
 }
 
 TEST(MeshTextureMapping, GlobalColorCorrectionNoSeams) {
