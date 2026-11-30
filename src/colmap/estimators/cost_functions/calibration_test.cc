@@ -46,13 +46,8 @@ TEST(EssentialManifoldFocalLengthCostFunctor, ZeroAtTrueFocalLengths) {
         EssentialMatrixFromPose(
             Rigid3d(RandomEigenQuaterniond(), RandomEigenVectord<3>())),
         CalibrationMatrix(focal_length1, principal_point1));
-    // The initial focal lengths are arbitrary.
     const EssentialManifoldFocalLengthCostFunctor cost_functor(
-        F,
-        principal_point1,
-        principal_point2,
-        RandomUniformReal(100.0, 5000.0),
-        RandomUniformReal(100.0, 5000.0));
+        F, principal_point1, principal_point2);
     EXPECT_LT(cost_functor.Evaluate(focal_length1, focal_length2).norm(), 1e-8);
     EXPECT_GT(cost_functor.Evaluate(1.2 * focal_length1, focal_length2).norm(),
               1e-4);
@@ -75,11 +70,7 @@ TEST(EssentialManifoldFocalLengthCostFunctor,
                               singular_values.asDiagonal() *
                               svd.matrixV().transpose();
     const EssentialManifoldFocalLengthCostFunctor cost_functor(
-        F,
-        principal_point1,
-        principal_point2,
-        RandomUniformReal(100.0, 5000.0),
-        RandomUniformReal(100.0, 5000.0));
+        F, principal_point1, principal_point2);
     for (int j = 0; j < 10; ++j) {
       const double focal_length1 = RandomUniformReal(100.0, 5000.0);
       const double focal_length2 = RandomUniformReal(100.0, 5000.0);
@@ -95,6 +86,38 @@ TEST(EssentialManifoldFocalLengthCostFunctor,
   }
 }
 
+TEST(EssentialManifoldFocalLengthCostFunctor, InvariantToScale) {
+  const Eigen::Vector2d principal_point1(640, 480);
+  const Eigen::Vector2d principal_point2(400, 300);
+  for (int i = 0; i < 10; ++i) {
+    const Eigen::Matrix3d F = FundamentalFromEssentialMatrix(
+        CalibrationMatrix(800, principal_point2),
+        EssentialMatrixFromPose(
+            Rigid3d(RandomEigenQuaterniond(), RandomEigenVectord<3>())),
+        CalibrationMatrix(1200, principal_point1));
+    const EssentialManifoldFocalLengthCostFunctor reference_cost_functor(
+        F, principal_point1, principal_point2);
+    for (const double scale : {1e-200, 1e-100, 1e100, 1e200}) {
+      const EssentialManifoldFocalLengthCostFunctor cost_functor(
+          scale * F, principal_point1, principal_point2);
+      for (int j = 0; j < 10; ++j) {
+        const double focal_length1 = RandomUniformReal(100.0, 5000.0);
+        const double focal_length2 = RandomUniformReal(100.0, 5000.0);
+        // The residual vector is only defined up to an orthogonal transform
+        // that depends on the signs of the null vectors, so compare norms.
+        const Eigen::Vector2d residual =
+            cost_functor.Evaluate(focal_length1, focal_length2);
+        ASSERT_TRUE(residual.allFinite());
+        EXPECT_NEAR(
+            residual.norm(),
+            reference_cost_functor.Evaluate(focal_length1, focal_length2)
+                .norm(),
+            1e-10);
+      }
+    }
+  }
+}
+
 TEST(EssentialManifoldFocalLengthSameCameraCostFunctor, Nominal) {
   const double focal_length = 1000;
   const Eigen::Vector2d principal_point(640, 480);
@@ -104,15 +127,10 @@ TEST(EssentialManifoldFocalLengthSameCameraCostFunctor, Nominal) {
         EssentialMatrixFromPose(
             Rigid3d(RandomEigenQuaterniond(), RandomEigenVectord<3>())),
         CalibrationMatrix(focal_length, principal_point));
-    const double initial_focal_length = RandomUniformReal(100.0, 5000.0);
     const EssentialManifoldFocalLengthSameCameraCostFunctor cost_functor(
-        F, principal_point, initial_focal_length);
+        F, principal_point);
     const EssentialManifoldFocalLengthCostFunctor reference_cost_functor(
-        F,
-        principal_point,
-        principal_point,
-        initial_focal_length,
-        initial_focal_length);
+        F, principal_point, principal_point);
     for (const double test_focal_length :
          {focal_length, 0.7 * focal_length, 1.3 * focal_length}) {
       const double log_focal_length = std::log(test_focal_length);

@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 
 #include <Eigen/Core>
@@ -31,49 +32,58 @@ namespace colmap {
 // See: "Smooth Essential-Manifold Residuals for View-Graph Calibration".
 class EssentialManifoldFocalLengthCostFunctor {
  public:
-  // The initial focal lengths only determine on which of the two components of
-  // the scaled orthogonal matrices the residual is measured. Since this choice
-  // cannot change for positive focal lengths, any positive values are valid.
+  // The fundamental matrix must be finite and non-zero.
   EssentialManifoldFocalLengthCostFunctor(
       const Eigen::Matrix3d& cam2_F_cam1,
       const Eigen::Vector2d& principal_point1,
-      const Eigen::Vector2d& principal_point2,
-      double initial_focal_length1,
-      double initial_focal_length2)
-      : principal_point1_(principal_point1),
-        principal_point2_(principal_point2) {
+      const Eigen::Vector2d& principal_point2) {
     // Project to the closest rank-2 matrix, so that the null vectors are exact
-    // and the reduction is an isometry.
+    // and the reduction is an isometry. The residual is invariant to the scale
+    // of F, which is normalized to avoid under- or overflow.
     const Eigen::JacobiSVD<Eigen::Matrix3d> svd(
         cam2_F_cam1, Eigen::ComputeFullU | Eigen::ComputeFullV);
     Eigen::Vector3d singular_values = svd.singularValues();
+    if (singular_values(0) > 0) {
+      singular_values /= singular_values(0);
+    }
     singular_values(2) = 0;
-    F_ = svd.matrixU() * singular_values.asDiagonal() *
-         svd.matrixV().transpose();
-    left_null_ = svd.matrixU().col(2);
-    right_null_ = svd.matrixV().col(2);
-    left_axis_ = CompletionAxis(left_null_, principal_point2_);
-    right_axis_ = CompletionAxis(right_null_, principal_point1_);
-    F_right_axis_ = F_ * right_axis_;
-    Ft_left_axis_ = F_.transpose() * left_axis_;
-    left_axis_F_right_axis_ = left_axis_.dot(F_right_axis_);
-    const Eigen::Matrix2d C = ReducedCalibratedFundamental(
-        initial_focal_length1, initial_focal_length2);
+    const Eigen::Matrix3d F = svd.matrixU() * singular_values.asDiagonal() *
+                              svd.matrixV().transpose();
+
+    // With K = T * diag(f, f, 1), where T translates by the principal point,
+    // A = K2^T * F * K1 = diag(f2, f2, 1) * G * diag(f1, f1, 1) with
+    // G = T2^T * F * T1, whose null vectors are T2^-1 * u and T1^-1 * v for
+    // the null vectors u and v of F.
+    G_ = PrincipalPointTranslation(principal_point2).transpose() * F *
+         PrincipalPointTranslation(principal_point1);
+    left_null_ =
+        PrincipalPointTranslation(-principal_point2) * svd.matrixU().col(2);
+    right_null_ =
+        PrincipalPointTranslation(-principal_point1) * svd.matrixV().col(2);
+    left_axis_ = CompletionAxis(left_null_);
+    right_axis_ = CompletionAxis(right_null_);
+    G_right_axis_ = G_ * right_axis_;
+    Gt_left_axis_ = G_.transpose() * left_axis_;
+    left_axis_G_right_axis_ = left_axis_.dot(G_right_axis_);
+
+    // The sign determines on which of the two components of the scaled
+    // orthogonal matrices the residual is measured. Since det(C) cannot vanish
+    // for positive focal lengths, the sign is the same for all of them, and it
+    // is evaluated at well-conditioned focal lengths on the order of the image
+    // size.
+    const Eigen::Matrix2d C =
+        ReducedCalibratedFundamental(std::max(principal_point1.norm(), 1.0),
+                                     std::max(principal_point2.norm(), 1.0));
     sign_ = C.determinant() >= 0 ? 1 : -1;
   }
 
   static ceres::CostFunction* Create(const Eigen::Matrix3d& cam2_F_cam1,
                                      const Eigen::Vector2d& principal_point1,
-                                     const Eigen::Vector2d& principal_point2,
-                                     double initial_focal_length1,
-                                     double initial_focal_length2) {
+                                     const Eigen::Vector2d& principal_point2) {
     return new ceres::
         AutoDiffCostFunction<EssentialManifoldFocalLengthCostFunctor, 2, 1, 1>(
-            new EssentialManifoldFocalLengthCostFunctor(cam2_F_cam1,
-                                                        principal_point1,
-                                                        principal_point2,
-                                                        initial_focal_length1,
-                                                        initial_focal_length2));
+            new EssentialManifoldFocalLengthCostFunctor(
+                cam2_F_cam1, principal_point1, principal_point2));
   }
 
   template <typename T>
@@ -99,15 +109,19 @@ class EssentialManifoldFocalLengthCostFunctor {
   }
 
  private:
-  // Unit vector orthogonal to K^-1 * n for any focal length f > 0. With the
-  // principal point (u, v) fixed, K^-1 * n ~ (w0, w1, f * n2) with
-  // w = (n0 - u * n2, n1 - v * n2, 0), which always lies in span(w, e3), so
-  // w x e3 is orthogonal to it. If w = 0, K^-1 * n ~ e3 and any unit vector in
-  // the xy-plane is orthogonal to it.
-  static Eigen::Vector3d CompletionAxis(
-      const Eigen::Vector3d& n, const Eigen::Vector2d& principal_point) {
-    const Eigen::Vector3d axis(
-        n(1) - principal_point(1) * n(2), principal_point(0) * n(2) - n(0), 0);
+  static Eigen::Matrix3d PrincipalPointTranslation(
+      const Eigen::Vector2d& principal_point) {
+    Eigen::Matrix3d T = Eigen::Matrix3d::Identity();
+    T.topRightCorner<2, 1>() = principal_point;
+    return T;
+  }
+
+  // Unit vector orthogonal to diag(f, f, 1)^-1 * n ~ (n0, n1, f * n2) for any
+  // focal length f > 0. It always lies in span(w, e3) with w = (n0, n1, 0), so
+  // w x e3 is orthogonal to it. If w = 0, it is ~e3 and any unit vector in the
+  // xy-plane is orthogonal to it.
+  static Eigen::Vector3d CompletionAxis(const Eigen::Vector3d& n) {
+    const Eigen::Vector3d axis(n(1), -n(0), 0);
     const double norm = axis.norm();
     return norm > 1e-12 ? Eigen::Vector3d(axis / norm)
                         : Eigen::Vector3d::UnitX();
@@ -120,59 +134,47 @@ class EssentialManifoldFocalLengthCostFunctor {
       const T& focal_length1, const T& focal_length2) const {
     using Vector3T = Eigen::Matrix<T, 3, 1>;
 
-    const auto calibrate = [](const Vector3T& x,
-                              const T& focal_length,
-                              const Eigen::Vector2d& principal_point) {
-      return Vector3T(focal_length * x(0) + T(principal_point(0)) * x(2),
-                      focal_length * x(1) + T(principal_point(1)) * x(2),
-                      x(2));
+    // Computes diag(f, f, 1) * x.
+    const auto calibrate = [](const Vector3T& x, const T& focal_length) {
+      return Vector3T(focal_length * x(0), focal_length * x(1), x(2));
     };
-    const auto normalized_uncalibrate =
-        [](const Eigen::Vector3d& x,
-           const T& focal_length,
-           const Eigen::Vector2d& principal_point) {
-          Vector3T y((T(x(0)) - T(principal_point(0) * x(2))) / focal_length,
-                     (T(x(1)) - T(principal_point(1) * x(2))) / focal_length,
-                     T(x(2)));
-          y.normalize();
-          return y;
-        };
+    // Computes the direction of diag(f, f, 1)^-1 * x for f > 0.
+    const auto normalized_uncalibrate = [](const Eigen::Vector3d& x,
+                                           const T& focal_length) {
+      return Vector3T(T(x(0)), T(x(1)), focal_length * T(x(2))).normalized();
+    };
 
-    // The null vectors of A = K2^T F K1 are K2^-1 * left_null and
-    // K1^-1 * right_null, and their orthonormal complements follow from the
-    // fixed completion axes without Gram-Schmidt.
+    // The null vectors of A are diag(f2, f2, 1)^-1 * left_null and
+    // diag(f1, f1, 1)^-1 * right_null, and their orthonormal complements
+    // follow from the fixed completion axes without Gram-Schmidt.
     const Vector3T left_axis2 =
-        normalized_uncalibrate(left_null_, focal_length2, principal_point2_)
+        normalized_uncalibrate(left_null_, focal_length2)
             .cross(left_axis_.cast<T>());
     const Vector3T right_axis2 =
-        normalized_uncalibrate(right_null_, focal_length1, principal_point1_)
+        normalized_uncalibrate(right_null_, focal_length1)
             .cross(right_axis_.cast<T>());
-    const Vector3T K2_left_axis2 =
-        calibrate(left_axis2, focal_length2, principal_point2_);
-    const Vector3T K1_right_axis2 =
-        calibrate(right_axis2, focal_length1, principal_point1_);
+    const Vector3T D2_left_axis2 = calibrate(left_axis2, focal_length2);
+    const Vector3T D1_right_axis2 = calibrate(right_axis2, focal_length1);
 
-    // C_ij = (K2 * left_axis_i)^T * F * (K1 * right_axis_j), where
-    // K * axis = f * axis for the completion axes in the xy-plane.
+    // C_ij = (D2 * left_axis_i)^T * G * (D1 * right_axis_j), where
+    // D * axis = f * axis for the completion axes in the xy-plane.
     Eigen::Matrix<T, 2, 2> C;
-    C(0, 0) = focal_length1 * focal_length2 * T(left_axis_F_right_axis_);
-    C(0, 1) = focal_length2 * Ft_left_axis_.cast<T>().dot(K1_right_axis2);
-    C(1, 0) = focal_length1 * K2_left_axis2.dot(F_right_axis_.cast<T>());
-    C(1, 1) = K2_left_axis2.dot(F_.cast<T>() * K1_right_axis2);
+    C(0, 0) = focal_length1 * focal_length2 * T(left_axis_G_right_axis_);
+    C(0, 1) = focal_length2 * Gt_left_axis_.cast<T>().dot(D1_right_axis2);
+    C(1, 0) = focal_length1 * D2_left_axis2.dot(G_right_axis_.cast<T>());
+    C(1, 1) = D2_left_axis2.dot(G_.cast<T>() * D1_right_axis2);
     return C;
   }
 
-  Eigen::Vector2d principal_point1_;
-  Eigen::Vector2d principal_point2_;
-  Eigen::Matrix3d F_;
+  Eigen::Matrix3d G_;
   Eigen::Vector3d left_null_;
   Eigen::Vector3d right_null_;
   Eigen::Vector3d left_axis_;
   Eigen::Vector3d right_axis_;
   // Precomputed terms of C that only depend on the completion axes.
-  Eigen::Vector3d F_right_axis_;
-  Eigen::Vector3d Ft_left_axis_;
-  double left_axis_F_right_axis_ = 0;
+  Eigen::Vector3d G_right_axis_;
+  Eigen::Vector3d Gt_left_axis_;
+  double left_axis_G_right_axis_ = 0;
   double sign_ = 1;
 };
 
@@ -182,22 +184,16 @@ class EssentialManifoldFocalLengthSameCameraCostFunctor {
  public:
   EssentialManifoldFocalLengthSameCameraCostFunctor(
       const Eigen::Matrix3d& cam2_F_cam1,
-      const Eigen::Vector2d& principal_point,
-      double initial_focal_length)
-      : functor_(cam2_F_cam1,
-                 principal_point,
-                 principal_point,
-                 initial_focal_length,
-                 initial_focal_length) {}
+      const Eigen::Vector2d& principal_point)
+      : functor_(cam2_F_cam1, principal_point, principal_point) {}
 
   static ceres::CostFunction* Create(const Eigen::Matrix3d& cam2_F_cam1,
-                                     const Eigen::Vector2d& principal_point,
-                                     double initial_focal_length) {
+                                     const Eigen::Vector2d& principal_point) {
     return new ceres::AutoDiffCostFunction<
         EssentialManifoldFocalLengthSameCameraCostFunctor,
         2,
         1>(new EssentialManifoldFocalLengthSameCameraCostFunctor(
-        cam2_F_cam1, principal_point, initial_focal_length));
+        cam2_F_cam1, principal_point));
   }
 
   template <typename T>

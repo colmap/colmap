@@ -9,6 +9,7 @@
 #include "colmap/sensor/models.h"
 #include "colmap/util/hash_containers.h"
 
+#include <algorithm>
 #include <limits>
 
 #include <gtest/gtest.h>
@@ -193,6 +194,102 @@ TEST(CalibrateViewGraph, MinNumInliers) {
     const Camera camera = database->ReadCamera(perturbed_camera.camera_id);
     EXPECT_EQ(camera.source, CameraSource::GUESS);
     EXPECT_EQ(camera.params, perturbed_camera.params);
+  }
+}
+
+TEST(CalibrateViewGraph, MinNumInliersMixed) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+
+  Reconstruction reconstruction;
+  SynthesizeDataset(
+      CalibrationDatasetOptions(), &reconstruction, database.get());
+  PerturbFocalLengths(*database);
+
+  // Corrupt the F matrices of 3 pairs and reduce their inliers below the
+  // threshold, so that they are excluded from the optimization.
+  ViewGraphCalibrationOptions calib_options;
+  calib_options.reestimate_relative_pose = false;
+  FlatHashSet<image_pair_t> low_inlier_pairs;
+  for (const auto& [pair_id, tvg] : database->ReadTwoViewGeometries()) {
+    if (low_inlier_pairs.size() >= 3) break;
+    ASSERT_GE(tvg.inlier_matches.size(),
+              static_cast<size_t>(calib_options.min_num_inliers));
+    const auto [image_id1, image_id2] = PairIdToImagePair(pair_id);
+    TwoViewGeometry corrupted_tvg = tvg;
+    corrupted_tvg.F.value() += Eigen::Matrix3d::Constant(1.0);
+    corrupted_tvg.inlier_matches.resize(calib_options.min_num_inliers - 1);
+    database->UpdateTwoViewGeometry(image_id1, image_id2, corrupted_tvg);
+    low_inlier_pairs.insert(pair_id);
+  }
+
+  EXPECT_TRUE(CalibrateViewGraph(calib_options, database.get()));
+
+  // The low-inlier pairs are still evaluated and tagged as DEGENERATE.
+  for (const auto& [pair_id, tvg] : database->ReadTwoViewGeometries()) {
+    if (low_inlier_pairs.count(pair_id)) {
+      EXPECT_EQ(tvg.config, TwoViewGeometry::DEGENERATE);
+    } else {
+      EXPECT_EQ(tvg.config, TwoViewGeometry::CALIBRATED);
+    }
+  }
+
+  ExpectCalibratedFocalLengths(reconstruction, *database);
+}
+
+TEST(CalibrateViewGraph, InvalidFundamentalMatrix) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+
+  Reconstruction reconstruction;
+  SynthesizeDataset(
+      CalibrationDatasetOptions(), &reconstruction, database.get());
+  PerturbFocalLengths(*database);
+
+  // Set the F matrices of 2 pairs with enough inliers to zero and NaN.
+  std::vector<image_pair_t> invalid_pairs;
+  for (const auto& [pair_id, tvg] : database->ReadTwoViewGeometries()) {
+    if (invalid_pairs.size() >= 2) break;
+    const auto [image_id1, image_id2] = PairIdToImagePair(pair_id);
+    TwoViewGeometry invalid_tvg = tvg;
+    invalid_tvg.F = Eigen::Matrix3d::Constant(
+        invalid_pairs.empty() ? 0.0 : std::numeric_limits<double>::quiet_NaN());
+    database->UpdateTwoViewGeometry(image_id1, image_id2, invalid_tvg);
+    invalid_pairs.push_back(pair_id);
+  }
+
+  ViewGraphCalibrationOptions calib_options;
+  calib_options.reestimate_relative_pose = false;
+  EXPECT_TRUE(CalibrateViewGraph(calib_options, database.get()));
+
+  // The invalid pairs are excluded from the optimization and tagged as
+  // DEGENERATE.
+  for (const auto& [pair_id, tvg] : database->ReadTwoViewGeometries()) {
+    if (std::find(invalid_pairs.begin(), invalid_pairs.end(), pair_id) !=
+        invalid_pairs.end()) {
+      EXPECT_EQ(tvg.config, TwoViewGeometry::DEGENERATE);
+    } else {
+      EXPECT_EQ(tvg.config, TwoViewGeometry::CALIBRATED);
+    }
+  }
+
+  ExpectCalibratedFocalLengths(reconstruction, *database);
+}
+
+TEST(CalibrateViewGraph, InvalidOptions) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  {
+    ViewGraphCalibrationOptions calib_options;
+    calib_options.min_num_inliers = -1;
+    EXPECT_ANY_THROW(CalibrateViewGraph(calib_options, database.get()));
+  }
+  {
+    ViewGraphCalibrationOptions calib_options;
+    calib_options.warmup_loss_function_scale = 0;
+    EXPECT_ANY_THROW(CalibrateViewGraph(calib_options, database.get()));
+  }
+  {
+    ViewGraphCalibrationOptions calib_options;
+    calib_options.loss_function_scale = 0;
+    EXPECT_ANY_THROW(CalibrateViewGraph(calib_options, database.get()));
   }
 }
 
