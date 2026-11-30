@@ -37,16 +37,14 @@ namespace {
 
 // An immutable value copied into each kernel launch's parameter state.
 struct RefCamera {
+  RefCamera(const float ref_K[4], const float ref_inv_K[4]) {
+    std::copy_n(ref_K, 4, K);
+    std::copy_n(ref_inv_K, 4, inv_K);
+  }
+
   float K[4];      // fx, cx, fy, cy
   float inv_K[4];  // 1/fx, -cx/fx, 1/fy, -cy/fy
 };
-
-RefCamera MakeRefCamera(const float K[4], const float inv_K[4]) {
-  RefCamera ref_camera;
-  std::copy_n(K, 4, ref_camera.K);
-  std::copy_n(inv_K, 4, ref_camera.inv_K);
-  return ref_camera;
-}
 
 }  // namespace
 
@@ -1417,7 +1415,7 @@ void PatchMatchCuda::RunWithWindowSizeAndStep() {
   ComputeCudaConfig();
   ComputeInitialCost<kWindowSize, kWindowStep>
       <<<sweep_grid_size_, sweep_block_size_>>>(
-          MakeRefCamera(ref_K_host_[0], ref_inv_K_host_[0]),
+          RefCamera(ref_K_host_[0], ref_inv_K_host_[0]),
           cost_map_->View(),
           depth_map_->View(),
           normal_map_->View(),
@@ -1469,31 +1467,31 @@ void PatchMatchCuda::RunWithWindowSizeAndStep() {
 
       const bool last_sweep = iter == options_.num_iterations - 1 && sweep == 3;
 
-#define CALL_SWEEP_FUNC                                         \
-  SweepFromTopToBottom<kWindowSize,                             \
-                       kWindowStep,                             \
-                       kGeomConsistencyTerm,                    \
-                       kFilterPhotoConsistency,                 \
-                       kFilterGeomConsistency>                  \
-      <<<sweep_grid_size_, sweep_block_size_>>>(                \
-          MakeRefCamera(ref_K_host_[rotation_in_half_pi_],      \
-                        ref_inv_K_host_[rotation_in_half_pi_]), \
-          global_workspace_->View(),                            \
-          rand_state_map_->View(),                              \
-          cost_map_->View(),                                    \
-          depth_map_->View(),                                   \
-          normal_map_->View(),                                  \
-          consistency_mask_->View(),                            \
-          sel_prob_map_->View(),                                \
-          prev_sel_prob_map_->View(),                           \
-          ref_image_texture_->GetObj(),                         \
-          ref_image_->sum_image->View(),                        \
-          ref_image_->squared_sum_image->View(),                \
-          src_images_texture_->GetObj(),                        \
-          src_depth_maps_texture_ == nullptr                    \
-              ? 0                                               \
-              : src_depth_maps_texture_->GetObj(),              \
-          poses_texture_[rotation_in_half_pi_]->GetObj(),       \
+#define CALL_SWEEP_FUNC                                     \
+  SweepFromTopToBottom<kWindowSize,                         \
+                       kWindowStep,                         \
+                       kGeomConsistencyTerm,                \
+                       kFilterPhotoConsistency,             \
+                       kFilterGeomConsistency>              \
+      <<<sweep_grid_size_, sweep_block_size_>>>(            \
+          RefCamera(ref_K_host_[rotation_in_half_pi_],      \
+                    ref_inv_K_host_[rotation_in_half_pi_]), \
+          global_workspace_->View(),                        \
+          rand_state_map_->View(),                          \
+          cost_map_->View(),                                \
+          depth_map_->View(),                               \
+          normal_map_->View(),                              \
+          consistency_mask_->View(),                        \
+          sel_prob_map_->View(),                            \
+          prev_sel_prob_map_->View(),                       \
+          ref_image_texture_->GetObj(),                     \
+          ref_image_->sum_image->View(),                    \
+          ref_image_->squared_sum_image->View(),            \
+          src_images_texture_->GetObj(),                    \
+          src_depth_maps_texture_ == nullptr                \
+              ? 0                                           \
+              : src_depth_maps_texture_->GetObj(),          \
+          poses_texture_[rotation_in_half_pi_]->GetObj(),   \
           sweep_options);
 
       if (last_sweep) {
@@ -1877,7 +1875,7 @@ void PatchMatchCuda::InitWorkspaceMemory() {
                               init_normal_map.GetWidth() * sizeof(float));
   } else {
     InitNormalMap<<<elem_wise_grid_size_, elem_wise_block_size_>>>(
-        MakeRefCamera(ref_K_host_[0], ref_inv_K_host_[0]),
+        RefCamera(ref_K_host_[0], ref_inv_K_host_[0]),
         normal_map_->View(),
         rand_state_map_->View());
   }
