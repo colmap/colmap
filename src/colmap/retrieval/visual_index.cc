@@ -298,25 +298,33 @@ class FaissVisualIndex : public VisualIndex {
           query_heap_handles;
       NodeHashMap<int, typename FibonacciHeapType::handle_type> db_heap_handles;
 
+      // Sort by descending score and break ties by feature indices instead
+      // of entry addresses, which vary between runs.
+      const auto ScoredFeatureMatchGreater =
+          [](const typename OrderedMatchListType::value_type& a,
+             const typename OrderedMatchListType::value_type& b) {
+            if (a.first != b.first) {
+              return a.first > b.first;
+            }
+            return std::make_pair(a.second.first->feature_idx,
+                                  a.second.second->feature_idx) >
+                   std::make_pair(b.second.first->feature_idx,
+                                  b.second.second->feature_idx);
+          };
+
       for (auto& match_data : query_matches) {
-        std::sort(
-            match_data.second.begin(),
-            match_data.second.end(),
-            std::greater<
-                std::pair<float,
-                          std::pair<const EntryType*, const EntryType*>>>());
+        std::sort(match_data.second.begin(),
+                  match_data.second.end(),
+                  ScoredFeatureMatchGreater);
 
         query_heap_handles[match_data.first] = query_heap.push(std::make_pair(
             -static_cast<int>(match_data.second.size()), match_data.first));
       }
 
       for (auto& match_data : db_matches) {
-        std::sort(
-            match_data.second.begin(),
-            match_data.second.end(),
-            std::greater<
-                std::pair<float,
-                          std::pair<const EntryType*, const EntryType*>>>());
+        std::sort(match_data.second.begin(),
+                  match_data.second.end(),
+                  ScoredFeatureMatchGreater);
 
         db_heap_handles[match_data.first] = db_heap.push(std::make_pair(
             -static_cast<int>(match_data.second.size()), match_data.first));
