@@ -121,6 +121,28 @@ TEST(StereoFusion, Integration) {
   cancelled_fusion.Run();
   EXPECT_TRUE(stop_checked);
   EXPECT_TRUE(cancelled_fusion.GetFusedPoints().empty());
+
+  // Downscaled depth maps sample RGB at pixel centers, not integer corners.
+  const std::string& name = image_names[0];
+  std::ofstream(temp_dir / "stereo" / "fusion.cfg") << name << "\n";
+  Mat<float> depth_map(6, 4, 1);
+  depth_map.Set(/*row=*/1, /*col=*/2, 0, 5.0f);
+  depth_map.Write(temp_dir / "stereo" / "depth_maps" /
+                  (name + ".geometric.bin"));
+  Mat<float> normal_map(6, 4, 3);
+  normal_map.Set(/*row=*/1, /*col=*/2, 2, 1.0f);
+  normal_map.Write(temp_dir / "stereo" / "normal_maps" /
+                   (name + ".geometric.bin"));
+  Bitmap bitmap(30, 20, true);
+  bitmap.Fill(BitmapColor<uint8_t>(0));
+  bitmap.SetPixel(/*x=*/12, /*y=*/7, BitmapColor<uint8_t>(255, 128, 64));
+  ASSERT_TRUE(bitmap.Write(temp_dir / "images" / name));
+  StereoFusion scaled_fusion(options, temp_dir, "COLMAP", "", "geometric");
+  scaled_fusion.Run();
+  ASSERT_EQ(scaled_fusion.GetFusedPoints().size(), 1);
+  EXPECT_EQ(scaled_fusion.GetFusedPoints()[0].r, 255);
+  EXPECT_EQ(scaled_fusion.GetFusedPoints()[0].g, 128);
+  EXPECT_EQ(scaled_fusion.GetFusedPoints()[0].b, 64);
 }
 
 TEST(ReadPointsVisibility, RoundTrip) {
@@ -261,52 +283,6 @@ TEST(StereoFusion, Rotation180Invariance) {
   EXPECT_NEAR(points1[0].x, points2[0].x, 1e-5f);
   EXPECT_NEAR(points1[0].y, points2[0].y, 1e-5f);
   EXPECT_NEAR(points1[0].z, points2[0].z, 1e-5f);
-}
-
-TEST(StereoFusion, MixedResolutionColorsFollowPixelCenters) {
-  const auto dir = CreateTestDir();
-  CreateDirIfNotExists(dir / "sparse");
-  CreateDirIfNotExists(dir / "images");
-  CreateDirIfNotExists(dir / "stereo/depth_maps", /*recursive=*/true);
-  CreateDirIfNotExists(dir / "stereo/normal_maps");
-
-  SyntheticDatasetOptions dataset;
-  dataset.num_rigs = 1;
-  dataset.num_frames_per_rig = 1;
-  dataset.num_points3D = 0;
-  dataset.camera_width = 8;
-  dataset.camera_height = 8;
-  Reconstruction reconstruction;
-  SynthesizeDataset(dataset, &reconstruction);
-  reconstruction.Write(dir / "sparse");
-  const auto& name = reconstruction.Images().begin()->second.Name();
-  const auto map_name = name + ".geometric.bin";
-  std::ofstream(dir / "stereo/fusion.cfg") << name << "\n";
-
-  Mat<float> depth_map(2, 2, 1);
-  depth_map.Set(1, 1, 0, 5.0f);
-  depth_map.Write(dir / "stereo/depth_maps" / map_name);
-  Mat<float> normal_map(2, 2, 3);
-  normal_map.Set(1, 1, 2, 1.0f);
-  normal_map.Write(dir / "stereo/normal_maps" / map_name);
-  Bitmap bitmap(8, 8, true);
-  for (int row = 0; row < 8; ++row) {
-    for (int col = 0; col < 8; ++col) {
-      bitmap.SetPixel(col, row, BitmapColor<uint8_t>(10 * col, 10 * row, 0));
-    }
-  }
-  ASSERT_TRUE(bitmap.Write(dir / "images" / name));
-
-  StereoFusionOptions options;
-  options.num_threads = 1;
-  options.min_num_pixels = 1;
-  StereoFusion fusion(options, dir, "COLMAP", "", "geometric");
-  fusion.Run();
-  const auto& points = fusion.GetFusedPoints();
-  ASSERT_EQ(points.size(), 1);
-  // The quarter-resolution pixel (1, 1) samples RGB pixel (6, 6).
-  EXPECT_EQ(points[0].r, 60);
-  EXPECT_EQ(points[0].g, 60);
 }
 
 }  // namespace
