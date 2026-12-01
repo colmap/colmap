@@ -1,39 +1,15 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/mvs/model.h"
 
-#include "colmap/math/random.h"
 #include "colmap/scene/synthetic.h"
+#include "colmap/sensor/bitmap.h"
+#include "colmap/util/file.h"
+#include "colmap/util/misc.h"
 #include "colmap/util/testing.h"
 
 #include <cmath>
+#include <fstream>
 
 #include <gtest/gtest.h>
 
@@ -41,8 +17,41 @@ namespace colmap {
 namespace mvs {
 namespace {
 
+std::filesystem::path CreateRawPMVSWorkspace() {
+  const auto path = CreateTestDir();
+  CreateDirIfNotExists(path / "visualize");
+  CreateDirIfNotExists(path / "txt");
+  for (int i = 0; i < 2; ++i) {
+    Bitmap bitmap(32, 24, true);
+    bitmap.Fill(BitmapColor<uint8_t>(10, 20, 30));
+    THROW_CHECK(bitmap.Write(path / "visualize" / StringPrintf("%08d.jpg", i)));
+    std::ofstream projection(path / "txt" / StringPrintf("%08d.txt", i));
+    projection << "CONTOUR\n32 0 16 " << -32 * i << "\n0 32 12 0\n0 0 1 0\n";
+  }
+  return path;
+}
+
+TEST(Model, ReadRawPMVSVisibility) {
+  const auto path = CreateRawPMVSWorkspace();
+  std::ofstream(path / "vis.dat") << "VISDATA\n2\n1 2 1 0\n0 0";
+  Model model;
+  model.Read(path, "PMVS");
+  EXPECT_EQ(model.GetMaxOverlappingImagesFromPMVS(),
+            (std::vector<std::vector<int>>{{}, {0}}));
+
+  // Malformed or truncated records must be rejected.
+  for (const std::string contents : {"VISDATA\n2\n0 1 1\n1 invalid\n",
+                                     "VISDATA\n2\n0 1 1\n1 1 invalid\n",
+                                     "VISDATA\n2\n0 1 1\n1 1\n",
+                                     "VISDATA\n2\n0 1 1\n1\n",
+                                     "VISDATA\n2\n0 1 1\n"}) {
+    SCOPED_TRACE(contents);
+    std::ofstream(path / "vis.dat") << contents;
+    EXPECT_THROW(Model().Read(path, "PMVS"), std::exception);
+  }
+}
+
 TEST(Model, ReadCOLMAP) {
-  SetPRNGSeed(0);
   Reconstruction reconstruction;
   SyntheticDatasetOptions synthetic_dataset_options;
   synthetic_dataset_options.num_rigs = 1;
@@ -79,6 +88,27 @@ TEST(Model, ReadCOLMAP) {
   EXPECT_THROW(model.GetImageIdx("nonexistent"), std::exception);
   EXPECT_THROW(model.GetImageName(-1), std::exception);
   EXPECT_THROW(model.GetImageName(model.images.size()), std::exception);
+}
+
+TEST(Model, ReadCOLMAPReplacesPreviousModel) {
+  const auto test_dir = CreateTestDir();
+  const auto sparse_path = test_dir / "sparse";
+  std::filesystem::create_directories(sparse_path);
+  Model model;
+  for (const int num_images : {3, 2}) {
+    Reconstruction reconstruction;
+    SyntheticDatasetOptions options;
+    options.num_rigs = 1;
+    options.num_cameras_per_rig = 1;
+    options.num_frames_per_rig = num_images;
+    options.num_points3D = 2 * num_images;
+    SynthesizeDataset(options, &reconstruction);
+    reconstruction.WriteBinary(sparse_path);
+    model.ReadFromCOLMAP(test_dir);
+    EXPECT_EQ(model.images.size(), num_images);
+    EXPECT_EQ(model.points.size(), 2 * num_images);
+    EXPECT_THROW(model.GetImageName(num_images), std::exception);
+  }
 }
 
 TEST(Model, ComputeSharedPoints) {

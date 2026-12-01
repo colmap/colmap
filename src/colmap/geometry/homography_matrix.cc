@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/geometry/homography_matrix.h"
 
@@ -73,8 +46,10 @@ void DecomposeHomographyMatrix(const Eigen::Matrix3d& H,
   Eigen::Matrix3d H_normalized = K2.inverse() * H * K1;
 
   // Remove scale from normalized homography.
-  Eigen::JacobiSVD<Eigen::Matrix3d> hmatrix_norm_svd(H_normalized);
-  H_normalized.array() /= hmatrix_norm_svd.singularValues()[1];
+  Eigen::JacobiSVD<Eigen::Matrix3d> hmatrix_norm_svd(
+      H_normalized, Eigen::ComputeFullU | Eigen::ComputeFullV);
+  const Eigen::Vector3d& singular_values = hmatrix_norm_svd.singularValues();
+  H_normalized.array() /= singular_values[1];
 
   // Ensure that we always return rotations, and never reflections.
   //
@@ -87,8 +62,10 @@ void DecomposeHomographyMatrix(const Eigen::Matrix3d& H,
   // - By Sylvester's idenitity: det(Id + x y^t) = (1 + x^t y), which
   //   is positive by choice of x and y (page 24).
   // - So det(R) and det(H_normalized) have the same sign.
+  double homography_sign = 1.0;
   if (H_normalized.determinant() < 0) {
     H_normalized.array() *= -1.0;
+    homography_sign = -1.0;
   }
 
   const Eigen::Matrix3d S =
@@ -97,8 +74,11 @@ void DecomposeHomographyMatrix(const Eigen::Matrix3d& H,
   // Check if H is rotation matrix.
   constexpr double kMinInfinityNorm = 1e-3;
   if (S.lpNorm<Eigen::Infinity>() < kMinInfinityNorm) {
+    const Eigen::Matrix3d rotation = homography_sign *
+                                     hmatrix_norm_svd.matrixU() *
+                                     hmatrix_norm_svd.matrixV().transpose();
     *cams2_from_cams1 = {
-        Rigid3d(Eigen::Quaterniond(H_normalized), Eigen::Vector3d::Zero())};
+        Rigid3d(Eigen::Quaterniond(rotation), Eigen::Vector3d::Zero())};
     *normals = {Eigen::Vector3d::Zero()};
     return;
   }
@@ -153,8 +133,8 @@ void DecomposeHomographyMatrix(const Eigen::Matrix3d& H,
   }
 
   const double traceS = S.trace();
-  const double v =
-      2.0 * std::sqrt(std::max(1.0 + traceS - M00 - M11 - M22, 0.));
+  const double v = 2.0 * (singular_values[0] / singular_values[1]) *
+                   (singular_values[2] / singular_values[1]);
 
   const double ESii = SignOfNumber(S(idx, idx));
   const double r_2 = 2 + traceS + v;

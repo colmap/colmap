@@ -1,19 +1,21 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
 import pytest
 
 import pycolmap
 
 pytestmark = pytest.mark.skipif(
     not hasattr(pycolmap, "PatchMatchOptions"),
-    reason="PatchMatchOptions not available (requires CUDA)",
+    reason="PatchMatchOptions not available (requires CUDA or HIP)",
 )
 
 
-def test_patch_match_options_init():
+def test_patch_match_options_init() -> None:
     options = pycolmap.PatchMatchOptions()
     assert options is not None
 
 
-def test_stereo_fusion_options_init():
+def test_stereo_fusion_options_init() -> None:
     options = pycolmap.StereoFusionOptions()
     assert options is not None
 
@@ -25,5 +27,5 @@ def test_stereo_fusion_options_init():
         "stereo_fusion",
     ],
 )
-def test_public_api_callable(name):
+def test_public_api_callable(name: str) -> None:
     assert callable(getattr(pycolmap, name))

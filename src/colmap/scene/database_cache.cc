@@ -1,38 +1,13 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/scene/database_cache.h"
 
-#include "colmap/geometry/gps.h"
+#include "colmap/geometry/pose_prior.h"
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/string.h"
 #include "colmap/util/timer.h"
+
+#include <algorithm>
 
 namespace colmap {
 namespace {
@@ -40,6 +15,13 @@ namespace {
 bool UseInlierMatchesCheck(const DatabaseCache::Options& options,
                            int two_view_geometry_config,
                            size_t num_matches) {
+  // Missing or rejected geometries never contribute, regardless of any
+  // stored inlier matches. Verification clears such pairs, and this also
+  // repairs databases written before that clearing existed.
+  if (two_view_geometry_config == TwoViewGeometry::UNDEFINED ||
+      two_view_geometry_config == TwoViewGeometry::DEGENERATE) {
+    return false;
+  }
   return num_matches >= options.min_num_matches &&
          (!options.ignore_watermarks ||
           two_view_geometry_config != TwoViewGeometry::WATERMARK);
@@ -60,6 +42,11 @@ DatabaseCache::DatabaseCache()
     : correspondence_graph_(std::make_shared<class CorrespondenceGraph>()) {}
 
 void DatabaseCache::Load(const Database& database, const Options& options) {
+  rigs_.clear();
+  cameras_.clear();
+  frames_.clear();
+  images_.clear();
+
   const bool has_rigs = database.NumRigs() > 0;
   const bool has_frames = database.NumFrames() > 0;
 
@@ -136,6 +123,20 @@ void DatabaseCache::Load(const Database& database, const Options& options) {
 
   std::vector<std::pair<image_pair_t, TwoViewGeometry>> two_view_geometries =
       database.ReadTwoViewGeometries();
+
+  // Undefined rows are only written by outdated producers; current
+  // verification never stores them. They are skipped below, warn loudly.
+  const size_t num_undefined_two_view_geometries = std::count_if(
+      two_view_geometries.begin(),
+      two_view_geometries.end(),
+      [](const auto& pair_id_and_geometry) {
+        return pair_id_and_geometry.second.config == TwoViewGeometry::UNDEFINED;
+      });
+  LOG_IF(WARNING, num_undefined_two_view_geometries > 0)
+      << num_undefined_two_view_geometries
+      << " two-view geometries with UNDEFINED configuration (written by an "
+         "outdated producer); they are skipped, clear and re-run "
+         "verification to remove them.";
 
   LOG(INFO) << StringPrintf(
       " %d in %.3fs", two_view_geometries.size(), timer.ElapsedSeconds());
@@ -261,7 +262,7 @@ void DatabaseCache::Load(const Database& database, const Options& options) {
   pose_priors_ = database.ReadAllPosePriors();
 
   if (options.convert_pose_priors_to_enu) {
-    ConvertPosePriorsToENU();
+    ConvertPosePriorsToENU(pose_priors_);
   }
 
   LOG(INFO) << StringPrintf(
@@ -317,12 +318,19 @@ std::shared_ptr<DatabaseCache> DatabaseCache::CreateFromCache(
     const DatabaseCache& database_cache, const Options& options) {
   auto cache = std::make_shared<DatabaseCache>();
 
-  // Collect candidate image ids matching the name filter.
+  // Select whole frames before checking matches, as in Load(). An image
+  // selected by name may only have matches through another sensor in its frame.
   // Empty image_names means use all images.
-  FlatHashSet<image_t> candidate_image_ids;
+  FlatHashSet<frame_t> candidate_frame_ids;
   for (const auto& [image_id, image] : database_cache.Images()) {
     if (options.image_names.empty() ||
         options.image_names.count(image.Name()) > 0) {
+      candidate_frame_ids.insert(image.FrameId());
+    }
+  }
+  FlatHashSet<image_t> candidate_image_ids;
+  for (const auto& [image_id, image] : database_cache.Images()) {
+    if (candidate_frame_ids.count(image.FrameId()) > 0) {
       candidate_image_ids.insert(image_id);
     }
   }
@@ -397,7 +405,7 @@ std::shared_ptr<DatabaseCache> DatabaseCache::CreateFromCache(
   // Copy pose priors.
   cache->pose_priors_ = database_cache.PosePriors();
   if (options.convert_pose_priors_to_enu) {
-    cache->ConvertPosePriorsToENU();
+    ConvertPosePriorsToENU(cache->pose_priors_);
   }
 
   // Build filtered correspondence graph with all images from connected frames.
@@ -412,11 +420,15 @@ std::shared_ptr<DatabaseCache> DatabaseCache::CreateFromCache(
     const auto [image_id1, image_id2] = PairIdToImagePair(pair_id);
     if (cache->images_.count(image_id1) > 0 &&
         cache->images_.count(image_id2) > 0) {
+      TwoViewGeometry two_view_geometry = source_graph->ExtractTwoViewGeometry(
+          image_id1, image_id2, /*extract_inlier_matches=*/true);
+      if (!UseInlierMatchesCheck(options,
+                                 two_view_geometry.config,
+                                 two_view_geometry.inlier_matches.size())) {
+        continue;
+      }
       cache->correspondence_graph_->AddTwoViewGeometry(
-          image_id1,
-          image_id2,
-          source_graph->ExtractTwoViewGeometry(
-              image_id1, image_id2, /*extract_inlier_matches=*/true));
+          image_id1, image_id2, std::move(two_view_geometry));
     }
   }
 
@@ -425,24 +437,33 @@ std::shared_ptr<DatabaseCache> DatabaseCache::CreateFromCache(
   return cache;
 }
 
+// The Add* members below take their argument by value and move it into the
+// container. clang-tidy does not recognize the move through the variadic
+// emplace of boost::unordered and reports the parameter as an unnecessary
+// copy, so performance-unnecessary-value-param is suppressed for each of them.
+
+// NOLINTNEXTLINE(performance-unnecessary-value-param)
 void DatabaseCache::AddRig(class Rig rig) {
   const rig_t rig_id = rig.RigId();
   THROW_CHECK(!ExistsRig(rig_id));
   rigs_.emplace(rig_id, std::move(rig));
 }
 
+// NOLINTNEXTLINE(performance-unnecessary-value-param)
 void DatabaseCache::AddCamera(struct Camera camera) {
   const camera_t camera_id = camera.camera_id;
   THROW_CHECK(!ExistsCamera(camera_id));
   cameras_.emplace(camera_id, std::move(camera));
 }
 
+// NOLINTNEXTLINE(performance-unnecessary-value-param)
 void DatabaseCache::AddFrame(class Frame frame) {
   const rig_t frame_id = frame.FrameId();
   THROW_CHECK(!ExistsFrame(frame_id));
   frames_.emplace(frame_id, std::move(frame));
 }
 
+// NOLINTNEXTLINE(performance-unnecessary-value-param)
 void DatabaseCache::AddImage(class Image image) {
   const image_t image_id = image.ImageId();
   THROW_CHECK(!ExistsImage(image_id));
@@ -462,44 +483,6 @@ const class Image* DatabaseCache::FindImageWithName(
     }
   }
   return nullptr;
-}
-
-void DatabaseCache::ConvertPosePriorsToENU() {
-  bool prior_is_gps = true;
-
-  std::vector<Eigen::Vector3d> gps_prior_positions;
-  std::set<PosePrior::CoordinateSystem> coordinate_systems;
-  for (const auto& pose_prior : pose_priors_) {
-    coordinate_systems.insert(pose_prior.coordinate_system);
-    if (pose_prior.coordinate_system != PosePrior::CoordinateSystem::WGS84) {
-      prior_is_gps = false;
-    } else {
-      gps_prior_positions.push_back(pose_prior.position);
-    }
-  }
-
-  THROW_CHECK_LE(coordinate_systems.size(), 1)
-      << "Inconsistent coordinate systems defined in pose priors";
-
-  // If GPS priors are available, convert them to Cartesian ENU coordinates.
-  if (prior_is_gps && !gps_prior_positions.empty()) {
-    // GPS reference to be used for EllipsoidToENU conversion.
-    const double ref_lat = gps_prior_positions[0][0];
-    const double ref_lon = gps_prior_positions[0][1];
-    const double ref_alt = gps_prior_positions[0][2];
-
-    const GPSTransform gps_transform(GPSTransform::Ellipsoid::WGS84);
-    const std::vector<Eigen::Vector3d> v_xyz_prior =
-        gps_transform.EllipsoidToENU(
-            gps_prior_positions, ref_lat, ref_lon, ref_alt);
-
-    auto xyz_prior_it = v_xyz_prior.begin();
-    for (auto& pose_prior : pose_priors_) {
-      pose_prior.position = *xyz_prior_it;
-      pose_prior.coordinate_system = PosePrior::CoordinateSystem::CARTESIAN;
-      ++xyz_prior_it;
-    }
-  }
 }
 
 }  // namespace colmap

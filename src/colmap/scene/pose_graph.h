@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
 #pragma once
 
 #include "colmap/geometry/rigid3.h"
@@ -5,6 +7,9 @@
 #include "colmap/scene/reconstruction.h"
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/types.h"
+
+#include <optional>
+#include <vector>
 
 namespace colmap {
 
@@ -20,14 +25,32 @@ class PoseGraph {
     // Relative pose from image 1 to image 2.
     Rigid3d cam2_from_cam1;
 
+    // Optional 3x3 marginal rotation covariance of cam2_from_cam1 in
+    // camera 1's local tangent frame (right perturbation R21 * Exp(delta)).
+    std::optional<Eigen::Matrix3f> cam2_from_cam1_rotation_cov;
+
     // Number of two-view matches used to compute the relative pose.
     int num_matches = 0;
 
-    // Whether this edge is valid for reconstruction.
+    // Whether fixed rig calibration is available for initialization.
+    bool prior = false;
+
+    // Whether this edge has a valid measured relative pose.
     bool valid = true;
 
     // Invert the geometry to match swapped image order.
-    void Invert() { cam2_from_cam1 = Inverse(cam2_from_cam1); }
+    void Invert() {
+      if (cam2_from_cam1_rotation_cov.has_value()) {
+        const Eigen::Matrix3d cam2_from_cam1_rot =
+            cam2_from_cam1.rotation().toRotationMatrix();
+        const Eigen::Matrix3d cov =
+            cam2_from_cam1_rot * cam2_from_cam1_rotation_cov->cast<double>() *
+            cam2_from_cam1_rot.transpose();
+        cam2_from_cam1_rotation_cov =
+            (0.5 * (cov + cov.transpose())).cast<float>();
+      }
+      cam2_from_cam1 = Inverse(cam2_from_cam1);
+    }
   };
 
   PoseGraph() = default;
@@ -42,6 +65,14 @@ class PoseGraph {
 
   // Load edges from the correspondence graph.
   void Load(const CorrespondenceGraph& corr_graph);
+
+  // Add fixed rig connections as prior edges for active images.
+  // Existing edges retain their measured poses and validity; new edges are not
+  // valid measurements. Call after adding measured edges, since AddEdge rejects
+  // duplicates.
+  void AddRigEdges(const Reconstruction& reconstruction,
+                   const FlatHashSet<image_t>& active_image_ids,
+                   bool refine_sensor_from_rig = true);
 
   // Edge operations.
   inline Edge& AddEdge(image_t image_id1, image_t image_id2, Edge edge);
@@ -69,10 +100,22 @@ class PoseGraph {
         edges_.end());
   }
 
-  // Compute the largest connected component of frames.
-  // If filter_unregistered is true, only considers frames with HasPose().
-  // Returns the set of frame_ids in the largest connected component.
-  FlatHashSet<frame_t> ComputeLargestConnectedFrameComponent(
+  // Returns connected components as sets of frame IDs, largest first. If
+  // filter_unregistered is true, only considers frames with HasPose().
+  std::vector<FlatHashSet<frame_t>> ConnectedFrameComponents(
+      const Reconstruction& reconstruction,
+      bool filter_unregistered = true) const;
+
+  // Returns image IDs for each connected frame component. The outer vector is
+  // sorted by the number of frames in each component, largest first. If
+  // filter_unregistered is true, only considers frames with HasPose().
+  std::vector<FlatHashSet<image_t>> ConnectedImageIdsForFrameComponents(
+      const Reconstruction& reconstruction,
+      bool filter_unregistered = true) const;
+
+  // Returns the frame IDs in the largest connected component. If
+  // filter_unregistered is true, only considers frames with HasPose().
+  FlatHashSet<frame_t> LargestConnectedFrameComponent(
       const Reconstruction& reconstruction,
       bool filter_unregistered = true) const;
 
@@ -80,11 +123,9 @@ class PoseGraph {
   void InvalidatePairsOutsideActiveImageIds(
       const FlatHashSet<image_t>& active_image_ids);
 
-  // Mark connected clusters of images, where the cluster_id is sorted by the
-  // the number of images. Populates `cluster_ids` output parameter.
-  int MarkConnectedComponents(const Reconstruction& reconstruction,
-                              NodeHashMap<frame_t, int>& cluster_ids,
-                              int min_num_images = -1) const;
+  // Returns the subgraph of the edges between images in the given set, with
+  // all their data and validity.
+  PoseGraph Subgraph(const FlatHashSet<image_t>& image_ids) const;
 
  private:
   // Map from pair ID to edge data. The pair ID is computed from the

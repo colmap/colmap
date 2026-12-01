@@ -1,37 +1,11 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/estimators/pose.h"
 
 #include "colmap/geometry/essential_matrix.h"
 #include "colmap/geometry/rigid3.h"
 #include "colmap/geometry/rigid3_matchers.h"
+#include "colmap/math/random_eigen.h"
 #include "colmap/scene/synthetic.h"
 
 #include <gtest/gtest.h>
@@ -94,7 +68,7 @@ TEST(EstimateAbsolutePose, Nominal) {
       Rigid3dNear(problem.image.CamFromWorld(), /*rtol=*/1e-6, /*ttol=*/1e-6));
   EXPECT_EQ(camera, problem.camera);
   EXPECT_EQ(num_inliers, problem.points2D.size());
-  EXPECT_THAT(inlier_mask, testing::Each(testing::Eq(true)));
+  EXPECT_THAT(inlier_mask, testing::Each(testing::Eq(static_cast<char>(true))));
 }
 
 TEST(EstimateAbsolutePose, EstimateFocalLength) {
@@ -120,7 +94,7 @@ TEST(EstimateAbsolutePose, EstimateFocalLength) {
   camera.SetFocalLength(problem.camera.FocalLength());
   EXPECT_EQ(camera, problem.camera);
   EXPECT_EQ(num_inliers, problem.points2D.size());
-  EXPECT_THAT(inlier_mask, testing::Each(testing::Eq(true)));
+  EXPECT_THAT(inlier_mask, testing::Each(testing::Eq(static_cast<char>(true))));
 }
 
 TEST(EstimateAbsolutePose, EstimateSeparateFocalLengths) {
@@ -147,40 +121,108 @@ TEST(EstimateAbsolutePose, EstimateSeparateFocalLengths) {
   EXPECT_NEAR(camera.FocalLengthX(), problem.camera.FocalLengthX(), 5);
   EXPECT_NEAR(camera.FocalLengthY(), problem.camera.FocalLengthY(), 5);
   EXPECT_EQ(num_inliers, problem.points2D.size());
-  EXPECT_THAT(inlier_mask, testing::Each(testing::Eq(true)));
+  EXPECT_THAT(inlier_mask, testing::Each(testing::Eq(static_cast<char>(true))));
 }
 
 TEST(EstimateRelativePose, Nominal) {
+  const Camera camera = Camera::CreateFromModelId(
+      1, CameraModelId::kSimplePinhole, 512.0, 1024, 1024);
   const Rigid3d cam1_from_world;
   const Rigid3d cam2_from_world(Eigen::Quaterniond::Identity(),
                                 Eigen::Vector3d(1, 0.1, 0.2).normalized());
 
-  std::vector<Eigen::Vector3d> points3D(100);
-  for (size_t i = 0; i < points3D.size(); ++i) {
-    points3D[i] = Eigen::Vector3d::Random();
-  }
-
-  std::vector<Eigen::Vector3d> rays1(points3D.size());
-  std::vector<Eigen::Vector3d> rays2(points3D.size());
-  for (size_t i = 0; i < points3D.size(); ++i) {
-    rays1[i] = (cam1_from_world * points3D[i]).normalized();
-    rays2[i] = (cam2_from_world * points3D[i]).normalized();
+  // EstimateRelativePose scores with the pixel-unit tangent Sampson error, so
+  // it takes rays with their unprojection Jacobians (CamRayWithJac). Points are
+  // placed in front of both cameras and projected to pixels.
+  std::vector<CamRayWithJac> cam_rays1_with_jac(100);
+  std::vector<CamRayWithJac> cam_rays2_with_jac(100);
+  for (size_t i = 0; i < cam_rays1_with_jac.size(); ++i) {
+    const Eigen::Vector3d point3D =
+        RandomEigenVectord<3>() + Eigen::Vector3d(0, 0, 3);
+    const Eigen::Vector2d point2D1 =
+        camera.ImgFromCam(cam1_from_world * point3D).value();
+    const Eigen::Vector2d point2D2 =
+        camera.ImgFromCam(cam2_from_world * point3D).value();
+    cam_rays1_with_jac[i] = camera.CamRayFromImgWithJac(point2D1).value();
+    cam_rays2_with_jac[i] = camera.CamRayFromImgWithJac(point2D2).value();
   }
 
   RANSACOptions options;
-  options.max_error = 1e-3;
+  options.max_error = 1.0;  // pixels
   Rigid3d cam2_from_cam1;
   size_t num_inliers = 0;
   std::vector<char> inlier_mask;
-  EXPECT_TRUE(EstimateRelativePose(
-      options, rays1, rays2, &cam2_from_cam1, &num_inliers, &inlier_mask));
+  EXPECT_TRUE(EstimateRelativePose(options,
+                                   cam_rays1_with_jac,
+                                   cam_rays2_with_jac,
+                                   &cam2_from_cam1,
+                                   &num_inliers,
+                                   &inlier_mask));
 
   EXPECT_THAT(cam2_from_cam1,
               Rigid3dNear(cam2_from_world * Inverse(cam1_from_world),
                           /*rtol=*/1e-3,
                           /*ttol=*/1e-3));
-  EXPECT_EQ(num_inliers, points3D.size());
-  EXPECT_THAT(inlier_mask, testing::Each(testing::Eq(true)));
+  EXPECT_EQ(num_inliers, cam_rays1_with_jac.size());
+  EXPECT_THAT(inlier_mask, testing::Each(testing::Eq(static_cast<char>(true))));
+}
+
+TEST(EstimateRelativePose, ZeroSentinelRaysExcluded) {
+  const Camera camera = Camera::CreateFromModelId(
+      1, CameraModelId::kSimplePinhole, 512.0, 1024, 1024);
+  const Rigid3d cam1_from_world;
+  const Rigid3d cam2_from_world(Eigen::Quaterniond::Identity(),
+                                Eigen::Vector3d(1, 0.1, 0.2).normalized());
+
+  std::vector<CamRayWithJac> cam_rays1_with_jac(100);
+  std::vector<CamRayWithJac> cam_rays2_with_jac(100);
+  for (size_t i = 0; i < cam_rays1_with_jac.size(); ++i) {
+    const Eigen::Vector3d point3D =
+        RandomEigenVectord<3>() + Eigen::Vector3d(0, 0, 3);
+    cam_rays1_with_jac[i] =
+        camera
+            .CamRayFromImgWithJac(
+                camera.ImgFromCam(cam1_from_world * point3D).value())
+            .value();
+    cam_rays2_with_jac[i] =
+        camera
+            .CamRayFromImgWithJac(
+                camera.ImgFromCam(cam2_from_world * point3D).value())
+            .value();
+  }
+
+  // Emulate unprojectable correspondences: CamRayFromImgWithJac returns nullopt
+  // and callers substitute the CamRayWithJac::Zero() sentinel. These must be
+  // rejected (infinite tangent Sampson residual) and never counted as inliers,
+  // while the pose is still recovered from the remaining correspondences.
+  std::vector<bool> is_zeroed(cam_rays1_with_jac.size(), false);
+  for (const size_t i : {3, 17, 42, 88}) {
+    cam_rays1_with_jac[i] = CamRayWithJac::Zero();
+    cam_rays2_with_jac[i] = CamRayWithJac::Zero();
+    is_zeroed[i] = true;
+  }
+
+  RANSACOptions options;
+  options.max_error = 1.0;  // pixels
+  Rigid3d cam2_from_cam1;
+  size_t num_inliers = 0;
+  std::vector<char> inlier_mask;
+  EXPECT_TRUE(EstimateRelativePose(options,
+                                   cam_rays1_with_jac,
+                                   cam_rays2_with_jac,
+                                   &cam2_from_cam1,
+                                   &num_inliers,
+                                   &inlier_mask));
+
+  EXPECT_THAT(cam2_from_cam1,
+              Rigid3dNear(cam2_from_world * Inverse(cam1_from_world),
+                          /*rtol=*/1e-3,
+                          /*ttol=*/1e-3));
+  EXPECT_EQ(num_inliers, cam_rays1_with_jac.size() - 4);
+  ASSERT_EQ(inlier_mask.size(), is_zeroed.size());
+  for (size_t i = 0; i < inlier_mask.size(); ++i) {
+    EXPECT_EQ(static_cast<bool>(inlier_mask[i]), !is_zeroed[i]);
+  }
 }
 
 TEST(RefineAbsolutePose, Nominal) {
@@ -191,8 +233,8 @@ TEST(RefineAbsolutePose, Nominal) {
   Rigid3d cam_from_world = problem.image.CamFromWorld();
   cam_from_world =
       cam_from_world * Rigid3d(Eigen::Quaterniond(Eigen::AngleAxisd(
-                                   0.1, Eigen::Vector3d::Random())),
-                               0.1 * Eigen::Vector3d::Random());
+                                   0.1, RandomEigenVectord<3>())),
+                               0.1 * RandomEigenVectord<3>());
   Camera camera = problem.camera;
   Eigen::Matrix6d cam_from_world_cov = Eigen::Matrix6d::Zero();
   EXPECT_TRUE(RefineAbsolutePose(options,
@@ -360,25 +402,36 @@ TEST(RefineEssentialMatrix, Nominal) {
     points3D[3 * i + 2] = Eigen::Vector3d(i * 0.01, i * 0.01, 1);
   }
 
-  std::vector<Eigen::Vector3d> rays1(points3D.size());
-  std::vector<Eigen::Vector3d> rays2(points3D.size());
+  // Score with the pixel-unit tangent Sampson error, so each ray carries its
+  // unprojection Jacobian. A spherical camera keeps every direction valid.
+  const Camera camera = Camera::CreateFromModelId(
+      1, CameraModelId::kEquirectangular, /*focal_length=*/0.0, 1000, 500);
+  std::vector<CamRayWithJac> cam_rays1_with_jac(points3D.size());
+  std::vector<CamRayWithJac> cam_rays2_with_jac(points3D.size());
   for (size_t i = 0; i < points3D.size(); ++i) {
-    rays1[i] = (cam1_from_world * points3D[i]).normalized();
-    rays2[i] = (cam2_from_world * points3D[i]).normalized();
+    const Eigen::Vector3d ray1 = (cam1_from_world * points3D[i]).normalized();
+    const Eigen::Vector3d ray2 = (cam2_from_world * points3D[i]).normalized();
+    cam_rays1_with_jac[i] =
+        camera.CamRayFromImgWithJac(camera.ImgFromCam(ray1).value()).value();
+    cam_rays2_with_jac[i] =
+        camera.CamRayFromImgWithJac(camera.ImgFromCam(ray2).value()).value();
   }
 
   const Rigid3d cam2_from_world_perturbed(
       Eigen::Quaterniond::Identity(),
       Eigen::Vector3d(1.02, 0.02, 0.01).normalized());
-  const Eigen::Matrix3d E_pertubated =
-      EssentialMatrixFromPose(cam2_from_world * Inverse(cam1_from_world));
+  const Eigen::Matrix3d E_perturbed = EssentialMatrixFromPose(
+      cam2_from_world_perturbed * Inverse(cam1_from_world));
 
-  Eigen::Matrix3d E_refined = E_pertubated;
+  Eigen::Matrix3d E_refined = E_perturbed;
   ceres::Solver::Options options;
-  RefineEssentialMatrix(
-      options, rays1, rays2, std::vector<char>(rays1.size(), true), &E_refined);
+  RefineEssentialMatrix(options,
+                        cam_rays1_with_jac,
+                        cam_rays2_with_jac,
+                        std::vector<char>(cam_rays1_with_jac.size(), true),
+                        &E_refined);
 
-  EXPECT_LE((E - E_refined).norm(), (E - E_pertubated).norm());
+  EXPECT_LE((E - E_refined).norm(), (E - E_perturbed).norm());
 }
 
 }  // namespace

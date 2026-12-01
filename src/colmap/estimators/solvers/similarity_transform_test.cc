@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/estimators/solvers/similarity_transform.h"
 
@@ -34,6 +7,7 @@
 #include "colmap/geometry/sim3.h"
 #include "colmap/geometry/sim3_matchers.h"
 #include "colmap/math/random.h"
+#include "colmap/math/random_eigen.h"
 #include "colmap/util/eigen_alignment.h"
 
 #include <Eigen/Core>
@@ -67,8 +41,8 @@ GenerateData(size_t num_inliers,
 }
 
 void TestEstimateRigid3dWithNumCoords(const size_t num_coords) {
-  const Rigid3d gt_tgt_from_src(Eigen::Quaterniond::UnitRandom(),
-                                Eigen::Vector3d::Random());
+  const Rigid3d gt_tgt_from_src(RandomEigenQuaterniond(),
+                                RandomEigenVectord<3>());
   const auto [src, tgt] = GenerateData(
       /*num_inliers=*/num_coords,
       /*num_outliers=*/0,
@@ -101,12 +75,10 @@ TEST(Rigid3d, EstimateNonMinimalDegenerate) {
 }
 
 TEST(Rigid3d, EstimateRobust) {
-  SetPRNGSeed(0);
-
   const size_t num_inliers = 1000;
   const size_t num_outliers = 400;
 
-  const Rigid3d gt_tgt_from_src(Eigen::Quaterniond::UnitRandom(),
+  const Rigid3d gt_tgt_from_src(RandomEigenQuaterniond(),
                                 Eigen::Vector3d(100, 10, 10));
   const auto [src, tgt] = GenerateData(
       /*num_inliers=*/num_inliers,
@@ -138,8 +110,8 @@ TEST(Rigid3d, EstimateRobust) {
 
 void TestEstimateSim3dWithNumCoords(const size_t num_coords) {
   const Sim3d gt_tgt_from_src(RandomUniformReal<double>(0.1, 10),
-                              Eigen::Quaterniond::UnitRandom(),
-                              Eigen::Vector3d::Random());
+                              RandomEigenQuaterniond(),
+                              RandomEigenVectord<3>());
   const auto [src, tgt] = GenerateData(
       /*num_inliers=*/num_coords,
       /*num_outliers=*/0,
@@ -172,14 +144,80 @@ TEST(Sim3d, EstimateNonMinimalDegenerate) {
       EstimateSim3d(degenerate_src_tgt, degenerate_src_tgt, tgt_from_src));
 }
 
-TEST(Sim3d, EstimateRobust) {
-  SetPRNGSeed(0);
+template <int kDim, bool kEstimateScale>
+void TestAffineRank() {
+  using Estimator = SimilarityTransformEstimator<kDim, kEstimateScale>;
+  using Point = typename Estimator::X_t;
+  for (const double offset : {0.0, 10.0}) {
+    std::vector<Point> src(kDim, Point::Constant(offset));
+    for (int i = 1; i < kDim; ++i) {
+      src[i](i - 1) += 1;
+    }
+    const double scale = kEstimateScale ? 2.0 : 1.0;
+    std::vector<Point> tgt;
+    tgt.reserve(src.size());
+    for (const auto& point : src) {
+      tgt.push_back(scale * point + Point::Constant(3));
+    }
+    for (int i = 0; i < 2; ++i) {
+      std::vector<typename Estimator::M_t> models;
+      Estimator::Estimate(src, tgt, &models);
+      ASSERT_EQ(models.size(), 1);
+      for (size_t j = 0; j < src.size(); ++j) {
+        EXPECT_LT((models[0] * src[j].homogeneous() - tgt[j]).norm(), 1e-10);
+      }
+      // Test a plane through the origin in either the source or target frame.
+      std::swap(src, tgt);
+    }
+  }
+}
 
+TEST(SimilarityTransformEstimator, AffineRank) {
+  TestAffineRank<2, false>();
+  TestAffineRank<2, true>();
+  TestAffineRank<3, false>();
+  TestAffineRank<3, true>();
+}
+
+TEST(SimilarityTransformEstimator, Collinear3d) {
+  // An offset line has linear rank two but still cannot determine a rotation.
+  const std::vector<Eigen::Vector3d> points = {{1, 2, 3}, {2, 3, 4}, {3, 4, 5}};
+  std::vector<Eigen::Matrix3x4d> models;
+  SimilarityTransformEstimator<3, false>::Estimate(points, points, &models);
+  EXPECT_TRUE(models.empty());
+  SimilarityTransformEstimator<3, true>::Estimate(points, points, &models);
+  EXPECT_TRUE(models.empty());
+}
+
+TEST(Sim3d, EstimatePlanarRobust) {
+  const Sim3d expected(
+      2,
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.3, Eigen::Vector3d::UnitX())),
+      Eigen::Vector3d(3, 4, 5));
+  const std::vector<Eigen::Vector3d> src = {
+      {0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}};
+  std::vector<Eigen::Vector3d> tgt;
+  tgt.reserve(src.size());
+  for (const auto& point : src) {
+    tgt.push_back(expected * point);
+  }
+  RANSACOptions options;
+  options.max_error = 1e-6;
+  options.max_num_trials = 20;
+  options.min_num_trials = 1;
+  Sim3d estimated;
+  const auto report = EstimateSim3dRobust(src, tgt, options, estimated);
+  ASSERT_TRUE(report.success);
+  EXPECT_EQ(report.support.num_inliers, src.size());
+  EXPECT_THAT(estimated, Sim3dNear(expected, 1e-10, 1e-10, 1e-10));
+}
+
+TEST(Sim3d, EstimateRobust) {
   const size_t num_inliers = 1000;
   const size_t num_outliers = 400;
 
   const Sim3d gt_tgt_from_src(
-      2, Eigen::Quaterniond::UnitRandom(), Eigen::Vector3d(100, 10, 10));
+      2, RandomEigenQuaterniond(), Eigen::Vector3d(100, 10, 10));
   const auto [src, tgt] = GenerateData(
       /*num_inliers=*/num_inliers,
       /*num_outliers=*/num_outliers,

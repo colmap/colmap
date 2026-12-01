@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #pragma once
 
@@ -35,7 +8,10 @@
 #include "colmap/util/opengl_utils.h"
 #include "colmap/util/threading.h"
 
+#include <condition_variable>
+#include <exception>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace colmap {
@@ -45,6 +21,29 @@ struct FeatureMatcherData {
   image_t image_id2 = kInvalidImageId;
   FeatureMatches matches;
   TwoViewGeometry two_view_geometry;
+  // Exception thrown while matching the pair, if any. Jobs with an error pass
+  // through the remaining workers untouched, and
+  // FeatureMatcherController::Match rethrows it.
+  std::exception_ptr error;
+};
+
+// Synchronizes creation of a thread-safe FeatureMatcher shared across multiple
+// FeatureMatcherWorker threads (e.g., multiple workers per GPU for FlexGlue).
+// One designated creator worker calls Create() (or Fail() if worker setup fails
+// beforehand, propagating any exception on that worker alone so Setup()
+// rethrows once), while sibling workers call Wait() and receive the shared
+// instance (or nullptr on failure).
+class SharedFeatureMatcher {
+ public:
+  std::shared_ptr<FeatureMatcher> Create(const FeatureMatchingOptions& options);
+  void Fail();
+  std::shared_ptr<FeatureMatcher> Wait();
+
+ private:
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  bool done_ = false;
+  std::shared_ptr<FeatureMatcher> matcher_;
 };
 
 class FeatureMatcherWorker : public Thread {
@@ -52,20 +51,29 @@ class FeatureMatcherWorker : public Thread {
   using Input = FeatureMatcherData;
   using Output = FeatureMatcherData;
 
-  FeatureMatcherWorker(const FeatureMatchingOptions& matching_options,
-                       const TwoViewGeometryOptions& geometry_options,
-                       const std::shared_ptr<FeatureMatcherCache>& cache,
-                       JobQueue<Input>* input_queue,
-                       JobQueue<Output>* output_queue);
+  FeatureMatcherWorker(
+      const FeatureMatchingOptions& matching_options,
+      const TwoViewGeometryOptions& geometry_options,
+      const std::shared_ptr<FeatureMatcherCache>& cache,
+      JobQueue<Input>* input_queue,
+      JobQueue<Output>* output_queue,
+      std::shared_ptr<SharedFeatureMatcher> shared_matcher = nullptr,
+      bool is_shared_creator = false);
 
  private:
   void Run() override;
+
+  // Matches the pair (unless it has no descriptors) and stores the result in
+  // the data. Throws on errors, e.g., if the matcher cannot read an image.
+  void MatchPair(FeatureMatcher& matcher, FeatureMatcherData& data);
 
   FeatureMatchingOptions matching_options_;
   TwoViewGeometryOptions geometry_options_;
   std::shared_ptr<FeatureMatcherCache> cache_;
   JobQueue<Input>* input_queue_;
   JobQueue<Output>* output_queue_;
+  std::shared_ptr<SharedFeatureMatcher> shared_matcher_;
+  bool is_shared_creator_;
 
   std::unique_ptr<OpenGLContextManager> opengl_context_;
 };
@@ -93,6 +101,10 @@ class FeatureMatcherController {
   FeatureMatchingOptions matching_options_;
   TwoViewGeometryOptions geometry_options_;
   std::shared_ptr<FeatureMatcherCache> cache_;
+
+  // Whether the matchers write directly to the output queue, bypassing the
+  // verifier queue. In this case, no verifier workers exist.
+  bool skip_geometric_verification_;
 
   bool is_setup_;
 

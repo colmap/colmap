@@ -1,122 +1,58 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/sensor/models.h"
 
 #include "colmap/util/hash_containers.h"
 
+#include <cmath>
+
 namespace colmap {
 
-// Define the static members shared by all camera models.
-#define CAMERA_MODEL_CASE(CameraModel)           \
-  constexpr CameraModelId CameraModel::model_id; \
-  const std::string CameraModel::model_name =    \
-      CameraModel::InitializeModelName();        \
-  constexpr size_t CameraModel::num_params;      \
-  const std::string CameraModel::params_info =   \
-      CameraModel::InitializeParamsInfo();
+namespace {
 
-CAMERA_MODEL_CASES
-
-#undef CAMERA_MODEL_CASE
-
-// Define the parameter-group members specific to perspective models.
-#define CAMERA_MODEL_CASE(CameraModel)                    \
-  const std::array<size_t, CameraModel::num_focal_params> \
-      CameraModel::focal_length_idxs =                    \
-          CameraModel::InitializeFocalLengthIdxs();       \
-  const std::array<size_t, CameraModel::num_pp_params>    \
-      CameraModel::principal_point_idxs =                 \
-          CameraModel::InitializePrincipalPointIdxs();    \
-  const std::array<size_t, CameraModel::num_extra_params> \
-      CameraModel::extra_params_idxs =                    \
-          CameraModel::InitializeExtraParamsIdxs();
-
-PERSPECTIVE_CAMERA_MODEL_CASES
-
-#undef CAMERA_MODEL_CASE
-
-// Define the parameter-group members specific to spherical models.
-#define CAMERA_MODEL_CASE(CameraModel)                       \
-  const std::array<size_t, CameraModel::num_metadata_params> \
-      CameraModel::metadata_idxs =                           \
-          CameraModel::InitializeMetaDataParamsIdxs();
-
-SPHERICAL_CAMERA_MODEL_CASES
-
-#undef CAMERA_MODEL_CASE
-
-NodeHashMap<std::string, CameraModelId> InitialzeCameraModelNameToId() {
-  NodeHashMap<std::string, CameraModelId> camera_model_name_to_id;
-
-#define CAMERA_MODEL_CASE(CameraModel)                     \
-  camera_model_name_to_id.emplace(CameraModel::model_name, \
-                                  CameraModel::model_id);
-
-  CAMERA_MODEL_CASES
-
-#undef CAMERA_MODEL_CASE
-
-  return camera_model_name_to_id;
+bool CameraModelParamsAreFinite(const std::vector<double>& params) {
+  for (const double param : params) {
+    if (!std::isfinite(param)) {
+      return false;
+    }
+  }
+  return true;
 }
 
-NodeHashMap<CameraModelId, const std::string*> InitialzeCameraModelIdToName() {
-  NodeHashMap<CameraModelId, const std::string*> camera_model_id_to_name;
-
-#define CAMERA_MODEL_CASE(CameraModel)                   \
-  camera_model_id_to_name.emplace(CameraModel::model_id, \
-                                  &CameraModel::model_name);
-
-  CAMERA_MODEL_CASES
-
-#undef CAMERA_MODEL_CASE
-
-  return camera_model_id_to_name;
-}
-
-static const NodeHashMap<std::string, CameraModelId> kCameraModelNameToId =
-    InitialzeCameraModelNameToId();
-
-static const NodeHashMap<CameraModelId, const std::string*>
-    kCameraModelIdToName = InitialzeCameraModelIdToName();
+}  // namespace
 
 bool ExistsCameraModelWithName(const std::string& model_name) {
-  return kCameraModelNameToId.count(model_name) > 0;
+  return CameraModelNameToId(model_name) != CameraModelId::kInvalid;
 }
 
 bool ExistsCameraModelWithId(const CameraModelId model_id) {
-  return kCameraModelIdToName.count(model_id) > 0;
+  switch (model_id) {
+#define CAMERA_MODEL_CASE(CameraModel) case CameraModel::model_id:
+    CAMERA_MODEL_CASES
+#undef CAMERA_MODEL_CASE
+    return true;
+    default:
+      return false;
+  }
 }
 
 CameraModelId CameraModelNameToId(const std::string& model_name) {
-  const auto it = kCameraModelNameToId.find(model_name);
-  if (it == kCameraModelNameToId.end()) {
+  // Function-local static: built once on first use (thread-safe), keeping
+  // the name lookup O(1) without paying for eager static initialization.
+  static const NodeHashMap<std::string, CameraModelId> kNameToId = [] {
+    NodeHashMap<std::string, CameraModelId> name_to_id;
+#define CAMERA_MODEL_CASE(CameraModel) \
+  name_to_id.emplace(CameraModel::model_name, CameraModel::model_id);
+
+    CAMERA_MODEL_CASES
+
+#undef CAMERA_MODEL_CASE
+
+    return name_to_id;
+  }();
+
+  const auto it = kNameToId.find(model_name);
+  if (it == kNameToId.end()) {
     return CameraModelId::kInvalid;
   } else {
     return it->second;
@@ -124,13 +60,20 @@ CameraModelId CameraModelNameToId(const std::string& model_name) {
 }
 
 const std::string& CameraModelIdToName(const CameraModelId model_id) {
-  const auto it = kCameraModelIdToName.find(model_id);
-  if (it == kCameraModelIdToName.end()) {
-    const static std::string kEmptyModelName = "";
-    return kEmptyModelName;
-  } else {
-    return *(it->second);
+  switch (model_id) {
+#define CAMERA_MODEL_CASE(CameraModel) \
+  case CameraModel::model_id:          \
+    return CameraModel::model_name;
+
+    CAMERA_MODEL_CASES
+
+#undef CAMERA_MODEL_CASE
+    default:
+      break;
   }
+
+  const static std::string kEmptyModelName = "";
+  return kEmptyModelName;
 }
 
 std::vector<double> CameraModelInitializeParams(const CameraModelId model_id,
@@ -271,7 +214,7 @@ bool CameraModelVerifyParams(const CameraModelId model_id,
 #define CAMERA_MODEL_CASE(CameraModel)              \
   case CameraModel::model_id:                       \
     if (params.size() == CameraModel::num_params) { \
-      return true;                                  \
+      return CameraModelParamsAreFinite(params);    \
     }                                               \
     break;
 
@@ -293,7 +236,8 @@ bool CameraModelHasBogusParams(const CameraModelId model_id,
   switch (model_id) {
 #define CAMERA_MODEL_CASE(CameraModel)                         \
   case CameraModel::model_id:                                  \
-    return CameraModel::HasBogusParams(params,                 \
+    return !CameraModelParamsAreFinite(params) ||              \
+           CameraModel::HasBogusParams(params,                 \
                                        width,                  \
                                        height,                 \
                                        min_focal_length_ratio, \

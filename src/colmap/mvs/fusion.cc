@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/mvs/fusion.h"
 
@@ -39,6 +12,7 @@
 #include "colmap/util/timer.h"
 
 #include <fstream>
+#include <iterator>
 
 #include <Eigen/Geometry>
 
@@ -74,6 +48,33 @@ int FindNextImage(const std::vector<std::vector<int>>& overlapping_images,
 
 }  // namespace internal
 
+// Scratch belongs to one row task and retains capacity only within that task.
+struct StereoFusion::FusionBuffers {
+  void Clear() {
+    fusion_queue.clear();
+    fused_point_x.clear();
+    fused_point_y.clear();
+    fused_point_z.clear();
+    fused_point_nx.clear();
+    fused_point_ny.clear();
+    fused_point_nz.clear();
+    fused_point_r.clear();
+    fused_point_g.clear();
+    fused_point_b.clear();
+  }
+
+  std::vector<FusionData> fusion_queue;
+  std::vector<float> fused_point_x;
+  std::vector<float> fused_point_y;
+  std::vector<float> fused_point_z;
+  std::vector<float> fused_point_nx;
+  std::vector<float> fused_point_ny;
+  std::vector<float> fused_point_nz;
+  std::vector<uint8_t> fused_point_r;
+  std::vector<uint8_t> fused_point_g;
+  std::vector<uint8_t> fused_point_b;
+};
+
 void StereoFusionOptions::Print() const {
 #define PrintOption(option) LOG(INFO) << #option ": " << (option);
   LOG_HEADING2("StereoFusion::Options");
@@ -96,8 +97,7 @@ void StereoFusionOptions::Print() const {
 }
 
 bool StereoFusionOptions::Check() const {
-  CHECK_OPTION_GE(min_num_pixels, 0);
-  CHECK_OPTION_LE(min_num_pixels, max_num_pixels);
+  CHECK_OPTION_IN(min_num_pixels, 1, max_num_pixels);
   CHECK_OPTION_GT(max_traversal_depth, 0);
   CHECK_OPTION_GE(max_reproj_error, 0);
   CHECK_OPTION_GE(max_depth_error, 0);
@@ -233,6 +233,8 @@ void StereoFusion::Run() {
     K(0, 2) *= bitmap_scales_.at(image_idx).first;
     K(1, 1) *= bitmap_scales_.at(image_idx).second;
     K(1, 2) *= bitmap_scales_.at(image_idx).second;
+    K(0, 2) -= 0.5f;
+    K(1, 2) -= 0.5f;
 
     ComposeProjectionMatrix(
         K.data(), image.GetR(), image.GetT(), P_.at(image_idx).data());
@@ -254,16 +256,18 @@ void StereoFusion::Run() {
   auto ProcessImageRows = [&, this](const int row_start,
                                     const int height,
                                     const int width,
-                                    const int image_idx,
-                                    const Mat<char>& fused_pixel_mask) {
+                                    const int image_idx) {
+    const auto& fused_pixel_mask = fused_pixel_masks_[image_idx];
+    FusionBuffers buffers;
     const int row_end = std::min(height, row_start + kRowStride);
     for (int row = row_start; row < row_end; ++row) {
       for (int col = 0; col < width; ++col) {
-        if (fused_pixel_mask.Get(row, col) > 0) {
+        if (fused_pixel_mask[static_cast<size_t>(row) * width + col].load(
+                std::memory_order_relaxed) > 0) {
           continue;
         }
         const int thread_id = thread_pool.GetThreadIndex();
-        Fuse(thread_id, image_idx, row, col);
+        Fuse(thread_id, image_idx, row, col, buffers);
       }
     }
   };
@@ -288,15 +292,10 @@ void StereoFusion::Run() {
 
     const int width = depth_map_sizes_.at(image_idx).first;
     const int height = depth_map_sizes_.at(image_idx).second;
-    const auto& fused_pixel_mask = fused_pixel_masks_.at(image_idx);
 
     for (int row_start = 0; row_start < height; row_start += kRowStride) {
-      thread_pool.AddTask(ProcessImageRows,
-                          row_start,
-                          height,
-                          width,
-                          image_idx,
-                          fused_pixel_mask);
+      thread_pool.AddTask(
+          ProcessImageRows, row_start, height, width, image_idx);
     }
     thread_pool.Wait();
 
@@ -322,8 +321,10 @@ void StereoFusion::Run() {
 
     fused_points_visibility_.insert(
         fused_points_visibility_.end(),
-        task_fused_points_visibility_[thread_id].begin(),
-        task_fused_points_visibility_[thread_id].end());
+        std::make_move_iterator(
+            task_fused_points_visibility_[thread_id].begin()),
+        std::make_move_iterator(
+            task_fused_points_visibility_[thread_id].end()));
     task_fused_points_visibility_[thread_id].clear();
   }
 
@@ -342,14 +343,15 @@ void StereoFusion::InitFusedPixelMask(int image_idx,
                                       size_t width,
                                       size_t height) {
   Bitmap mask;
-  Mat<char>& fused_pixel_mask = fused_pixel_masks_.at(image_idx);
+  auto& fused_pixel_mask = fused_pixel_masks_.at(image_idx);
   const std::string mask_image_name =
       workspace_->GetModel().GetImageName(image_idx);
   auto mask_path = options_.mask_path / (mask_image_name + ".png");
   if (!ExistsFile(mask_path) && HasFileExtension(mask_image_name, ".png")) {
     mask_path = options_.mask_path / mask_image_name;
   }
-  fused_pixel_mask = Mat<char>(width, height, 1);
+  // Keep explicit initialization for C++17 portability.
+  fused_pixel_mask = std::vector<std::atomic<char>>(width * height);
   if (!options_.mask_path.empty() && ExistsFile(mask_path) &&
       mask.Read(mask_path, false)) {
     mask.Rescale(static_cast<int>(width),
@@ -358,35 +360,41 @@ void StereoFusion::InitFusedPixelMask(int image_idx,
     for (size_t row = 0; row < height; ++row) {
       for (size_t col = 0; col < width; ++col) {
         const auto color = mask.GetPixel(col, row);
-        fused_pixel_mask.Set(row, col, (!color || color->r == 0) ? 1 : 0);
+        std::atomic_init(&fused_pixel_mask[row * width + col],
+                         static_cast<char>(!color || color->r == 0));
       }
     }
   } else {
-    fused_pixel_mask.Fill(0);
+    for (auto& pixel : fused_pixel_mask) {
+      std::atomic_init(&pixel, char{0});
+    }
   }
 }
 
 void StereoFusion::Fuse(const int thread_id,
                         const int image_idx,
                         const int row,
-                        const int col) {
+                        const int col,
+                        FusionBuffers& buffers) {
+  buffers.Clear();
+
   // Next points to fuse.
-  std::vector<FusionData> fusion_queue;
+  auto& fusion_queue = buffers.fusion_queue;
   fusion_queue.emplace_back(image_idx, row, col, 0);
 
   Eigen::Vector4f fused_ref_point = Eigen::Vector4f::Zero();
   Eigen::Vector3f fused_ref_normal = Eigen::Vector3f::Zero();
 
   // Points of different pixels of the currently point to be fused.
-  std::vector<float> fused_point_x;
-  std::vector<float> fused_point_y;
-  std::vector<float> fused_point_z;
-  std::vector<float> fused_point_nx;
-  std::vector<float> fused_point_ny;
-  std::vector<float> fused_point_nz;
-  std::vector<uint8_t> fused_point_r;
-  std::vector<uint8_t> fused_point_g;
-  std::vector<uint8_t> fused_point_b;
+  auto& fused_point_x = buffers.fused_point_x;
+  auto& fused_point_y = buffers.fused_point_y;
+  auto& fused_point_z = buffers.fused_point_z;
+  auto& fused_point_nx = buffers.fused_point_nx;
+  auto& fused_point_ny = buffers.fused_point_ny;
+  auto& fused_point_nz = buffers.fused_point_nz;
+  auto& fused_point_r = buffers.fused_point_r;
+  auto& fused_point_g = buffers.fused_point_g;
+  auto& fused_point_b = buffers.fused_point_b;
   FlatHashSet<int> fused_point_visibility;
 
   while (!fusion_queue.empty()) {
@@ -399,8 +407,11 @@ void StereoFusion::Fuse(const int thread_id,
     fusion_queue.pop_back();
 
     // Check if pixel already fused.
-    auto& fused_pixel_mask = fused_pixel_masks_.at(image_idx);
-    if (fused_pixel_mask.Get(row, col) > 0) {
+    const int width = depth_map_sizes_.at(image_idx).first;
+    auto& fused_pixel = fused_pixel_masks_.at(
+        image_idx)[static_cast<size_t>(row) * width + col];
+    // The flag carries only its own value; it does not publish point data.
+    if (fused_pixel.load(std::memory_order_relaxed) > 0) {
       continue;
     }
 
@@ -463,7 +474,7 @@ void StereoFusion::Fuse(const int thread_id,
             .value_or(BitmapColor<uint8_t>(0));
 
     // Set the current pixel as visited.
-    fused_pixel_mask.Set(row, col, 1);
+    fused_pixel.store(1, std::memory_order_relaxed);
 
     // Pixels out of bounds are filtered
     if (xyz(0) < options_.bounding_box.first(0) ||

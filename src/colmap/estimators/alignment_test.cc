@@ -1,41 +1,16 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/estimators/alignment.h"
 
 #include "colmap/geometry/rigid3_matchers.h"
 #include "colmap/geometry/sim3.h"
 #include "colmap/math/random.h"
+#include "colmap/math/random_eigen.h"
 #include "colmap/scene/reconstruction.h"
 #include "colmap/scene/synthetic.h"
 #include "colmap/util/hash_containers.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 namespace colmap {
@@ -43,8 +18,8 @@ namespace {
 
 Sim3d TestSim3d() {
   return Sim3d(RandomUniformReal<double>(0.5, 2),
-               Eigen::Quaterniond::UnitRandom(),
-               Eigen::Vector3d::Random());
+               RandomEigenQuaterniond(),
+               RandomEigenVectord<3>());
 }
 
 void ExpectEqualSim3d(const Sim3d& gt_tgt_from_src, const Sim3d& tgt_from_src) {
@@ -64,6 +39,15 @@ Reconstruction GenerateReconstructionForAlignment() {
   synthetic_dataset_options.num_points3D = 50;
   SynthesizeDataset(synthetic_dataset_options, &reconstruction);
   return reconstruction;
+}
+
+void RemoveRigFrames(Reconstruction& reconstruction, rig_t rig_id) {
+  const std::vector<frame_t> frame_ids = reconstruction.RegFrameIds();
+  for (const auto& frame_id : frame_ids) {
+    if (reconstruction.Frame(frame_id).RigId() == rig_id) {
+      reconstruction.DeRegisterFrame(frame_id);
+    }
+  }
 }
 
 TEST(Alignment, AlignReconstructionToLocations) {
@@ -114,12 +98,67 @@ TEST(Alignment, AlignReconstructionToPosePriors) {
     pose_prior.corr_data_id = image.DataId();
     pose_prior.coordinate_system = PosePrior::CoordinateSystem::CARTESIAN;
     pose_prior.position = image.ProjectionCenter();
-    pose_prior.position_covariance = 1e-2 * Eigen::Matrix3d::Identity();
   }
 
   RANSACOptions ransac_options;
   ransac_options.max_error = 1e-2;
 
+  Sim3d tgt_from_src;
+  ASSERT_TRUE(AlignReconstructionToPosePriors(
+      src_reconstruction, tgt_pose_priors, ransac_options, &tgt_from_src));
+  ExpectEqualSim3d(gt_tgt_from_src, tgt_from_src);
+
+  std::vector<PosePrior> undefined_priors = tgt_pose_priors;
+  for (PosePrior& pose_prior : undefined_priors) {
+    pose_prior.coordinate_system = PosePrior::CoordinateSystem::UNDEFINED;
+  }
+  Sim3d undefined_tgt_from_src;
+  ASSERT_TRUE(AlignReconstructionToPosePriors(src_reconstruction,
+                                              undefined_priors,
+                                              ransac_options,
+                                              &undefined_tgt_from_src));
+  ExpectEqualSim3d(gt_tgt_from_src, undefined_tgt_from_src);
+
+  std::vector<PosePrior> wgs84_priors = tgt_pose_priors;
+  wgs84_priors[0].coordinate_system = PosePrior::CoordinateSystem::WGS84;
+  EXPECT_THAT(
+      [&]() {
+        AlignReconstructionToPosePriors(
+            src_reconstruction, wgs84_priors, ransac_options, &tgt_from_src);
+      },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("Cartesian coordinate system")));
+
+  // Without covariances, the maximum error cannot be derived automatically.
+  ransac_options.max_error = 0.0;
+  EXPECT_THAT(
+      [&]() {
+        AlignReconstructionToPosePriors(
+            src_reconstruction, tgt_pose_priors, ransac_options, &tgt_from_src);
+      },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("ransac_options.max_error > 0")));
+}
+
+TEST(Alignment, AlignReconstructionToPosePriorsWithAutomaticMaxError) {
+  Reconstruction src_reconstruction = GenerateReconstructionForAlignment();
+  Reconstruction tgt_reconstruction = src_reconstruction;
+
+  const Sim3d gt_tgt_from_src = TestSim3d();
+  tgt_reconstruction.Transform(gt_tgt_from_src);
+
+  std::vector<PosePrior> tgt_pose_priors;
+  for (const auto& [image_id, image] : tgt_reconstruction.Images()) {
+    PosePrior& pose_prior = tgt_pose_priors.emplace_back();
+    pose_prior.pose_prior_id = tgt_pose_priors.size();
+    pose_prior.corr_data_id = image.DataId();
+    pose_prior.coordinate_system = PosePrior::CoordinateSystem::CARTESIAN;
+    pose_prior.position = image.ProjectionCenter();
+    pose_prior.position_covariance = 1e-4 * Eigen::Matrix3d::Identity();
+  }
+
+  RANSACOptions ransac_options;
+  ransac_options.max_error = 0.0;
   Sim3d tgt_from_src;
   ASSERT_TRUE(AlignReconstructionToPosePriors(
       src_reconstruction, tgt_pose_priors, ransac_options, &tgt_from_src));
@@ -175,6 +214,44 @@ TEST(Alignment, AlignReconstructionsViaPoints) {
   ExpectEqualSim3d(gt_tgt_from_src, tgt_from_src);
 }
 
+TEST(Alignment, AlignReconstructionsViaPointsMinCommonObservations) {
+  for (const size_t track_length : {2, 3, 4}) {
+    SCOPED_TRACE(track_length);
+    Reconstruction src_reconstruction;
+    SyntheticDatasetOptions options;
+    options.num_rigs = 1;
+    options.num_frames_per_rig = 5;
+    options.num_points3D = 10;
+    options.track_length = track_length;
+    SynthesizeDataset(options, &src_reconstruction);
+    for (const auto& [_, point3D] : src_reconstruction.Points3D()) {
+      ASSERT_EQ(point3D.track.Length(), track_length);
+    }
+
+    Reconstruction tgt_reconstruction = src_reconstruction;
+    const Sim3d gt_tgt_from_src = TestSim3d();
+    tgt_reconstruction.Transform(gt_tgt_from_src);
+
+    for (size_t min_common_observations = 1;
+         min_common_observations <= track_length + 1;
+         ++min_common_observations) {
+      SCOPED_TRACE(min_common_observations);
+      Sim3d tgt_from_src;
+      const bool success =
+          AlignReconstructionsViaPoints(src_reconstruction,
+                                        tgt_reconstruction,
+                                        min_common_observations,
+                                        /*max_error=*/0.01,
+                                        /*min_inlier_ratio=*/0.9,
+                                        &tgt_from_src);
+      EXPECT_EQ(success, min_common_observations <= track_length);
+      if (success) {
+        ExpectEqualSim3d(gt_tgt_from_src, tgt_from_src);
+      }
+    }
+  }
+}
+
 TEST(Alignment, MergeReconstructions) {
   // Synthesize a reconstruction which has at least two cameras
   Reconstruction src_reconstruction;
@@ -187,17 +264,8 @@ TEST(Alignment, MergeReconstructions) {
   Reconstruction orig_reconstruction = src_reconstruction;
   Reconstruction tgt_reconstruction = src_reconstruction;
 
-  auto remove_rig_frames = [](Reconstruction& reconstruction, rig_t rig_id) {
-    const std::vector<frame_t> frame_ids = reconstruction.RegFrameIds();
-    for (const auto& frame_id : frame_ids) {
-      if (reconstruction.Frame(frame_id).RigId() == rig_id) {
-        reconstruction.DeRegisterFrame(frame_id);
-      }
-    }
-  };
-
-  remove_rig_frames(src_reconstruction, 1);
-  remove_rig_frames(tgt_reconstruction, 2);
+  RemoveRigFrames(src_reconstruction, 1);
+  RemoveRigFrames(tgt_reconstruction, 2);
 
   // Remove all unregistered rigs/cameras/frames/images.
   src_reconstruction.TearDown();
@@ -224,6 +292,132 @@ TEST(Alignment, MergeReconstructions) {
   EXPECT_EQ(tgt_reconstruction.NumPoints3D(), 50);
   EXPECT_EQ(tgt_reconstruction.ComputeNumObservations(),
             orig_reconstruction.ComputeNumObservations());
+}
+
+void TestMergeMultiCameraReconstructions(bool keep_missing_cameras,
+                                         int num_cameras_per_rig,
+                                         double scale) {
+  SCOPED_TRACE(num_cameras_per_rig);
+  SCOPED_TRACE(scale);
+  SetPRNGSeed(0);
+  Reconstruction src_reconstruction;
+  SyntheticDatasetOptions options;
+  options.num_rigs = 3;
+  options.num_cameras_per_rig = num_cameras_per_rig;
+  options.num_frames_per_rig = 5;
+  options.num_points3D = 20;
+  SynthesizeDataset(options, &src_reconstruction);
+  Reconstruction expected_reconstruction = src_reconstruction;
+  Reconstruction tgt_reconstruction = src_reconstruction;
+
+  RemoveRigFrames(src_reconstruction, 1);
+  RemoveRigFrames(tgt_reconstruction, 2);
+
+  // Remove all unregistered rigs/cameras/frames/images.
+  src_reconstruction.TearDown();
+  tgt_reconstruction.TearDown();
+  if (keep_missing_cameras) {
+    for (const auto& [camera_id, camera] : src_reconstruction.Cameras()) {
+      if (!tgt_reconstruction.ExistsCamera(camera_id)) {
+        tgt_reconstruction.AddCamera(camera);
+      }
+    }
+  }
+
+  const Sim3d tgt_from_src(
+      scale,
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.3, Eigen::Vector3d::UnitY())),
+      Eigen::Vector3d(1, -2, 3));
+  tgt_reconstruction.Transform(tgt_from_src);
+  expected_reconstruction.Transform(tgt_from_src);
+
+  ASSERT_TRUE(MergeReconstructions(
+      /*max_reproj_error=*/1e-4, src_reconstruction, tgt_reconstruction));
+  EXPECT_TRUE(tgt_reconstruction.IsValid());
+  EXPECT_EQ(tgt_reconstruction.NumRigs(), 3);
+  EXPECT_EQ(tgt_reconstruction.NumCameras(), 3 * num_cameras_per_rig);
+  EXPECT_EQ(tgt_reconstruction.NumFrames(), 15);
+  EXPECT_EQ(tgt_reconstruction.NumImages(), 15 * num_cameras_per_rig);
+  EXPECT_EQ(tgt_reconstruction.NumRegFrames(),
+            expected_reconstruction.NumRegFrames());
+  EXPECT_EQ(tgt_reconstruction.NumRegImages(),
+            expected_reconstruction.NumRegImages());
+  EXPECT_EQ(tgt_reconstruction.NumPoints3D(), options.num_points3D);
+  EXPECT_EQ(tgt_reconstruction.ComputeNumObservations(),
+            expected_reconstruction.ComputeNumObservations());
+  for (const auto& [image_id, image] : expected_reconstruction.Images()) {
+    SCOPED_TRACE(image_id);
+    EXPECT_THAT(tgt_reconstruction.Image(image_id).CamFromWorld(),
+                Rigid3dNear(image.CamFromWorld(), 1e-6, 1e-6));
+  }
+  for (const auto& [rig_id, rig] : expected_reconstruction.Rigs()) {
+    for (const auto& [sensor_id, sensor_from_rig] : rig.NonRefSensors()) {
+      ASSERT_TRUE(sensor_from_rig.has_value());
+      EXPECT_THAT(tgt_reconstruction.Rig(rig_id).SensorFromRig(sensor_id),
+                  Rigid3dNear(*sensor_from_rig, 1e-6, 1e-6));
+    }
+  }
+  tgt_reconstruction.UpdatePoint3DErrors();
+  EXPECT_LT(tgt_reconstruction.ComputeMeanReprojectionError(), 1e-4);
+}
+
+TEST(Alignment, MergeReconstructionsMissingMultiCameraRig) {
+  for (const int num_cameras_per_rig : {1, 2, 3}) {
+    for (const double scale : {0.5, 1.0, 2.0}) {
+      TestMergeMultiCameraReconstructions(
+          /*keep_missing_cameras=*/false, num_cameras_per_rig, scale);
+    }
+  }
+}
+
+TEST(Alignment, MergeReconstructionsScaledMultiCameraRig) {
+  for (const int num_cameras_per_rig : {1, 2, 3}) {
+    for (const double scale : {0.5, 1.0, 2.0}) {
+      TestMergeMultiCameraReconstructions(
+          /*keep_missing_cameras=*/true, num_cameras_per_rig, scale);
+    }
+  }
+}
+
+TEST(Alignment, MergeReconstructionsInconsistentImageNames) {
+  // Reconstructions built from independent databases can assign the same image
+  // id to distinct physical images. Merging by id would then silently drop
+  // images and corrupt tracks, so such an inconsistent id<->name mapping must
+  // be detected and rejected rather than merged (see issue #3405).
+  Reconstruction src_reconstruction;
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 3;
+  synthetic_dataset_options.num_cameras_per_rig = 1;
+  synthetic_dataset_options.num_frames_per_rig = 10;
+  synthetic_dataset_options.num_points3D = 50;
+  SynthesizeDataset(synthetic_dataset_options, &src_reconstruction);
+  Reconstruction tgt_reconstruction = src_reconstruction;
+
+  RemoveRigFrames(src_reconstruction, 1);
+  RemoveRigFrames(tgt_reconstruction, 2);
+  src_reconstruction.TearDown();
+  tgt_reconstruction.TearDown();
+
+  // Find an image id registered in both reconstructions and give it a different
+  // name in the target, simulating an id collision between two distinct images.
+  // Enough images still share a consistent name for the alignment step (which
+  // matches by name) to succeed, so the merge reaches -- and must fail at --
+  // the id/name consistency check.
+  bool found_shared_id = false;
+  for (const image_t image_id : src_reconstruction.RegImageIds()) {
+    if (tgt_reconstruction.ExistsImage(image_id)) {
+      tgt_reconstruction.Image(image_id).SetName("colliding_name.jpg");
+      found_shared_id = true;
+      break;
+    }
+  }
+  ASSERT_TRUE(found_shared_id);
+
+  const size_t num_tgt_images_before_merge = tgt_reconstruction.NumImages();
+  EXPECT_FALSE(MergeReconstructions(
+      /*max_reproj_error=*/1e-4, src_reconstruction, tgt_reconstruction));
+  // The merge must abort before mutating the target reconstruction.
+  EXPECT_EQ(tgt_reconstruction.NumImages(), num_tgt_images_before_merge);
 }
 
 TEST(Alignment, AlignReconstructionToOrigRigScales) {

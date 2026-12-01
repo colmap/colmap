@@ -1,33 +1,13 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/util/cache.h"
+
+#include <condition_variable>
+#include <exception>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -89,6 +69,31 @@ TEST(LRUCache, Evict) {
   EXPECT_TRUE(cache.Evict(1));
   EXPECT_EQ(cache.NumElems(), 4);
   EXPECT_FALSE(cache.Exists(1));
+}
+
+TEST(LRUCache, EvictWithExpectedValue) {
+  LRUCache<int, int> cache(
+      5, [](const int key) { return std::make_shared<int>(key); });
+  const std::shared_ptr<int> value = cache.Get(0);
+  EXPECT_TRUE(cache.Exists(0));
+
+  // A different shared_ptr to an equal value must not evict, since eviction
+  // is guarded by pointer identity.
+  EXPECT_FALSE(cache.Evict(0, std::make_shared<int>(0)));
+  EXPECT_TRUE(cache.Exists(0));
+  EXPECT_EQ(cache.NumElems(), 1);
+
+  // A missing key returns false.
+  EXPECT_FALSE(cache.Evict(1, value));
+  EXPECT_EQ(cache.NumElems(), 1);
+
+  // The matching expected value evicts.
+  EXPECT_TRUE(cache.Evict(0, value));
+  EXPECT_EQ(cache.NumElems(), 0);
+  EXPECT_FALSE(cache.Exists(0));
+
+  // An already evicted entry returns false.
+  EXPECT_FALSE(cache.Evict(0, value));
 }
 
 TEST(LRUCache, Pop) {
@@ -365,6 +370,91 @@ TEST(ThreadSafeLRUCache, ConcurrentGet) {
   thread2.join();
 
   EXPECT_THAT(*cache.Get(1), 4);
+}
+
+TEST(ThreadSafeLRUCache, DoesNotEvictNewerEntryAfterLoadFailure) {
+  std::mutex mutex;
+  std::condition_variable cv;
+  bool first_load_started = false;
+  bool release_first_load = false;
+  bool second_load_started = false;
+  bool release_second_load = false;
+  int num_key0_loads = 0;
+
+  ThreadSafeLRUCache<int, int> cache(1, [&](const int key) {
+    if (key != 0) {
+      return std::make_shared<int>(key);
+    }
+
+    std::unique_lock<std::mutex> lock(mutex);
+    const int load_number = ++num_key0_loads;
+    if (load_number == 1) {
+      first_load_started = true;
+      cv.notify_all();
+      cv.wait(lock, [&release_first_load] { return release_first_load; });
+      throw std::runtime_error("first load failed");
+    }
+    if (load_number == 2) {
+      second_load_started = true;
+      cv.notify_all();
+      cv.wait(lock, [&release_second_load] { return release_second_load; });
+    }
+    return std::make_shared<int>(42);
+  });
+
+  std::exception_ptr first_exception;
+  std::thread first_thread([&] {
+    try {
+      cache.Get(0);
+    } catch (...) {
+      first_exception = std::current_exception();
+    }
+  });
+
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    cv.wait(lock, [&first_load_started] { return first_load_started; });
+  }
+
+  EXPECT_EQ(*cache.Get(1), 1);
+
+  std::shared_ptr<int> second_value;
+  std::exception_ptr second_exception;
+  std::thread second_thread([&] {
+    try {
+      second_value = cache.Get(0);
+    } catch (...) {
+      second_exception = std::current_exception();
+    }
+  });
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    cv.wait(lock, [&second_load_started] { return second_load_started; });
+  }
+
+  {
+    const std::lock_guard<std::mutex> lock(mutex);
+    release_first_load = true;
+  }
+  cv.notify_all();
+  first_thread.join();
+
+  {
+    const std::lock_guard<std::mutex> lock(mutex);
+    release_second_load = true;
+  }
+  cv.notify_all();
+  second_thread.join();
+
+  ASSERT_NE(first_exception, nullptr);
+  EXPECT_THROW(std::rethrow_exception(first_exception), std::runtime_error);
+  EXPECT_EQ(second_exception, nullptr);
+  ASSERT_NE(second_value, nullptr);
+  EXPECT_EQ(*second_value, 42);
+  EXPECT_EQ(num_key0_loads, 2);
+
+  EXPECT_EQ(*cache.Get(0), 42);
+  EXPECT_EQ(num_key0_loads, 2);
 }
 
 TEST(ThreadSafeLRUCache, Evict) {

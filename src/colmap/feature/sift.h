@@ -1,38 +1,11 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #pragma once
 
 #include "colmap/feature/extractor.h"
 #include "colmap/feature/index.h"
+#include "colmap/feature/lightglue.h"
 #include "colmap/feature/matcher.h"
-#include "colmap/feature/onnx_matchers.h"
 #include "colmap/feature/resources.h"
 #include "colmap/util/cache.h"
 
@@ -104,10 +77,19 @@ struct SiftExtractionOptions {
 // feature extractor instance can be used to extract features for multiple
 // images in the same thread. Note that, for GPU based extraction, a OpenGL
 // context must be made current in the thread of the caller. If the gpu_index is
-// not -1, the CUDA version of SiftGPU is used, which produces slightly
-// different results than the OpenGL implementation.
+// not -1, the compute (CUDA/HIP) version of SiftGPU is used, which produces
+// slightly different results than the OpenGL implementation.
 std::unique_ptr<FeatureExtractor> CreateSiftFeatureExtractor(
     const FeatureExtractionOptions& options);
+
+// Named functions instead of lambdas for default member initializers: MSVC
+// can give lambdas from different translation units the same name.
+inline LightGlueONNXMatchingOptions DefaultSiftLightGlueMatchingOptions() {
+  LightGlueONNXMatchingOptions options;
+  options.min_score = 0.1;
+  options.model_path = kDefaultSiftLightGlueFeatureMatcherUri;
+  return options;
+}
 
 struct SiftMatchingOptions {
   // Maximum distance ratio between first and second best match.
@@ -127,12 +109,8 @@ struct SiftMatchingOptions {
       cpu_descriptor_index_cache = nullptr;
 
   // LightGlue matching options.
-  LightGlueONNXMatchingOptions lightglue = []() {
-    LightGlueONNXMatchingOptions options;
-    options.min_score = 0.1;
-    options.model_path = kDefaultSiftLightGlueFeatureMatcherUri;
-    return options;
-  }();
+  LightGlueONNXMatchingOptions lightglue =
+      DefaultSiftLightGlueMatchingOptions();
 
   bool Check() const;
 };

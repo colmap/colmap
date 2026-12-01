@@ -28,13 +28,15 @@ Download
   can be installed with `conda install colmap`
 * **Python bindings** are available at https://pypi.org/project/pycolmap.
   CUDA-enabled wheels are available at https://pypi.org/project/pycolmap-cuda12.
+  AMD GPUs are supported via HIP/ROCm when building from source (see
+  install docs).
 * To **build from source**, please see https://colmap.github.io/install.html.
 
 Getting Started
 ---------------
 
 1. Download pre-built binaries or build from source.
-2. Download one of the provided [sample datasets](https://demuc.de/colmap/datasets/)
+2. Download one of the provided [sample datasets](https://colmap.github.io/datasets.html)
    or use your own images.
 3. Use the **automatic reconstruction** to easily build models
    with a single click or command.
@@ -125,7 +127,8 @@ refers only to the license for COLMAP itself, independent of its thirdparty
 dependencies, which are separately licensed. Building COLMAP with these
 dependencies may affect the resulting COLMAP license.
 
-    Copyright (c), ETH Zurich and UNC Chapel Hill.
+    Copyright (c) 2016, ETH Zurich and UNC Chapel Hill.
+    Copyright (c) 2016-2026, The COLMAP Contributors.
     All rights reserved.
 
     Redistribution and use in source and binary forms, with or without

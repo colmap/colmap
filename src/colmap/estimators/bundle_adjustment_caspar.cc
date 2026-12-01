@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 
 #include "colmap/estimators/bundle_adjustment.h"
@@ -13,6 +15,7 @@
 #endif
 
 namespace colmap {
+#ifdef CASPAR_ENABLED
 namespace {
 
 class CasparBundleAdjuster : public BundleAdjuster {
@@ -21,14 +24,24 @@ class CasparBundleAdjuster : public BundleAdjuster {
                        BundleAdjustmentConfig config,
                        Reconstruction& reconstruction)
       : BundleAdjuster(options, config), reconstruction_(reconstruction) {
-    VLOG(1) << "Using Caspar bundle adjuster";
+    VLOG(2) << "Creating Caspar bundle adjuster";
 
+    LogUnsupportedOptions();
     BuildObservationCounts();
-    FixGauge();
     BuildFactors();
   }
 
  private:
+  void LogUnsupportedOptions() const {
+    if (options_.refine_rig_from_world &&
+        options_.constant_rig_from_world_rotation) {
+      LOG(ERROR)
+          << "Caspar does not support constant_rig_from_world_rotation=true. "
+             "The option will be ignored and eligible rig rotations will be "
+             "refined.";
+    }
+  }
+
   ICasparModelAdapter* GetAdapter(const CameraModelId model_id) {
     auto it = adapters_.find(model_id);
     if (it != adapters_.end()) {
@@ -59,7 +72,8 @@ class CasparBundleAdjuster : public BundleAdjuster {
       }
       for (const Point2D& point2D : image.Points2D()) {
         if (!point2D.HasPoint3D() ||
-            config_.IsIgnoredPoint(point2D.point3D_id)) {
+            config_.IsIgnoredPoint(point2D.point3D_id) ||
+            !HasSufficientTrackLength(point2D.point3D_id)) {
           continue;
         }
         point3D_num_observations_[point2D.point3D_id]++;
@@ -74,6 +88,9 @@ class CasparBundleAdjuster : public BundleAdjuster {
   }
 
   void CountExternalObservations(const point3D_t point3D_id) {
+    if (!HasSufficientTrackLength(point3D_id)) {
+      return;
+    }
     const Point3D& point3D = reconstruction_.Point3D(point3D_id);
     for (const auto& track_el : point3D.track.Elements()) {
       if (!config_.HasImage(track_el.image_id)) {
@@ -225,6 +242,9 @@ class CasparBundleAdjuster : public BundleAdjuster {
 
   void AddFactorsForExternalObservations(const point3D_t point3D_id) {
     THROW_CHECK(!config_.IsIgnoredPoint(point3D_id));
+    if (!HasSufficientTrackLength(point3D_id)) {
+      return;
+    }
     Point3D& point3D = reconstruction_.Point3D(point3D_id);
     GetOrCreatePoint(point3D_id, point3D);
 
@@ -437,8 +457,7 @@ class CasparBundleAdjuster : public BundleAdjuster {
   bool IsPoseVariable(const frame_t frame_id) const {
     return options_.refine_rig_from_world &&
            !config_.HasConstantRigFromWorldPose(frame_id) &&
-           !frames_from_outside_config_.count(frame_id) &&
-           !gauge_fixed_frames_.count(frame_id);
+           !frames_from_outside_config_.count(frame_id);
   }
 
   // Both focal and extra_params must be refined together (merged block).
@@ -461,8 +480,7 @@ class CasparBundleAdjuster : public BundleAdjuster {
   }
 
   bool IsPointVariable(const point3D_t point3D_id) const {
-    if (config_.HasConstantPoint(point3D_id) ||
-        gauge_fixed_points_.count(point3D_id)) {
+    if (!options_.refine_points3D || config_.HasConstantPoint(point3D_id)) {
       return false;
     }
     const auto it = point3D_num_observations_.find(point3D_id);
@@ -470,104 +488,11 @@ class CasparBundleAdjuster : public BundleAdjuster {
            reconstruction_.Point3D(point3D_id).track.Length() <= it->second;
   }
 
-  void FixGauge() {
-    switch (config_.FixedGauge()) {
-      case BundleAdjustmentGauge::UNSPECIFIED:
-        break;
-      case BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD:
-        FixGaugeWithOneFrameFromWorld();
-        break;
-      case BundleAdjustmentGauge::THREE_POINTS:
-        FixGaugeWithThreePoints();
-        break;
-      default:
-        LOG(FATAL_THROW) << "Unknown BundleAdjustmentGauge";
-    }
-  }
-
-  // Partial two-view gauge fix: fixes one pose only. Caspar can express the
-  // second camera's 1-DOF translation manifold, but the gain is minimal and
-  // the extra shared-memory cost is not worth it, so scale is left as the one
-  // unfixed gauge DOF.
-  void FixGaugeWithOneFrameFromWorld() {
-    if (!options_.refine_rig_from_world) {
-      return;
-    }
-
-    // Sort image IDs for deterministic selection (matches Ceres BA behavior).
-    std::vector<image_t> sorted_image_ids(config_.Images().begin(),
-                                          config_.Images().end());
-    std::sort(sorted_image_ids.begin(), sorted_image_ids.end());
-
-    for (const image_t image_id : sorted_image_ids) {
-      const Image& image = reconstruction_.Image(image_id);
-      if (config_.HasConstantRigFromWorldPose(image.FrameId())) {
-        VLOG(1) << "Gauge fix: frame " << image.FrameId()
-                << " already constant, skipping TWO_CAMS_FROM_WORLD fix";
-        return;
-      }
-    }
-
-    // Require a ref-sensor image so fixing the frame moves factors into
-    // fixed-pose variants rather than being silently skipped.
-    for (const image_t image_id : sorted_image_ids) {
-      const Image& image = reconstruction_.Image(image_id);
-      if (image.IsRefInFrame()) {
-        gauge_fixed_frames_.insert(image.FrameId());
-        VLOG(1) << "Gauge fix: fixed frame " << image.FrameId() << " (image "
-                << image_id << ") for TWO_CAMS_FROM_WORLD";
-        return;
-      }
-    }
-
-    LOG(WARNING) << "Caspar TWO_CAMS_FROM_WORLD gauge fix: no ref-sensor "
-                    "frame found, gauge left unfixed.";
-  }
-
-  // Three-point gauge fix: mirrors the Ceres BA equivalent but promotes points
-  // into gauge_fixed_points_ instead of calling SetParameterBlockConstant.
-  void FixGaugeWithThreePoints() {
-    Eigen::Index num_fixed = 0;
-    Eigen::Matrix3d fixed_pts = Eigen::Matrix3d::Zero();
-
-    auto maybe_add = [&](const Eigen::Vector3d& xyz) -> bool {
-      if (num_fixed >= 3) return false;
-      fixed_pts.col(num_fixed) = xyz;
-      if (fixed_pts.colPivHouseholderQr().rank() > num_fixed) {
-        ++num_fixed;
-        return true;
-      }
-      fixed_pts.col(num_fixed).setZero();
-      return false;
-    };
-
-    // First pass: count already-constant points.
-    for (const auto& [point3D_id, _] : point3D_num_observations_) {
-      if (!config_.HasConstantPoint(point3D_id)) continue;
-      const Point3D& pt = reconstruction_.Point3D(point3D_id);
-      if (maybe_add(pt.xyz) && num_fixed >= 3) {
-        VLOG(1) << "Gauge fix: 3 linearly independent constant points found, "
-                   "THREE_POINTS gauge fixed";
-        return;
-      }
-    }
-
-    // Second pass: promote variable points to gauge-fixed.
-    for (const auto& [point3D_id, _] : point3D_num_observations_) {
-      if (!IsPointVariable(point3D_id)) continue;
-      const Point3D& pt = reconstruction_.Point3D(point3D_id);
-      if (maybe_add(pt.xyz)) {
-        gauge_fixed_points_.insert(point3D_id);
-        if (num_fixed >= 3) {
-          VLOG(1) << "Gauge fix: fixed " << gauge_fixed_points_.size()
-                  << " points for THREE_POINTS gauge";
-          return;
-        }
-      }
-    }
-
-    LOG(WARNING) << "Caspar THREE_POINTS gauge fix: only " << num_fixed
-                 << " of 3 linearly independent points found.";
+  bool HasSufficientTrackLength(const point3D_t point3D_id) const {
+    return options_.min_track_length <= 0 ||
+           static_cast<int>(
+               reconstruction_.Point3D(point3D_id).track.Length()) >=
+               options_.min_track_length;
   }
 
   void SetupSolverData(caspar::GraphSolver& solver) {
@@ -723,7 +648,6 @@ class CasparBundleAdjuster : public BundleAdjuster {
       Camera& camera = reconstruction_.Camera(camera_id);
       ICasparModelAdapter* adapter = GetAdapter(camera.model_id);
       const ModelData& md = model_data_per_model_.at(camera.model_id);
-      const std::string params_before = camera.ParamsToString();
       if (IsFocalAndExtraVariable(camera_id)) {
         adapter->WriteFocalAndExtra(
             camera, md.focal_and_extra_data.data(), calib_idx);
@@ -732,10 +656,9 @@ class CasparBundleAdjuster : public BundleAdjuster {
         adapter->WritePrincipalPoint(
             camera, md.principal_point_data.data(), calib_idx);
       }
-      THROW_CHECK(camera.VerifyParams());
-      VLOG(1) << "Camera " << camera_id << " (" << camera.ModelName() << ")"
-              << " params: [" << params_before << "] -> ["
-              << camera.ParamsToString() << "]";
+      LOG_IF(WARNING, !camera.VerifyParams())
+          << "Invalid parameters for camera " << camera_id
+          << " after optimization: [" << camera.ParamsToString() << "]";
     }
   }
 
@@ -827,8 +750,6 @@ class CasparBundleAdjuster : public BundleAdjuster {
                 << " factors=" << md.variants[v].num_factors;
       }
     }
-    VLOG(1) << "  Gauge-fixed frames: " << gauge_fixed_frames_.size()
-            << "  Gauge-fixed points: " << gauge_fixed_points_.size();
     VLOG(1) << "  refine_focal_length=" << options_.refine_focal_length
             << " refine_extra_params=" << options_.refine_extra_params
             << " refine_pp=" << options_.refine_principal_point
@@ -935,7 +856,7 @@ class CasparBundleAdjuster : public BundleAdjuster {
     const bool collect_iters =
         options_.caspar && options_.caspar->collect_iteration_data;
     caspar::SolveResult result = solver.solve(
-        /*print_progress=*/false, /*verbose_logging=*/collect_iters);
+        /*print_progress=*/VLOG_IS_ON(2), /*verbose_logging=*/collect_iters);
     ReadSolverResults(solver);
     WriteResultsToReconstruction();
 
@@ -971,8 +892,6 @@ class CasparBundleAdjuster : public BundleAdjuster {
 
   FlatHashSet<frame_t> frames_from_outside_config_;
   FlatHashSet<camera_t> cameras_from_outside_config_;
-  FlatHashSet<frame_t> gauge_fixed_frames_;
-  FlatHashSet<point3D_t> gauge_fixed_points_;
   FlatHashMap<point3D_t, size_t> point3D_num_observations_;
 };
 }  // namespace
@@ -1008,12 +927,21 @@ CasparBundleAdjustmentSummary::Create(
   return summary;
 }
 
+#endif  // CASPAR_ENABLED
+
 std::unique_ptr<BundleAdjuster> CreateDefaultCasparBundleAdjuster(
     const BundleAdjustmentOptions& options,
     const BundleAdjustmentConfig& config,
     Reconstruction& reconstruction) {
+#ifdef CASPAR_ENABLED
   return std::make_unique<CasparBundleAdjuster>(
       options, config, reconstruction);
+#else
+  LOG(FATAL_THROW)
+      << "Caspar BA backend selected but COLMAP was built without "
+         "CASPAR_ENABLED; rebuild with -DCASPAR_ENABLED=ON to use it";
+  return nullptr;
+#endif
 }
 
 }  // namespace colmap

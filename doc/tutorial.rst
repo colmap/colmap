@@ -100,7 +100,7 @@ also define various levels of logging verbosity.
 Structure-from-Motion
 ---------------------
 
-.. figure:: images/incremental-sfm.png
+.. figure:: images/incremental-sfm.webp
     :alt: Incremental Structure-from-Motion pipeline
     :figclass: align-center
 
@@ -265,9 +265,10 @@ available) instead requires an attached display, so on such systems the CPU
 version is recommended for use on a server. In general, the GPU version is
 favorable, as it has a customized feature detection mode that often produces
 higher-quality features for high-contrast images.
-COLMAP also supports ALIKED feature extraction, a learned feature extractor
-using ONNX models, which can be selected via the ``--FeatureExtraction.type``
-option (see :ref:`Feature Extraction and Matching <features>` for details). If
+COLMAP also supports ALIKED and LoMa feature extraction, learned feature
+extractors using ONNX models, which can be selected via the
+``--FeatureExtraction.type`` option (see
+:ref:`Feature Extraction and Matching <features>` for details). If
 you import existing features, every image must have a text file next to it (e.g.,
 ``/path/to/image1.jpg`` and ``/path/to/image1.jpg.txt``) in the following format::
 
@@ -329,8 +330,12 @@ matching modes, which are intended for different input scenarios:
   other. This matching mode has built-in loop detection based on a vocabulary
   tree, where every N-th image (``--SequentialMatching.loop_detection_period``)
   is matched against its visually most similar images
-  (``--SequentialMatching.loop_detection_num_images``). Note that image
-  file names must be ordered sequentially (e.g., ``image0001.jpg``,
+  (``--SequentialMatching.loop_detection_num_images``). Retrieved images can
+  be restricted to those that are sufficiently far from the query in the
+  sequence (``--SequentialMatching.loop_detection_min_index_distance``), so
+  that nearby images do not consume the loop detection budget. A value of zero
+  disables this restriction. Note that image file names must be ordered
+  sequentially (e.g., ``image0001.jpg``,
   ``image0002.jpg``, etc.). The order in the database is not relevant, since the
   images are explicitly ordered according to their file names. Note that loop
   detection requires a pre-trained vocabulary tree. A default tree will be
@@ -536,13 +541,14 @@ database are only effective after clicking ``Save``.
 
 To share intrinsic camera parameters between arbitrary groups of images, select
 one or more images, choose ``Set camera`` and set the ``camera_id``,
-which corresponds to the unique ``camera_id`` column in the cameras table. You can
-also add new cameras with specific parameters. By setting the
-``prior_focal_length`` flag to 0 or 1, you can give a hint whether the
-reconstruction algorithm should trust the focal length value. In case of a prior
-lab calibration, you should set this value to 1. Without prior knowledge about
-the focal length, it is recommended to set this value to ``1.25 *
-max(width_in_px, height_in_px)``.
+which corresponds to the ``camera_id`` column in the cameras table. You can
+also add new cameras with specific parameters. By setting the ``source`` column
+(e.g., ``GUESS``, ``EXIF``, or ``USER``), you can indicate the origin of the
+calibration and whether the reconstruction algorithm should trust the focal
+length value. In case of a prior lab calibration, you should set ``source`` to
+``USER``. Without prior knowledge about the focal length, it is recommended to
+set the focal length to ``1.25 * max(width_in_px, height_in_px)`` and
+``source`` to ``GUESS``.
 
 The database management tool has only limited functionality and, for full
 control over the data, you must directly modify the SQLite database (see

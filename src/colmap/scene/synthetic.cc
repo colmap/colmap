@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/scene/synthetic.h"
 
@@ -33,6 +6,7 @@
 #include "colmap/geometry/gps.h"
 #include "colmap/math/math.h"
 #include "colmap/math/random.h"
+#include "colmap/math/random_eigen.h"
 #include "colmap/math/union_find.h"
 #include "colmap/sensor/bitmap.h"
 #include "colmap/util/eigen_alignment.h"
@@ -90,7 +64,7 @@ void SetTwoViewGeometryModel(const Camera& camera1,
     return;
   }
   const bool is_calibrated =
-      camera1.has_prior_focal_length && camera2.has_prior_focal_length;
+      camera1.HasPriorFocalLength() && camera2.HasPriorFocalLength();
   two_view_geometry->config = is_calibrated ? TwoViewGeometry::CALIBRATED
                                             : TwoViewGeometry::UNCALIBRATED;
   two_view_geometry->F =
@@ -372,7 +346,7 @@ void SynthesizeDataset(const SyntheticDatasetOptions& options,
   new_points3D_ids.reserve(options.num_points3D);
   for (int point3D_idx = 0; point3D_idx < options.num_points3D; ++point3D_idx) {
     new_points3D_ids.insert(
-        reconstruction->AddPoint3D(Eigen::Vector3d::Random().normalized(),
+        reconstruction->AddPoint3D(RandomEigenVectord<3>().normalized(),
                                    /*track=*/{}));
   }
 
@@ -406,7 +380,9 @@ void SynthesizeDataset(const SyntheticDatasetOptions& options,
       camera.model_id = options.camera_model_id;
       camera.params = options.camera_params;
       THROW_CHECK(camera.VerifyParams());
-      camera.has_prior_focal_length = options.camera_has_prior_focal_length;
+      camera.source = options.camera_has_prior_focal_length
+                          ? CameraSource::USER
+                          : CameraSource::UNKNOWN;
       camera.camera_id =
           (database == nullptr)
               ? (rig_idx * options.num_cameras_per_rig + camera_idx + 1)
@@ -454,7 +430,7 @@ void SynthesizeDataset(const SyntheticDatasetOptions& options,
       frame.SetRigId(rig.RigId());
 
       // Synthesize frames as sphere centered at world origin.
-      const Eigen::Vector3d view_dir = -Eigen::Vector3d::Random().normalized();
+      const Eigen::Vector3d view_dir = -RandomEigenVectord<3>().normalized();
       const Eigen::Vector3d proj_center = -5 * view_dir;
       Rigid3d rig_from_world;
       rig_from_world.rotation() = Eigen::Quaterniond::FromTwoVectors(
@@ -581,6 +557,7 @@ void SynthesizeDataset(const SyntheticDatasetOptions& options,
           descriptors.type = options.feature_type;
           descriptors.data.resize(points2D.size(), desc_dim);
           std::uniform_int_distribution<int> feature_distribution(0, 255);
+          Eigen::RowVectorXf descriptor(desc_dim);
           for (point2D_t point2D_idx = 0; point2D_idx < points2D.size();
                ++point2D_idx) {
             const auto& point2D = points2D[point2D_idx];
@@ -592,10 +569,15 @@ void SynthesizeDataset(const SyntheticDatasetOptions& options,
                                                ? point2D.point3D_id
                                                : options.num_points3D +
                                                      (++total_num_descriptors));
-            for (int d = 0; d < descriptors.data.cols(); ++d) {
-              descriptors.data(point2D_idx, d) =
-                  feature_distribution(feature_generator);
+            for (int d = 0; d < descriptor.size(); ++d) {
+              descriptor(d) = feature_distribution(feature_generator);
             }
+            // Match the quantized L2 normalization expected by SIFT matchers.
+            descriptor.normalize();
+            descriptors.data.row(point2D_idx) = (512.0f * descriptor.array())
+                                                    .round()
+                                                    .min(255.0f)
+                                                    .cast<uint8_t>();
           }
           database->WriteKeypoints(image.ImageId(), keypoints);
           database->WriteDescriptors(image.ImageId(), descriptors);
@@ -758,7 +740,7 @@ void SynthesizeNoise(const SyntheticNoiseOptions& options,
         const double angle =
             RandomGaussian<double>(0, DegToRad(options.prior_gravity_stddev));
         const Eigen::Vector3d axis =
-            pose_prior.gravity.cross(Eigen::Vector3d::Random()).normalized();
+            pose_prior.gravity.cross(RandomEigenVectord<3>()).normalized();
         pose_prior.gravity =
             (Eigen::AngleAxisd(angle, axis) * pose_prior.gravity).normalized();
       }

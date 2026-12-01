@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/geometry/rigid3.h"
 #include "colmap/scene/camera.h"
@@ -41,6 +14,7 @@
 #include "colmap/util/types.h"
 
 #include <fstream>
+#include <string>
 
 namespace colmap {
 
@@ -203,23 +177,14 @@ void ReadImagesBinary(Reconstruction& reconstruction, std::istream& stream) {
 
     image.SetCameraId(ReadBinaryLittleEndian<camera_t>(&stream));
 
-    if (is_legacy_reconstruction) {
-      CreateFrameForImage(image, cam_from_world, reconstruction);
-      image.SetFrameId(image.ImageId());
-      image.SetFramePtr(&reconstruction.Frame(image.ImageId()));
-    } else {
+    if (!is_legacy_reconstruction) {
       Frame* frame = image_to_frame.at(image.ImageId());
       image.SetFrameId(frame->FrameId());
       image.SetFramePtr(frame);
     }
 
-    char name_char;
-    do {
-      stream.read(&name_char, 1);
-      if (name_char != '\0') {
-        image.Name() += name_char;
-      }
-    } while (name_char != '\0');
+    std::getline(stream, image.Name(), '\0');
+    THROW_CHECK(stream.good()) << "Image name must be null-terminated";
 
     const size_t num_points2D = ReadBinaryLittleEndian<uint64_t>(&stream);
 
@@ -243,7 +208,11 @@ void ReadImagesBinary(Reconstruction& reconstruction, std::istream& stream) {
       }
     }
 
-    reconstruction.AddImage(std::move(image));
+    if (is_legacy_reconstruction) {
+      reconstruction.AddImageWithTrivialFrame(std::move(image), cam_from_world);
+    } else {
+      reconstruction.AddImage(std::move(image));
+    }
   }
 }
 

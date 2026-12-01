@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/scene/database.h"
 
@@ -58,22 +31,95 @@ std::shared_ptr<Database> Database::Open(const std::filesystem::path& path) {
   throw std::runtime_error("No registered database factory succeeded.");
 }
 
+namespace {
+
+const Camera& SelectBestCameraExcludingSources(
+    const std::map<CameraSource, Camera>& calibrations,
+    const FlatHashSet<CameraSource>& excluded_sources) {
+  THROW_CHECK(!calibrations.empty());
+  const Camera* best_non_excluded = nullptr;
+  int best_non_excluded_priority = -1;
+  const Camera* best_overall = &calibrations.begin()->second;
+  int best_overall_priority = CameraSourcePriority(calibrations.begin()->first);
+  for (const auto& [source, camera] : calibrations) {
+    const int priority = CameraSourcePriority(source);
+    if (priority > best_overall_priority) {
+      best_overall = &camera;
+      best_overall_priority = priority;
+    }
+    if (!excluded_sources.contains(source) &&
+        (best_non_excluded == nullptr ||
+         priority > best_non_excluded_priority)) {
+      best_non_excluded = &camera;
+      best_non_excluded_priority = priority;
+    }
+  }
+  return best_non_excluded != nullptr ? *best_non_excluded : *best_overall;
+}
+
+}  // namespace
+
+Camera Database::ReadCameraExcludingSources(
+    const camera_t camera_id,
+    const FlatHashSet<CameraSource>& excluded_sources) const {
+  const auto calibrations = ReadAllCameraSources(camera_id);
+  if (calibrations.empty()) {
+    return Camera();
+  }
+  return SelectBestCameraExcludingSources(calibrations, excluded_sources);
+}
+
+NodeHashMap<camera_t, Camera> Database::ReadAllCamerasExcludingSources(
+    const FlatHashSet<CameraSource>& excluded_sources) const {
+  NodeHashMap<camera_t, Camera> cameras;
+  const auto all_calibrations = ReadAllCameraSources();
+  cameras.reserve(all_calibrations.size());
+  for (const auto& [camera_id, calibrations] : all_calibrations) {
+    if (calibrations.empty()) {
+      continue;
+    }
+    cameras.emplace(
+        camera_id,
+        SelectBestCameraExcludingSources(calibrations, excluded_sources));
+  }
+  return cameras;
+}
+
 void Database::Merge(const Database& database1,
                      const Database& database2,
                      Database* merged_database) {
   // Merge the cameras.
 
+  auto merge_cameras = [](const Database& src_database,
+                          Database* dst_database,
+                          NodeHashMap<camera_t, camera_t>* new_camera_ids) {
+    const auto all_calibrations = src_database.ReadAllCameraSources();
+    std::vector<camera_t> camera_ids;
+    camera_ids.reserve(all_calibrations.size());
+    for (const auto& [camera_id, _] : all_calibrations) {
+      camera_ids.push_back(camera_id);
+    }
+    std::sort(camera_ids.begin(), camera_ids.end());
+    for (const camera_t camera_id : camera_ids) {
+      camera_t new_camera_id = kInvalidCameraId;
+      for (const auto& [source, camera] : all_calibrations.at(camera_id)) {
+        if (new_camera_id == kInvalidCameraId) {
+          new_camera_id = dst_database->WriteCamera(camera);
+        } else {
+          Camera camera_copy = camera;
+          camera_copy.camera_id = new_camera_id;
+          dst_database->UpdateCamera(camera_copy);
+        }
+      }
+      new_camera_ids->emplace(camera_id, new_camera_id);
+    }
+  };
+
   NodeHashMap<camera_t, camera_t> new_camera_ids1;
-  for (const auto& camera : database1.ReadAllCameras()) {
-    const camera_t new_camera_id = merged_database->WriteCamera(camera);
-    new_camera_ids1.emplace(camera.camera_id, new_camera_id);
-  }
+  merge_cameras(database1, merged_database, &new_camera_ids1);
 
   NodeHashMap<camera_t, camera_t> new_camera_ids2;
-  for (const auto& camera : database2.ReadAllCameras()) {
-    const camera_t new_camera_id = merged_database->WriteCamera(camera);
-    new_camera_ids2.emplace(camera.camera_id, new_camera_id);
-  }
+  merge_cameras(database2, merged_database, &new_camera_ids2);
 
   // Merge the rigs.
 
@@ -125,10 +171,14 @@ void Database::Merge(const Database& database1,
         << image.Name() << " in both databases";
     const image_t new_image_id = merged_database->WriteImage(image);
     new_image_ids1.emplace(image.ImageId(), new_image_id);
-    const auto keypoints = database1.ReadKeypoints(image.ImageId());
-    const auto descriptors = database1.ReadDescriptors(image.ImageId());
-    merged_database->WriteKeypoints(new_image_id, keypoints);
-    merged_database->WriteDescriptors(new_image_id, descriptors);
+    if (database1.ExistsKeypoints(image.ImageId())) {
+      merged_database->WriteKeypoints(new_image_id,
+                                      database1.ReadKeypoints(image.ImageId()));
+    }
+    if (database1.ExistsDescriptors(image.ImageId())) {
+      merged_database->WriteDescriptors(
+          new_image_id, database1.ReadDescriptors(image.ImageId()));
+    }
   }
 
   NodeHashMap<image_t, image_t> new_image_ids2;
@@ -141,10 +191,14 @@ void Database::Merge(const Database& database1,
         << image.Name() << " in both databases";
     const image_t new_image_id = merged_database->WriteImage(image);
     new_image_ids2.emplace(image.ImageId(), new_image_id);
-    const auto keypoints = database2.ReadKeypoints(image.ImageId());
-    const auto descriptors = database2.ReadDescriptors(image.ImageId());
-    merged_database->WriteKeypoints(new_image_id, keypoints);
-    merged_database->WriteDescriptors(new_image_id, descriptors);
+    if (database2.ExistsKeypoints(image.ImageId())) {
+      merged_database->WriteKeypoints(new_image_id,
+                                      database2.ReadKeypoints(image.ImageId()));
+    }
+    if (database2.ExistsDescriptors(image.ImageId())) {
+      merged_database->WriteDescriptors(
+          new_image_id, database2.ReadDescriptors(image.ImageId()));
+    }
   }
 
   // Merge the frames.

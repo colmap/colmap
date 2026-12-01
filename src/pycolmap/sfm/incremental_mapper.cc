@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "colmap/sfm/incremental_mapper.h"
 
 #include "colmap/controllers/incremental_pipeline.h"
@@ -115,7 +117,8 @@ void BindIncrementalPipeline(py::module& m) {
       .def_readwrite(
           "ba_local_max_num_iterations",
           &Opts::ba_local_max_num_iterations,
-          "The maximum number of local bundle adjustment iterations.")
+          "The maximum number of local bundle adjustment iterations. If -1, "
+          "the default of the configured bundle adjustment backend is used.")
       .def_readwrite(
           "ba_global_frames_ratio",
           &Opts::ba_global_frames_ratio,
@@ -139,7 +142,8 @@ void BindIncrementalPipeline(py::module& m) {
       .def_readwrite(
           "ba_global_max_num_iterations",
           &Opts::ba_global_max_num_iterations,
-          "The maximum number of global bundle adjustment iterations.")
+          "The maximum number of global bundle adjustment iterations. If -1, "
+          "the default of the configured bundle adjustment backend is used.")
       .def_readwrite(
           "ba_local_max_refinements",
           &Opts::ba_local_max_refinements,
@@ -163,6 +167,26 @@ void BindIncrementalPipeline(py::module& m) {
       .def_readwrite("ba_gpu_index",
                      &IncrementalPipelineOptions::ba_gpu_index,
                      "Index of CUDA GPU to use for BA, if available.")
+      .def_readwrite("ba_min_num_images_gpu_solver",
+                     &Opts::ba_min_num_images_gpu_solver,
+                     "Minimum number of images to use a Ceres GPU solver in "
+                     "local and global BA, when ba_use_gpu is enabled.")
+      .def_readwrite("ba_max_num_images_direct_dense_cpu_solver",
+                     &Opts::ba_max_num_images_direct_dense_cpu_solver,
+                     "Maximum number of images to use a Ceres direct dense "
+                     "CPU solver in local and global BA.")
+      .def_readwrite("ba_max_num_images_direct_sparse_cpu_solver",
+                     &Opts::ba_max_num_images_direct_sparse_cpu_solver,
+                     "Maximum number of images to use a Ceres direct sparse "
+                     "CPU solver in local and global BA.")
+      .def_readwrite("ba_max_num_images_direct_dense_gpu_solver",
+                     &Opts::ba_max_num_images_direct_dense_gpu_solver,
+                     "Maximum number of images to use a Ceres direct dense "
+                     "GPU solver in local and global BA.")
+      .def_readwrite("ba_max_num_images_direct_sparse_gpu_solver",
+                     &Opts::ba_max_num_images_direct_sparse_gpu_solver,
+                     "Maximum number of images to use a Ceres direct sparse "
+                     "GPU solver in local and global BA.")
       .def_readwrite("ba_local_backend",
                      &Opts::ba_local_backend,
                      "Bundle adjustment solver backend for local bundle "
@@ -180,7 +204,7 @@ void BindIncrementalPipeline(py::module& m) {
       .def_readwrite("prior_position_loss_scale",
                      &Opts::prior_position_loss_scale,
                      "Threshold on the residual for the robust position prior "
-                     "loss (chi2 for 3DOF at 95% = 7.815).")
+                     "loss (sqrt of chi2 for 3DOF at 95% = 2.795).")
       .def_readwrite("snapshot_path",
                      &Opts::snapshot_path,
                      "Path to a folder in which reconstruction snapshots will "

@@ -1,34 +1,8 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/mvs/texture_mapping.h"
 
+#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -654,6 +628,51 @@ TEST(MeshTextureMapping, PyramidMultiFace) {
     if (v >= 0) ++assigned;
   }
   EXPECT_GT(assigned, 0);
+}
+
+TEST(MeshTextureMapping, SamplesAtPixelCenters) {
+  // With the MakeTestImage camera (fx = fy = 256, cx = cy = 128,
+  // R = 180-degree rotation about X, C = (0.5, 0.5, 5)), these vertices
+  // project exactly onto source texel centers: V0 -> (100.5, 100.5),
+  // V1 -> (100.5, 110.5), V2 -> (110.5, 100.5). All values are exactly
+  // representable in floating point, so the projections are exact.
+  PlyMesh mesh;
+  mesh.vertices = {
+      PlyMeshVertex(-19.0f / 512, 531.0f / 512, 0.0f),
+      PlyMeshVertex(-19.0f / 512, 431.0f / 512, 0.0f),
+      PlyMeshVertex(81.0f / 512, 531.0f / 512, 0.0f),
+  };
+  mesh.faces = {PlyMeshFace(0, 1, 2)};
+
+  // Source image: white texel at (100, 100), black elsewhere.
+  std::vector<Image> images;
+  images.push_back(MakeTestImage(256, 256, BitmapColor<uint8_t>(0)));
+  Bitmap bitmap(256, 256, /*as_rgb=*/true);
+  bitmap.Fill(BitmapColor<uint8_t>(0));
+  bitmap.SetPixel(100, 100, BitmapColor<uint8_t>(255));
+  images.back().SetBitmap(std::move(bitmap));
+
+  MeshTextureMappingOptions options;
+  options.apply_color_correction = false;
+  options.view_selection_smoothing_iterations = 0;
+  options.inpaint_radius = 0;
+
+  const auto result = MeshTextureMapping(mesh, images, options);
+  ASSERT_EQ(result.face_view_ids.size(), 1u);
+  ASSERT_EQ(result.face_view_ids[0], 0);
+  ASSERT_EQ(result.face_uvs.size(), 6u);
+
+  // The atlas texel under vertex 0 must reproduce the white source texel.
+  // Without the 0.5 sampling correction it samples gray instead.
+  const int px = static_cast<int>(
+      std::round(result.face_uvs[0] * result.atlas_width - 0.5));
+  const int py = static_cast<int>(
+      std::round((1.0f - result.face_uvs[1]) * result.atlas_height - 0.5));
+  const auto color = result.texture_atlas.GetPixel(px, py);
+  ASSERT_TRUE(color.has_value());
+  EXPECT_EQ(color->r, 255);
+  EXPECT_EQ(color->g, 255);
+  EXPECT_EQ(color->b, 255);
 }
 
 }  // namespace

@@ -1,37 +1,13 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #pragma once
 
 #include "colmap/geometry/rigid3.h"
+#include "colmap/image/warp.h"
 #include "colmap/scene/reconstruction.h"
 #include "colmap/sensor/bitmap.h"
+
+#include <optional>
 
 namespace colmap {
 
@@ -64,6 +40,16 @@ struct UndistortCameraOptions {
   // output dimensions. Points with norm exceeding this threshold are skipped.
   // Set to -1 to disable the check (default).
   double max_cam_point_norm = -1;
+
+  // Options controlling image warping during undistortion.
+  WarpImageOptions warp_options;
+
+  // If set, all perspective cameras are undistorted to this camera instead of
+  // a camera derived from each distorted camera, e.g., to undistort images of
+  // different cameras to the same camera. It must be a PINHOLE camera. The
+  // other camera options, except for the warp options, are then ignored for
+  // perspective cameras (but must still be valid).
+  std::optional<Camera> target_camera;
 };
 
 // Undistort camera by resizing the image and shifting the principal point.
@@ -86,6 +72,16 @@ struct UndistortCameraOptions {
 Camera UndistortCamera(const UndistortCameraOptions& options,
                        const Camera& camera);
 
+// Whether undistortion leaves the camera and its images unchanged, so that the
+// images can be copied through as-is: no max_image_size is requested and the
+// camera is either spherical (no pinhole image plane to undistort to) or an
+// undistorted pinhole camera without a target camera or cropped ROI. Fisheye
+// cameras always need conversion to pinhole, even with zero distortion. The
+// undistorted reconstruction and the undistorted images must make the same
+// decision to stay consistent.
+bool IsUndistortionNoOp(const UndistortCameraOptions& options,
+                        const Camera& camera);
+
 // Undistort image such that the viewing geometry of the undistorted image
 // follows a pinhole camera model. See `UndistortCamera` for more details
 // on the undistortion conventions.
@@ -102,9 +98,10 @@ void UndistortReconstruction(const UndistortCameraOptions& options,
 
 // Compute stereo rectification homographies that transform two images,
 // such that corresponding pixels in one image lie on the same scanline in the
-// other image. The matrix Q transforms disparity values to world coordinates
-// as [x, y, disparity, 1] * Q = [X, Y, Z, 1] * w. Note that this function
-// assumes that the two cameras are already undistorted.
+// other image. The matrix Q transforms disparity values to 3D coordinates in
+// the rectified first camera frame as [x, y, disparity, 1] * Q =
+// [X, Y, Z, 1] * w. Note that this function assumes that the two cameras are
+// already undistorted.
 void RectifyStereoCameras(const Camera& camera1,
                           const Camera& camera2,
                           const Rigid3d& cam2_from_cam1,

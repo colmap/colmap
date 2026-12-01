@@ -1,37 +1,11 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/controllers/incremental_pipeline.h"
 
 #include "colmap/estimators/alignment.h"
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
+#include "colmap/geometry/pose_prior.h"
 #include "colmap/scene/database.h"
 #include "colmap/util/file.h"
 #include "colmap/util/hash_containers.h"
@@ -39,6 +13,13 @@
 
 namespace colmap {
 namespace {
+
+// Default maximum number of bundle adjustment iterations for the Ceres
+// backend, used when ba_{local,global}_max_num_iterations is -1. The Caspar
+// backend has different convergence behavior and instead falls back to its
+// own tuned default in CasparBundleAdjustmentOptions::solver_iter_max.
+constexpr int kDefaultCeresLocalMaxNumIterations = 25;
+constexpr int kDefaultCeresGlobalMaxNumIterations = 50;
 
 void CustomizeIncrementalPipelineOptions(const DatabaseCache& database_cache,
                                          IncrementalPipelineOptions& options) {
@@ -76,14 +57,19 @@ DatabaseCache::Options CreateDatabaseCacheOptions(
 
 void IterativeGlobalRefinement(const IncrementalPipelineOptions& options,
                                const IncrementalMapper::Options& mapper_options,
-                               IncrementalMapper& mapper) {
+                               IncrementalMapper& mapper,
+                               std::function<bool()> check_if_stopped) {
   LOG(INFO) << "Retriangulation and Global bundle adjustment";
+  BundleAdjustmentOptions ba_options = options.GlobalBundleAdjustment();
+  ba_options.check_if_stopped = std::move(check_if_stopped);
   mapper.IterativeGlobalRefinement(options.ba_global_max_refinements,
                                    options.ba_global_max_refinement_change,
                                    mapper_options,
-                                   options.GlobalBundleAdjustment(),
+                                   ba_options,
                                    options.Triangulation());
-  mapper.FilterFrames(mapper_options);
+  if (!ba_options.check_if_stopped || !ba_options.check_if_stopped()) {
+    mapper.FilterFrames(mapper_options);
+  }
 }
 
 void ExtractColors(const std::filesystem::path& image_path,
@@ -125,6 +111,35 @@ bool HasUnknownSensorFromRig(const Reconstruction& reconstruction) {
     }
   }
   return false;
+}
+
+void AlignReconstructionToPriorsOrRigScale(
+    const IncrementalPipelineOptions& options,
+    const DatabaseCache& database_cache,
+    Reconstruction* reconstruction) {
+  if (options.use_prior_position) {
+    PosePriorBundleAdjustmentOptions prior_options;
+    prior_options.alignment_ransac_options.random_seed = options.random_seed;
+
+    std::vector<PosePrior> pose_priors = database_cache.PosePriors();
+    SetPosePriorPositionCovariances(
+        Eigen::Vector3d::Constant(prior_options.prior_position_fallback_stddev),
+        /*overwrite=*/false,
+        pose_priors);
+
+    Sim3d metric_from_reconstruction;
+    if (AlignReconstructionToPosePriors(*reconstruction,
+                                        pose_priors,
+                                        prior_options.alignment_ransac_options,
+                                        &metric_from_reconstruction)) {
+      reconstruction->Transform(metric_from_reconstruction);
+      return;
+    }
+    LOG(WARNING) << "Final alignment w.r.t. prior positions failed; restoring "
+                    "the original rig scale instead";
+  }
+
+  AlignReconstructionToOrigRigScales(database_cache.Rigs(), reconstruction);
 }
 
 }  // namespace
@@ -172,7 +187,8 @@ BundleAdjustmentOptions IncrementalPipelineOptions::LocalBundleAdjustment()
     options.ceres->solver_options.gradient_tolerance = 10.0;
     options.ceres->solver_options.parameter_tolerance = 0.0;
     options.ceres->solver_options.max_num_iterations =
-        ba_local_max_num_iterations;
+        (ba_local_max_num_iterations >= 0) ? ba_local_max_num_iterations
+                                           : kDefaultCeresLocalMaxNumIterations;
     options.ceres->solver_options.max_linear_solver_iterations = 100;
     options.ceres->solver_options.logging_type = ceres::LoggingType::SILENT;
     options.ceres->solver_options.num_threads = num_threads;
@@ -182,12 +198,27 @@ BundleAdjustmentOptions IncrementalPipelineOptions::LocalBundleAdjustment()
     options.ceres->min_num_residuals_for_cpu_multi_threading =
         ba_min_num_residuals_for_cpu_multi_threading;
     options.ceres->loss_function_scale = 1.0;
-    options.ceres->loss_function_type =
-        CeresBundleAdjustmentOptions::LossFunctionType::SOFT_L1;
+    options.ceres->loss_function_type = CeresLossFunctionType::SOFT_L1;
     options.ceres->use_gpu = ba_use_gpu;
     options.ceres->gpu_index = ba_gpu_index;
+    options.ceres->min_num_images_gpu_solver = ba_min_num_images_gpu_solver;
+    options.ceres->max_num_images_direct_dense_cpu_solver =
+        ba_max_num_images_direct_dense_cpu_solver;
+    options.ceres->max_num_images_direct_sparse_cpu_solver =
+        ba_max_num_images_direct_sparse_cpu_solver;
+    options.ceres->max_num_images_direct_dense_gpu_solver =
+        ba_max_num_images_direct_dense_gpu_solver;
+    options.ceres->max_num_images_direct_sparse_gpu_solver =
+        ba_max_num_images_direct_sparse_gpu_solver;
   }
   if (options.caspar) {
+    // Only forward the iteration bound when the user explicitly set it
+    // (i.e. it is not the -1 sentinel), leaving Caspar's own tuned
+    // solver_iter_max default untouched otherwise, as Caspar has different
+    // dampening and convergence criteria than Ceres.
+    if (ba_local_max_num_iterations >= 0) {
+      options.caspar->solver_iter_max = ba_local_max_num_iterations;
+    }
     options.caspar->gpu_index = ba_gpu_index;
   }
   return options;
@@ -208,7 +239,9 @@ BundleAdjustmentOptions IncrementalPipelineOptions::GlobalBundleAdjustment()
     options.ceres->solver_options.gradient_tolerance = 1.0;
     options.ceres->solver_options.parameter_tolerance = 0.0;
     options.ceres->solver_options.max_num_iterations =
-        ba_global_max_num_iterations;
+        (ba_global_max_num_iterations >= 0)
+            ? ba_global_max_num_iterations
+            : kDefaultCeresGlobalMaxNumIterations;
     options.ceres->solver_options.max_linear_solver_iterations = 100;
     options.ceres->solver_options.logging_type = ceres::LoggingType::SILENT;
     if (VLOG_IS_ON(2)) {
@@ -222,15 +255,49 @@ BundleAdjustmentOptions IncrementalPipelineOptions::GlobalBundleAdjustment()
 #endif  // CERES_VERSION_MAJOR
     options.ceres->min_num_residuals_for_cpu_multi_threading =
         ba_min_num_residuals_for_cpu_multi_threading;
-    options.ceres->loss_function_type =
-        CeresBundleAdjustmentOptions::LossFunctionType::TRIVIAL;
+    options.ceres->loss_function_type = CeresLossFunctionType::TRIVIAL;
     options.ceres->use_gpu = ba_use_gpu;
     options.ceres->gpu_index = ba_gpu_index;
+    options.ceres->min_num_images_gpu_solver = ba_min_num_images_gpu_solver;
+    options.ceres->max_num_images_direct_dense_cpu_solver =
+        ba_max_num_images_direct_dense_cpu_solver;
+    options.ceres->max_num_images_direct_sparse_cpu_solver =
+        ba_max_num_images_direct_sparse_cpu_solver;
+    options.ceres->max_num_images_direct_dense_gpu_solver =
+        ba_max_num_images_direct_dense_gpu_solver;
+    options.ceres->max_num_images_direct_sparse_gpu_solver =
+        ba_max_num_images_direct_sparse_gpu_solver;
   }
   if (options.caspar) {
+    // See LocalBundleAdjustment(): only forward the iteration bound to the
+    // Caspar backend when the user explicitly set it, so Caspar's own tuned
+    // solver_iter_max default is preserved otherwise.
+    if (ba_global_max_num_iterations >= 0) {
+      options.caspar->solver_iter_max = ba_global_max_num_iterations;
+    }
     options.caspar->gpu_index = ba_gpu_index;
   }
   return options;
+}
+
+int IncrementalPipelineOptions::EffBaLocalMaxNumIterations() const {
+  if (ba_local_max_num_iterations >= 0) {
+    return ba_local_max_num_iterations;
+  }
+  if (ba_local_backend == BundleAdjustmentBackend::CASPAR) {
+    return CasparBundleAdjustmentOptions().solver_iter_max;
+  }
+  return kDefaultCeresLocalMaxNumIterations;
+}
+
+int IncrementalPipelineOptions::EffBaGlobalMaxNumIterations() const {
+  if (ba_global_max_num_iterations >= 0) {
+    return ba_global_max_num_iterations;
+  }
+  if (ba_global_backend == BundleAdjustmentBackend::CASPAR) {
+    return CasparBundleAdjustmentOptions().solver_iter_max;
+  }
+  return kDefaultCeresGlobalMaxNumIterations;
 }
 
 bool IncrementalPipelineOptions::Check() const {
@@ -242,16 +309,26 @@ bool IncrementalPipelineOptions::Check() const {
   CHECK_OPTION_GT(min_focal_length_ratio, 0);
   CHECK_OPTION_GT(max_focal_length_ratio, 0);
   CHECK_OPTION_GE(max_extra_param, 0);
-  CHECK_OPTION_GE(ba_local_max_num_iterations, 0);
+  CHECK_OPTION_GE(ba_local_max_num_iterations, -1);
   CHECK_OPTION_GT(ba_global_frames_ratio, 1.0);
   CHECK_OPTION_GT(ba_global_points_ratio, 1.0);
   CHECK_OPTION_GT(ba_global_frames_freq, 0);
   CHECK_OPTION_GT(ba_global_points_freq, 0);
-  CHECK_OPTION_GT(ba_global_max_num_iterations, 0);
+  CHECK_OPTION_GE(ba_global_max_num_iterations, -1);
+  CHECK_OPTION_NE(ba_global_max_num_iterations, 0);
   CHECK_OPTION_GT(ba_local_max_refinements, 0);
   CHECK_OPTION_GE(ba_local_max_refinement_change, 0);
   CHECK_OPTION_GE(ba_global_max_refinements, 0);
   CHECK_OPTION_GE(ba_global_max_refinement_change, 0);
+  CHECK_OPTION_GE(ba_min_num_images_gpu_solver, 0);
+  CHECK_OPTION_GE(ba_max_num_images_direct_dense_cpu_solver, 0);
+  CHECK_OPTION_GE(ba_max_num_images_direct_sparse_cpu_solver, 0);
+  CHECK_OPTION_GE(ba_max_num_images_direct_dense_gpu_solver, 0);
+  CHECK_OPTION_GE(ba_max_num_images_direct_sparse_gpu_solver, 0);
+  CHECK_OPTION_LT(ba_max_num_images_direct_dense_cpu_solver,
+                  ba_max_num_images_direct_sparse_cpu_solver);
+  CHECK_OPTION_LT(ba_max_num_images_direct_dense_gpu_solver,
+                  ba_max_num_images_direct_sparse_gpu_solver);
   CHECK_OPTION_GE(snapshot_frames_freq, 0);
   CHECK_OPTION_GT(prior_position_loss_scale, 0.);
   CHECK_OPTION_GE(num_threads, -1);
@@ -391,6 +468,9 @@ IncrementalPipeline::Status IncrementalPipeline::InitializeReconstruction(
     LOG(INFO) << "Finding good initial image pair";
     const bool find_init_success = mapper.FindInitialImagePair(
         mapper_options, image_id1, image_id2, cam2_from_cam1);
+    if (CheckIfStopped() || CheckReachedMaxRuntime()) {
+      return Status::INTERRUPTED;
+    }
     if (!find_init_success) {
       LOG(INFO) << "=> No good initial image pair found.";
       return Status::NO_INITIAL_PAIR;
@@ -431,7 +511,12 @@ IncrementalPipeline::Status IncrementalPipeline::InitializeReconstruction(
   }
 
   LOG(INFO) << "Global bundle adjustment";
-  mapper.AdjustGlobalBundle(mapper_options, options_->GlobalBundleAdjustment());
+  BundleAdjustmentOptions ba_options = options_->GlobalBundleAdjustment();
+  ba_options.check_if_stopped = [this]() { return CheckIfStopped(); };
+  mapper.AdjustGlobalBundle(mapper_options, ba_options);
+  if (CheckIfStopped() || CheckReachedMaxRuntime()) {
+    return Status::INTERRUPTED;
+  }
   reconstruction.Normalize();
   mapper.FilterPoints(mapper_options);
   mapper.FilterFrames(mapper_options);
@@ -584,16 +669,27 @@ IncrementalPipeline::Status IncrementalPipeline::ReconstructSubModel(
       for (const data_t& data_id : image.FramePtr()->ImageIds()) {
         mapper.TriangulateImage(options_->Triangulation(), data_id.id);
       }
+      BundleAdjustmentOptions ba_options = options_->LocalBundleAdjustment();
+      ba_options.check_if_stopped = [this]() { return CheckIfStopped(); };
       mapper.IterativeLocalRefinement(options_->ba_local_max_refinements,
                                       options_->ba_local_max_refinement_change,
                                       mapper_options,
-                                      options_->LocalBundleAdjustment(),
+                                      ba_options,
                                       options_->Triangulation(),
                                       next_image_id);
 
+      if (CheckIfStopped() || CheckReachedMaxRuntime()) {
+        break;
+      }
+
       if (CheckRunGlobalRefinement(
               *reconstruction, ba_prev_num_reg_frames, ba_prev_num_points)) {
-        IterativeGlobalRefinement(*options_, mapper_options, mapper);
+        IterativeGlobalRefinement(*options_, mapper_options, mapper, [this]() {
+          return CheckIfStopped();
+        });
+        if (CheckIfStopped() || CheckReachedMaxRuntime()) {
+          break;
+        }
         ba_prev_num_points = reconstruction->NumPoints3D();
         ba_prev_num_reg_frames = reconstruction->NumRegFrames();
       }
@@ -624,7 +720,9 @@ IncrementalPipeline::Status IncrementalPipeline::ReconstructSubModel(
     // bundle adjustment and try again to register one image. If this fails
     // once, then exit the incremental mapping.
     if (!reg_next_success && prev_reg_next_success) {
-      IterativeGlobalRefinement(*options_, mapper_options, mapper);
+      IterativeGlobalRefinement(*options_, mapper_options, mapper, [this]() {
+        return CheckIfStopped();
+      });
     }
   } while (reg_next_success || prev_reg_next_success);
 
@@ -636,7 +734,9 @@ IncrementalPipeline::Status IncrementalPipeline::ReconstructSubModel(
   if (reconstruction->NumRegFrames() > 0 &&
       reconstruction->NumRegFrames() != ba_prev_num_reg_frames &&
       reconstruction->NumPoints3D() != ba_prev_num_points) {
-    IterativeGlobalRefinement(*options_, mapper_options, mapper);
+    IterativeGlobalRefinement(*options_, mapper_options, mapper, [this]() {
+      return CheckIfStopped();
+    });
   }
   return Status::SUCCESS;
 }
@@ -662,11 +762,16 @@ IncrementalPipeline::Status IncrementalPipeline::Reconstruct(
         ReconstructSubModel(mapper, mapper_options, reconstruction);
     switch (status) {
       case Status::INTERRUPTED: {
+        if (reconstruction->NumRegFrames() == 0) {
+          mapper.EndReconstruction(/*discard=*/true);
+          reconstruction_manager_->Delete(reconstruction_idx);
+          return Status::STOP;
+        }
         reconstruction->UpdatePoint3DErrors();
         LOG(INFO) << "Keeping reconstruction due to interrupt";
         mapper.EndReconstruction(/*discard=*/false);
-        AlignReconstructionToOrigRigScales(database_cache_->Rigs(),
-                                           reconstruction.get());
+        AlignReconstructionToPriorsOrRigScale(
+            *options_, *database_cache_, reconstruction.get());
         return Status::STOP;
       }
 
@@ -723,8 +828,8 @@ IncrementalPipeline::Status IncrementalPipeline::Reconstruct(
           reconstruction->UpdatePoint3DErrors();
           LOG(INFO) << "Keeping successful reconstruction";
           mapper.EndReconstruction(/*discard=*/false);
-          AlignReconstructionToOrigRigScales(database_cache_->Rigs(),
-                                             reconstruction.get());
+          AlignReconstructionToPriorsOrRigScale(
+              *options_, *database_cache_, reconstruction.get());
         }
 
         Callback(LAST_IMAGE_REG_CALLBACK);
@@ -760,10 +865,13 @@ void IncrementalPipeline::TriangulateReconstruction(
   LOG(INFO) << "Iterative triangulation";
   size_t image_idx = 0;
   for (const image_t image_id : reconstruction->RegImageIds()) {
+    if (CheckIfStopped()) {
+      break;
+    }
     const auto& image = reconstruction->Image(image_id);
 
     LOG(INFO) << StringPrintf(
-        "Triangulating image #%d (%d)", image_id, image_idx++);
+        "Triangulating image #%d (%d)", image_id, ++image_idx);
     const size_t num_existing_points3D = image.NumPoints3D();
     LOG(INFO) << "=> Image sees " << num_existing_points3D << " / "
               << mapper.ObservationManager().NumObservations(image_id)
@@ -774,20 +882,26 @@ void IncrementalPipeline::TriangulateReconstruction(
             << (image.NumPoints3D() - num_existing_points3D) << " points";
   }
 
-  LOG(INFO) << "Retriangulation and Global bundle adjustment";
-  mapper.IterativeGlobalRefinement(options_->ba_global_max_refinements,
-                                   options_->ba_global_max_refinement_change,
-                                   options_->Mapper(),
-                                   options_->GlobalBundleAdjustment(),
-                                   options_->Triangulation(),
-                                   /*normalize_reconstruction=*/false);
+  if (!CheckIfStopped()) {
+    LOG(INFO) << "Retriangulation and Global bundle adjustment";
+    BundleAdjustmentOptions ba_options = options_->GlobalBundleAdjustment();
+    ba_options.check_if_stopped = [this]() { return CheckIfStopped(); };
+    mapper.IterativeGlobalRefinement(options_->ba_global_max_refinements,
+                                     options_->ba_global_max_refinement_change,
+                                     options_->Mapper(),
+                                     ba_options,
+                                     options_->Triangulation(),
+                                     /*normalize_reconstruction=*/false);
+  }
   mapper.EndReconstruction(/*discard=*/false);
 
   reconstruction->UpdatePoint3DErrors();
 
-  LOG(INFO) << "Extracting colors";
-  reconstruction->ExtractColorsForAllImages(options_->image_path,
-                                            options_->num_threads);
+  if (!CheckIfStopped()) {
+    LOG(INFO) << "Extracting colors";
+    reconstruction->ExtractColorsForAllImages(options_->image_path,
+                                              options_->num_threads);
+  }
 }
 
 void IncrementalPipeline::RegisterCallbacks() {

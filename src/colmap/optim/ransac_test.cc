@@ -1,37 +1,11 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/optim/ransac.h"
 
 #include "colmap/estimators/solvers/similarity_transform.h"
 #include "colmap/geometry/sim3.h"
 #include "colmap/math/random.h"
+#include "colmap/math/random_eigen.h"
 #include "colmap/util/eigen_alignment.h"
 
 #include <Eigen/Core>
@@ -55,9 +29,8 @@ SimilarityTransformTestData GenerateTestData(const size_t num_samples = 1000,
   data.num_samples = num_samples;
   data.num_outliers = num_outliers;
 
-  SetPRNGSeed(0);
   data.expected_tgt_from_src =
-      Sim3d(2, Eigen::Quaterniond::UnitRandom(), Eigen::Vector3d(100, 10, 10));
+      Sim3d(2, RandomEigenQuaterniond(), Eigen::Vector3d(100, 10, 10));
 
   for (size_t i = 0; i < num_samples; ++i) {
     data.src.emplace_back(i, std::sqrt(i) + 2, std::sqrt(2 * i + 2));
@@ -151,6 +124,48 @@ TEST(RANSAC, SimilarityTransform) {
   const auto report = ransac.Estimate(data.src, data.tgt);
 
   ValidateReport(report, data);
+}
+
+TEST(RANSAC, ReportsExecutedTrials) {
+  const auto data = GenerateTestData(10, 0);
+  for (const int num_threads : {1, 4}) {
+    for (const int max_num_trials : {0, 1, 5}) {
+      RANSACOptions options;
+      options.max_error = 10;
+      // confidence = 1 disables dynamic stopping, so the trial budget is
+      // exhausted exactly and the reported count must equal it.
+      options.confidence = 1;
+      options.max_num_trials = max_num_trials;
+      options.num_threads = num_threads;
+      options.random_seed = kDefaultPRNGSeed;
+      RANSAC<SimilarityTransformEstimator<3>> ransac(options);
+      const auto report = ransac.Estimate(data.src, data.tgt);
+      EXPECT_EQ(report.num_trials, max_num_trials);
+      EXPECT_EQ(report.success, max_num_trials > 0);
+    }
+  }
+}
+
+TEST(RANSAC, DynamicStoppingCountsExecutedTrialsOnly) {
+  const auto data = GenerateTestData(10, 0);
+  const size_t max_num_trials = 5;
+  // With dynamic stopping, threads may reserve a trial after the abort
+  // flag is set. Those reservations must not be counted, so the reported
+  // count never exceeds the budget even though the exact count depends
+  // on thread scheduling.
+  for (int rep = 0; rep < 50; ++rep) {
+    RANSACOptions options;
+    options.max_error = 10;
+    options.confidence = 0.99;
+    options.max_num_trials = max_num_trials;
+    options.num_threads = 4;
+    options.random_seed = kDefaultPRNGSeed;
+    RANSAC<SimilarityTransformEstimator<3>> ransac(options);
+    const auto report = ransac.Estimate(data.src, data.tgt);
+    EXPECT_TRUE(report.success);
+    EXPECT_GT(report.num_trials, 0);
+    EXPECT_LE(report.num_trials, max_num_trials);
+  }
 }
 
 TEST(RANSAC, ParallelSimilarityTransform) {

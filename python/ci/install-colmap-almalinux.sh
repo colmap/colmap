@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+
 set -e -x
 uname -a
 CURRDIR=$(pwd)
@@ -50,13 +52,14 @@ fi
 COMPILER_TOOLS_DIR="${CONTAINER_COMPILER_CACHE_DIR}/bin"
 mkdir -p ${COMPILER_TOOLS_DIR}
 if [ ! -f "${COMPILER_TOOLS_DIR}/ccache" ]; then
-    FILE="ccache-4.10.1-linux-x86_64"
-    curl -sSLO https://github.com/ccache/ccache/releases/download/v4.10.1/${FILE}.tar.xz
+    FILE="ccache-4.14.1-linux-x86_64-glibc"
+    curl -sSLO https://github.com/ccache/ccache/releases/download/v4.14.1/${FILE}.tar.xz
     tar -xf ${FILE}.tar.xz
     cp ${FILE}/ccache ${COMPILER_TOOLS_DIR}
 fi
 export PATH="${COMPILER_TOOLS_DIR}:${PATH}"
 ln -sf ${COMPILER_TOOLS_DIR}/ccache /usr/local/bin/ccache
+ccache --zero-stats
 
 # Setup vcpkg
 git clone https://github.com/microsoft/vcpkg ${VCPKG_INSTALLATION_ROOT}
@@ -80,10 +83,7 @@ cmake3 .. -GNinja \
     -DCMAKE_TOOLCHAIN_FILE="${CMAKE_TOOLCHAIN_FILE}" \
     -DVCPKG_TARGET_TRIPLET="${VCPKG_TARGET_TRIPLET}" \
     -DCMAKE_EXE_LINKER_FLAGS_INIT="-ldl" \
-    -DFETCHCONTENT_BASE_DIR="${FETCHCONTENT_BASE_DIR}" \
-    -DFETCHCONTENT_FULLY_DISCONNECTED="${FETCHCONTENT_FULLY_DISCONNECTED}"
+    -DFETCHCONTENT_BASE_DIR="${FETCHCONTENT_BASE_DIR}"
 ninja install
 
-ccache --show-stats --verbose
-ccache --evict-older-than 1d
 ccache --show-stats --verbose

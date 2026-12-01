@@ -1,40 +1,15 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/mvs/workspace.h"
 
 #include "colmap/scene/synthetic.h"
 #include "colmap/sensor/bitmap.h"
 #include "colmap/util/file.h"
+#include "colmap/util/misc.h"
 #include "colmap/util/testing.h"
 
 #include <filesystem>
+#include <fstream>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -144,6 +119,30 @@ INSTANTIATE_TEST_SUITE_P(WorkspaceTests,
                                return std::make_unique<CachedWorkspace>(
                                    options);
                              }));
+
+TEST(Workspace, ImportPMVSClusterVisibility) {
+  const auto path = CreateTestDir();
+  CreateDirIfNotExists(path / "visualize");
+  CreateDirIfNotExists(path / "txt");
+  for (int i = 0; i < 2; ++i) {
+    ASSERT_TRUE(Bitmap(32, 24, true)
+                    .Write(path / "visualize" / StringPrintf("%08d.jpg", i)));
+    std::ofstream projection(path / "txt" / StringPrintf("%08d.txt", i));
+    projection << "CONTOUR\n32 0 16 " << -32 * i << "\n0 32 12 0\n0 0 1 0\n";
+  }
+  std::ofstream(path / "vis.dat") << "VISDATA\n2\n0 1 1\n1 1 0\n";
+  std::ofstream(path / "option-cluster") << "timages 1 1\n";
+  Workspace::Options options;
+  options.workspace_path = path;
+  options.workspace_format = "PMVS";
+  Workspace workspace(options);
+  ImportPMVSWorkspace(workspace, "option-cluster");
+  const auto config = ReadTextFileLines(path / "stereo" / "patch-match.cfg");
+  ASSERT_EQ(config.size(), 2);
+  EXPECT_EQ(config[0], "00000001.jpg");
+  EXPECT_THAT(CSVToVector<std::string>(config[1]),
+              testing::ElementsAre("00000000.jpg"));
+}
 
 }  // namespace
 }  // namespace mvs

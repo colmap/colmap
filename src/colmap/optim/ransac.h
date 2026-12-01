@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #pragma once
 
@@ -37,6 +10,7 @@
 
 #include <atomic>
 #include <cfloat>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -237,14 +211,23 @@ RANSAC<Estimator, SupportMeasurer, Sampler>::Estimate(
 
   [[maybe_unused]] const int num_threads =
       GetEffectiveNumThreads(options_.num_threads);
-  if constexpr (!std::is_same_v<Sampler, RandomSampler>) {
+  if constexpr (!is_parallel_safe_sampler<Sampler>::value) {
     THROW_CHECK_EQ(num_threads, 1)
-        << "Parallel RANSAC only supports RandomSampler";
+        << "Parallel RANSAC only supports parallel-safe samplers";
   }
 
   std::atomic<size_t> trial_counter(0);
   std::atomic<size_t> dyn_max_num_trials(max_num_trials);
   std::atomic<bool> abort_flag(false);
+
+  // Guards updates to the shared best model/support in the parallel case. We
+  // deliberately avoid `#pragma omp critical`, which maps to a single
+  // process-global lock and would serialize concurrent single-threaded RANSAC
+  // calls (e.g. during multi-threaded geometric verification, where many
+  // matches are estimated in parallel with num_threads == 1). A per-call mutex
+  // is only contended among this call's own threads and is not even locked in
+  // the serial case.
+  std::mutex best_mutex;
 
 // This creates a parallel region that runs with num_threads threads (or
 // serially when num_threads == 1 via the if-clause). Without OpenMP, the
@@ -255,7 +238,9 @@ RANSAC<Estimator, SupportMeasurer, Sampler>::Estimate(
   {
     // Per-thread copies of mutable objects. Each thread needs its own sampler
     // (see random_sampler.h) and its own estimator/support_measurer instances.
-    Sampler thread_sampler(Estimator::kMinNumSamples);
+    // The sampler is copied from the provided instance so that samplers
+    // carrying estimation-specific state (e.g. group labels) propagate it.
+    Sampler thread_sampler = sampler;
     thread_sampler.Initialize(num_samples);
     Estimator thread_estimator = estimator;
     SupportMeasurer thread_support_measurer = support_measurer;
@@ -282,6 +267,11 @@ RANSAC<Estimator, SupportMeasurer, Sampler>::Estimate(
           trial_counter.fetch_add(1, std::memory_order_relaxed);
       if (curr_thread_trial >= max_num_trials ||
           abort_flag.load(std::memory_order_relaxed)) {
+        // Undo the reservation, so that trial_counter counts only the
+        // trials that pass the checks above. A reused index fails the
+        // gate again: the abort flag is never cleared, and a budget
+        // failure means max_num_trials was already reached.
+        trial_counter.fetch_sub(1, std::memory_order_relaxed);
         break;
       }
 
@@ -300,10 +290,11 @@ RANSAC<Estimator, SupportMeasurer, Sampler>::Estimate(
             thread_support_measurer.Evaluate(residuals, max_residual);
 
         // Save as best subset if better than all previous subsets.
-#ifdef _OPENMP
-#pragma omp critical
-#endif
         {
+          std::unique_lock<std::mutex> lock(best_mutex, std::defer_lock);
+          if (num_threads > 1) {
+            lock.lock();
+          }
           if (thread_support_measurer.IsLeftBetter(support, best_support)) {
             best_support = support;
             best_model = sample_model;

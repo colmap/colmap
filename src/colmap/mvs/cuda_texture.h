@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #pragma once
 
@@ -34,8 +7,6 @@
 #include "colmap/util/logging.h"
 
 #include <memory>
-
-#include <cuda_runtime.h>
 
 namespace colmap {
 namespace mvs {
@@ -132,10 +103,10 @@ CudaArrayLayeredTexture<T>::CudaArrayLayeredTexture(
     const size_t width,
     const size_t height,
     const size_t depth)
-    : texture_desc_(texture_desc),
-      width_(width),
+    : width_(width),
       height_(height),
-      depth_(depth) {
+      depth_(depth),
+      texture_desc_(texture_desc) {
   THROW_CHECK_GT(width_, 0);
   THROW_CHECK_GT(height_, 0);
   THROW_CHECK_GT(depth_, 0);
@@ -148,14 +119,20 @@ CudaArrayLayeredTexture<T>::CudaArrayLayeredTexture(
   resource_desc_.resType = cudaResourceTypeArray;
   resource_desc_.res.array.array = array_;
 
-  CUDA_SAFE_CALL(cudaCreateTextureObject(
-      &texture_, &resource_desc_, &texture_desc_, nullptr));
+  try {
+    CUDA_SAFE_CALL(cudaCreateTextureObject(
+        &texture_, &resource_desc_, &texture_desc_, nullptr));
+  } catch (...) {
+    (void)cudaFreeArray(array_);
+    throw;
+  }
 }
 
 template <typename T>
 CudaArrayLayeredTexture<T>::~CudaArrayLayeredTexture() {
-  CUDA_SAFE_CALL(cudaDestroyTextureObject(texture_));
-  CUDA_SAFE_CALL(cudaFreeArray(array_));
+  // Attempt both releases even if the CUDA runtime reports an error.
+  (void)cudaDestroyTextureObject(texture_);
+  (void)cudaFreeArray(array_);
 }
 
 template <typename T>

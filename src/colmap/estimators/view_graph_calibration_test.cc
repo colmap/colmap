@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/estimators/view_graph_calibration.h"
 
@@ -34,7 +7,6 @@
 #include "colmap/scene/database_sqlite.h"
 #include "colmap/scene/synthetic.h"
 #include "colmap/sensor/models.h"
-#include "colmap/util/eigen_matchers.h"
 #include "colmap/util/hash_containers.h"
 
 #include <gtest/gtest.h>
@@ -43,8 +15,6 @@ namespace colmap {
 namespace {
 
 TEST(CalibrateViewGraph, Nominal) {
-  SetPRNGSeed(42);
-
   auto database = Database::Open(kInMemorySqliteDatabasePath);
 
   SyntheticDatasetOptions options;
@@ -75,31 +45,42 @@ TEST(CalibrateViewGraph, Nominal) {
     for (const size_t idx : camera.FocalLengthIdxs()) {
       camera.params[idx] += noise;
     }
-    camera.has_prior_focal_length = false;
+    camera.source = CameraSource::GUESS;
     database->UpdateCamera(camera);
   }
 
   ViewGraphCalibrationOptions calib_options;
-  calib_options.reestimate_relative_pose = false;
   EXPECT_TRUE(CalibrateViewGraph(calib_options, database.get()));
 
-  // Verify focal lengths are calibrated close to ground truth.
+  // Verify focal lengths are calibrated close to ground truth and source is
+  // VIEW_GRAPH.
   for (const auto& [camera_id, gt_focal] : gt_focals) {
     const Camera camera = database->ReadCamera(camera_id);
-    EXPECT_TRUE(camera.has_prior_focal_length);
+    EXPECT_TRUE(camera.HasPriorFocalLength());
+    EXPECT_EQ(camera.source, CameraSource::VIEW_GRAPH);
     EXPECT_NEAR(camera.MeanFocalLength(), gt_focal, 1.0);
   }
 
-  // Verify pairs are now CALIBRATED with valid E matrices.
+  // Verify pairs are now CALIBRATED with valid E matrices and relative poses.
   for (const auto& [pair_id, tvg] : database->ReadTwoViewGeometries()) {
     EXPECT_EQ(tvg.config, TwoViewGeometry::CALIBRATED);
     EXPECT_TRUE(tvg.E.has_value());
+    EXPECT_TRUE(tvg.cam2_from_cam1.has_value());
+  }
+
+  // Re-running view graph calibration should succeed and use the original
+  // non-VIEW_GRAPH calibrations as input rather than compounding on previous
+  // output or rebuilding F from the GUESS cameras.
+  EXPECT_TRUE(CalibrateViewGraph(calib_options, database.get()));
+  for (const auto& [camera_id, gt_focal] : gt_focals) {
+    const Camera camera = database->ReadCamera(camera_id);
+    EXPECT_TRUE(camera.HasPriorFocalLength());
+    EXPECT_EQ(camera.source, CameraSource::VIEW_GRAPH);
+    EXPECT_NEAR(camera.MeanFocalLength(), gt_focal, 1.0);
   }
 }
 
 TEST(CalibrateViewGraph, PriorFocalLength) {
-  SetPRNGSeed(42);
-
   auto database = Database::Open(kInMemorySqliteDatabasePath);
 
   SyntheticDatasetOptions options;
@@ -124,16 +105,17 @@ TEST(CalibrateViewGraph, PriorFocalLength) {
   calib_options.reestimate_relative_pose = false;
   EXPECT_TRUE(CalibrateViewGraph(calib_options, database.get()));
 
-  // Verify cameras with priors are unchanged.
+  // Verify cameras with priors are unchanged and not duplicated as VIEW_GRAPH.
   for (const auto& [camera_id, original_focal] : original_focals) {
     const Camera camera = database->ReadCamera(camera_id);
     EXPECT_EQ(camera.MeanFocalLength(), original_focal);
+    EXPECT_EQ(camera.source, CameraSource::USER);
+    EXPECT_FALSE(
+        database->ExistsCameraSource(camera_id, CameraSource::VIEW_GRAPH));
   }
 }
 
 TEST(CalibrateViewGraph, ConfigTagging) {
-  SetPRNGSeed(42);
-
   auto database = Database::Open(kInMemorySqliteDatabasePath);
 
   SyntheticDatasetOptions options;
@@ -175,8 +157,6 @@ TEST(CalibrateViewGraph, ConfigTagging) {
 }
 
 TEST(CalibrateViewGraph, RelativePoseReestimation) {
-  SetPRNGSeed(42);
-
   auto database = Database::Open(kInMemorySqliteDatabasePath);
 
   SyntheticDatasetOptions options;
@@ -242,8 +222,6 @@ TEST(CalibrateViewGraph, RelativePoseReestimation) {
 }
 
 TEST(CalibrateViewGraph, SphericalCamerasAreIgnored) {
-  SetPRNGSeed(42);
-
   auto database = Database::Open(kInMemorySqliteDatabasePath);
 
   // Spherical (omnidirectional) cameras have no focal length and produce
@@ -286,6 +264,118 @@ TEST(CalibrateViewGraph, SphericalCamerasAreIgnored) {
     EXPECT_TRUE(tvg.E.has_value());
     EXPECT_FALSE(tvg.F.has_value());
   }
+}
+
+TEST(CalibrateViewGraph, FisheyeCamerasAreIgnored) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+
+  // A fisheye camera projects angularly, so its focal length cannot be
+  // recovered from a fundamental matrix. View graph calibration must skip it
+  // entirely, leaving both its parameters and its focal length prior flag
+  // untouched, rather than reporting a focal length it never optimized.
+  SyntheticDatasetOptions options;
+  options.num_rigs = 10;
+  options.num_cameras_per_rig = 1;
+  options.num_frames_per_rig = 1;
+  options.num_points3D = 200;
+  options.camera_model_id = OpenCVFisheyeCameraModel::model_id;
+  options.camera_params = {1280, 1280, 512, 384, 0, 0, 0, 0};
+  options.camera_has_prior_focal_length = false;
+
+  Reconstruction reconstruction;
+  SynthesizeDataset(options, &reconstruction, database.get());
+
+  // Store original camera parameters to verify they remain untouched.
+  NodeHashMap<camera_t, std::vector<double>> original_params;
+  for (const auto& [camera_id, camera] : reconstruction.Cameras()) {
+    original_params[camera_id] = camera.params;
+  }
+
+  ViewGraphCalibrationOptions calib_options;
+  calib_options.reestimate_relative_pose = false;
+  EXPECT_TRUE(CalibrateViewGraph(calib_options, database.get()));
+
+  for (const auto& [camera_id, params] : original_params) {
+    const Camera camera = database->ReadCamera(camera_id);
+    ASSERT_TRUE(camera.IsPerspectiveFisheye());
+    EXPECT_EQ(camera.params, params);
+    // Never calibrated, so it must not be marked as having a prior focal
+    // length, which would make downstream stages trust an unestimated value.
+    EXPECT_FALSE(camera.HasPriorFocalLength());
+  }
+}
+
+TEST(CalibrateViewGraph, RejectedAndUnconnectedCamerasRemainGuess) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+
+  SyntheticDatasetOptions options;
+  options.num_rigs = 10;
+  options.num_cameras_per_rig = 1;
+  options.num_frames_per_rig = 1;
+  options.num_points3D = 200;
+  options.camera_model_id = SimplePinholeCameraModel::model_id;
+  options.camera_params = {1280, 512, 384};
+  options.camera_has_prior_focal_length = false;
+
+  Reconstruction reconstruction;
+  SynthesizeDataset(options, &reconstruction, database.get());
+
+  // Perturb camera 1's initial GUESS focal length so that the optimized/initial
+  // ratio exceeds max_focal_length_ratio and camera 1 gets rejected, while
+  // camera 2 has small noise within the allowed ratio.
+  const camera_t rejected_camera_id = 1;
+  {
+    Camera camera = database->ReadCamera(rejected_camera_id);
+    camera.SetFocalLength(1230.0);
+    camera.source = CameraSource::GUESS;
+    database->UpdateCamera(camera);
+  }
+  const camera_t valid_camera_id = 2;
+  {
+    Camera camera = database->ReadCamera(valid_camera_id);
+    camera.SetFocalLength(1260.0);
+    camera.source = CameraSource::GUESS;
+    database->UpdateCamera(camera);
+  }
+
+  // Add an unconnected GUESS camera with no image pairs.
+  Camera unconnected_camera =
+      Camera::CreateFromModelId(kInvalidCameraId,
+                                SimplePinholeCameraModel::model_id,
+                                /*focal_length=*/1000.0,
+                                /*width=*/1024,
+                                /*height=*/768);
+  unconnected_camera.source = CameraSource::GUESS;
+  const camera_t unconnected_camera_id =
+      database->WriteCamera(unconnected_camera);
+
+  ViewGraphCalibrationOptions calib_options;
+  calib_options.reestimate_relative_pose = false;
+  calib_options.min_focal_length_ratio = 0.98;
+  calib_options.max_focal_length_ratio = 1.02;
+  EXPECT_TRUE(CalibrateViewGraph(calib_options, database.get()));
+
+  // Valid connected camera is promoted to VIEW_GRAPH.
+  const Camera valid_camera = database->ReadCamera(valid_camera_id);
+  EXPECT_EQ(valid_camera.source, CameraSource::VIEW_GRAPH);
+  EXPECT_TRUE(valid_camera.HasPriorFocalLength());
+  EXPECT_NEAR(valid_camera.MeanFocalLength(), 1280.0, 1.0);
+
+  // Rejected camera stays GUESS and has no VIEW_GRAPH calibration.
+  const Camera rejected_camera = database->ReadCamera(rejected_camera_id);
+  EXPECT_EQ(rejected_camera.source, CameraSource::GUESS);
+  EXPECT_FALSE(rejected_camera.HasPriorFocalLength());
+  EXPECT_EQ(rejected_camera.MeanFocalLength(), 1230.0);
+  EXPECT_FALSE(database->ExistsCameraSource(rejected_camera_id,
+                                            CameraSource::VIEW_GRAPH));
+
+  // Unconnected camera stays GUESS and has no VIEW_GRAPH calibration.
+  const Camera read_unconnected = database->ReadCamera(unconnected_camera_id);
+  EXPECT_EQ(read_unconnected.source, CameraSource::GUESS);
+  EXPECT_FALSE(read_unconnected.HasPriorFocalLength());
+  EXPECT_EQ(read_unconnected.MeanFocalLength(), 1000.0);
+  EXPECT_FALSE(database->ExistsCameraSource(unconnected_camera_id,
+                                            CameraSource::VIEW_GRAPH));
 }
 
 }  // namespace

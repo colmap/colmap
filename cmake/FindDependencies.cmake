@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
 if(COLMAP_FIND_QUIETLY)
     set(COLMAP_FIND_TYPE QUIET)
 else()
@@ -15,73 +17,148 @@ endif()
 
 find_package(OpenMP REQUIRED COMPONENTS C CXX)
 
-find_package(Boost ${COLMAP_FIND_TYPE} COMPONENTS
-             graph
-             program_options
-             OPTIONAL_COMPONENTS
-             system)
+# The scene/SfM containers in src/colmap/util/hash_containers.h are
+# boost::unordered flat/node maps. They are data members of classes in public
+# headers, so their layout is part of COLMAP's ABI and must not depend on the
+# build machine. boost::unordered_node_map requires Boost >= 1.84, which is
+# newer than the apt Boost on Ubuntu 24.04 (1.83) and earlier.
+#
+# Where the system Boost is too old, build a pinned Boost from source rather
+# than vendoring boost-unordered alone. A partial copy has to be placed ahead of
+# the system Boost on the include path to win, which also shadows the support
+# modules it brings with it (core, config, mp11, ...). The rest of the system
+# Boost then compiles against those newer headers -- including Boost.Graph and
+# Boost.ProgramOptions, whose compiled libraries were built against the older
+# ones. Taking all of Boost from one place keeps headers and libraries
+# consistent.
+set(COLMAP_MIN_BOOST_VERSION "1.84.0")
 
-# Hash map backend selection for the scene/SfM containers. Adds the compile
-# definition consumed by src/colmap/util/hash_containers.h. Both backends are
-# header-only (boost-unordered is provided by the Boost::boost target), so no
-# extra linking is required.
-#
-# BOOST (boost::unordered_flat/node maps) is preferred, but its node maps
-# (boost::unordered_node_map) require Boost >= 1.84. When COLMAP_HASH_MAP_BACKEND
-# is empty we auto-select BOOST if the found Boost is new enough, else STD (so
-# e.g. builds against the system Boost on older distributions keep working).
-#
-# Note: downstream consumers re-run this file via find_package(colmap) with
-# COLMAP_HASH_MAP_BACKEND unset; they get the actual COLMAP_HASH_* macro from the
-# exported colmap targets, so the value re-derived here is only used to keep the
-# selection message and any local sources consistent.
-set(COLMAP_HASH_MAP_BACKEND_MIN_BOOST_VERSION "1.84.0")
-if(DEFINED Boost_VERSION_STRING AND Boost_VERSION_STRING)
-    set(_colmap_boost_version "${Boost_VERSION_STRING}")
-else()
-    set(_colmap_boost_version "${Boost_VERSION}")
-endif()
-string(TOUPPER "${COLMAP_HASH_MAP_BACKEND}" COLMAP_HASH_MAP_BACKEND)
-if(NOT COLMAP_HASH_MAP_BACKEND)
-    if(_colmap_boost_version VERSION_GREATER_EQUAL
-       "${COLMAP_HASH_MAP_BACKEND_MIN_BOOST_VERSION}")
-        set(COLMAP_HASH_MAP_BACKEND "BOOST")
+# find_package(colmap) pre-sets this to what COLMAP was built with, so consumers
+# follow the installed binaries instead of re-deciding from their own Boost.
+if(NOT DEFINED COLMAP_BOOST_FROM_SYSTEM)
+    # The version requirement has to go into the find_package() call rather than
+    # be checked afterwards: a successful find defines the Boost:: imported
+    # targets, and those collide with the ALIAS targets the pinned Boost creates
+    # below. Requesting the minimum version makes a too-old Boost fail the
+    # version check before any target is defined. No COMPONENTS either: a
+    # missing component leaves Boost_FOUND false but still defines the header
+    # targets, so the probe only asks the version question and lets the real
+    # find_package() below report a missing graph or program_options.
+    find_package(Boost ${COLMAP_MIN_BOOST_VERSION} QUIET)
+    if(Boost_FOUND)
+        set(COLMAP_BOOST_FROM_SYSTEM TRUE)
     else()
-        set(COLMAP_HASH_MAP_BACKEND "STD")
+        set(COLMAP_BOOST_FROM_SYSTEM FALSE)
     endif()
 endif()
-if(COLMAP_HASH_MAP_BACKEND STREQUAL "STD")
-    list(APPEND COLMAP_COMPILE_DEFINITIONS COLMAP_HASH_STD)
-elseif(COLMAP_HASH_MAP_BACKEND STREQUAL "BOOST")
-    if(_colmap_boost_version VERSION_LESS
-       "${COLMAP_HASH_MAP_BACKEND_MIN_BOOST_VERSION}")
+
+# The header-only Boost libraries COLMAP includes directly. A system Boost has
+# one include directory that Boost::headers already covers, but the CMake-native
+# Boost build keeps every library in its own directory and its own target, so
+# there they have to be named one by one. COLMAP_BOOST_HEADER_LIBS below is what
+# the targets link against.
+set(COLMAP_BOOST_HEADER_COMPONENTS
+    algorithm
+    container_hash
+    heap
+    preprocessor
+    property_map
+    property_tree
+    unordered
+    utility)
+
+if(COLMAP_BOOST_FROM_SYSTEM)
+    find_package(Boost ${COLMAP_FIND_TYPE} COMPONENTS
+                 graph
+                 program_options
+                 OPTIONAL_COMPONENTS
+                 system)
+    set(COLMAP_BOOST_HEADER_LIBS Boost::headers)
+    if("${Boost_VERSION_STRING}" VERSION_LESS "${COLMAP_MIN_BOOST_VERSION}")
         message(FATAL_ERROR
-                "COLMAP_HASH_MAP_BACKEND=BOOST requires Boost >= "
-                "${COLMAP_HASH_MAP_BACKEND_MIN_BOOST_VERSION} "
-                "(boost::unordered_node_map), but found Boost "
-                "${_colmap_boost_version}. Upgrade Boost or set "
-                "-DCOLMAP_HASH_MAP_BACKEND=STD.")
+                "COLMAP requires Boost >= ${COLMAP_MIN_BOOST_VERSION} for "
+                "boost::unordered_node_map, but found Boost "
+                "${Boost_VERSION_STRING}. Upgrade Boost or configure with "
+                "-DFETCH_BOOST=ON to build a pinned copy from source.")
     endif()
-    list(APPEND COLMAP_COMPILE_DEFINITIONS COLMAP_HASH_BOOST)
+    message(STATUS "Using system Boost ${Boost_VERSION_STRING}")
+elseif(COLMAP_BOOST_VENDORED_CONFIG_DIR)
+    # Consumer path: the installed COLMAP shipped its own Boost, so use that one
+    # rather than fetching and building a second copy.
+    find_package(Boost ${COLMAP_FIND_TYPE} CONFIG
+                 PATHS "${COLMAP_BOOST_VENDORED_CONFIG_DIR}" NO_DEFAULT_PATH
+                 COMPONENTS graph program_options
+                            ${COLMAP_BOOST_HEADER_COMPONENTS})
+    set(COLMAP_BOOST_HEADER_LIBS Boost::headers)
+    foreach(_component IN LISTS COLMAP_BOOST_HEADER_COMPONENTS)
+        list(APPEND COLMAP_BOOST_HEADER_LIBS Boost::${_component})
+    endforeach()
+    message(STATUS
+            "Using Boost vendored by COLMAP at ${COLMAP_BOOST_VENDORED_CONFIG_DIR}")
+elseif(FETCH_BOOST)
+    # Fallback only, reached when the probe above found no system Boost of the
+    # required version. FETCH_BOOST being ON does not by itself download Boost.
+    include(FetchContent)
+    set(COLMAP_FETCH_BOOST_VERSION "1.92.0")
+    # Only the libraries COLMAP uses, plus their dependencies, are configured;
+    # the rest of the archive is left alone. Building graph and program_options
+    # from source is a few seconds of the total build.
+    set(BOOST_INCLUDE_LIBRARIES
+        graph
+        program_options
+        ${COLMAP_BOOST_HEADER_COMPONENTS})
+    set(COLMAP_BOOST_HEADER_LIBS Boost::headers)
+    foreach(_component IN LISTS COLMAP_BOOST_HEADER_COMPONENTS)
+        list(APPEND COLMAP_BOOST_HEADER_LIBS Boost::${_component})
+    endforeach()
+    set(BOOST_ENABLE_MPI OFF)
+    set(BOOST_ENABLE_PYTHON OFF)
+    set(BOOST_INSTALL_LAYOUT system)
+    # As a subproject Boost skips its install rules by default, which would both
+    # leave the headers out of COLMAP's install tree and keep its targets out of
+    # any export set, breaking COLMAP's own install(EXPORT).
+    set(BOOST_SKIP_INSTALL_RULES OFF)
+    # Install Boost into a COLMAP-private subdirectory rather than the prefix
+    # root. Installing with the default prefix would otherwise drop Boost 1.92
+    # into /usr/local/include/boost, which precedes /usr/include on the default
+    # search path and would shadow the system Boost for everything else built on
+    # that machine. Boost keys all of its install rules off the three variables
+    # below, so point them at the private directory for the subproject and
+    # restore COLMAP's own values afterwards.
+    set(COLMAP_BOOST_INSTALL_SUBDIR "colmap/thirdparty/boost")
+    set(_colmap_install_includedir "${CMAKE_INSTALL_INCLUDEDIR}")
+    set(_colmap_install_libdir "${CMAKE_INSTALL_LIBDIR}")
+    set(CMAKE_INSTALL_INCLUDEDIR
+        "${_colmap_install_includedir}/${COLMAP_BOOST_INSTALL_SUBDIR}")
+    set(CMAKE_INSTALL_LIBDIR
+        "${_colmap_install_libdir}/${COLMAP_BOOST_INSTALL_SUBDIR}")
+    set(BOOST_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake")
+    # Record where the package config lands, so colmap-config.cmake can point
+    # consumers at the same copy.
+    set(COLMAP_BOOST_INSTALL_CMAKEDIR
+        "${BOOST_INSTALL_CMAKEDIR}/Boost-${COLMAP_FETCH_BOOST_VERSION}")
+    message(STATUS "Configuring Boost ${COLMAP_FETCH_BOOST_VERSION}...")
+    FetchContent_Declare(Boost
+        URL https://github.com/boostorg/boost/releases/download/boost-${COLMAP_FETCH_BOOST_VERSION}/boost-${COLMAP_FETCH_BOOST_VERSION}-cmake.tar.xz
+        URL_HASH SHA256=9bed76128d4e46755dbe818487788c6fceb6f72b378f4daa49b7e1e600d9088d
+        SYSTEM
+    )
+    FetchContent_MakeAvailable(Boost)
+    set(CMAKE_INSTALL_INCLUDEDIR "${_colmap_install_includedir}")
+    set(CMAKE_INSTALL_LIBDIR "${_colmap_install_libdir}")
+    message(STATUS "Configuring Boost ${COLMAP_FETCH_BOOST_VERSION}... done")
 else()
-    message(FATAL_ERROR "Unknown COLMAP_HASH_MAP_BACKEND "
-            "'${COLMAP_HASH_MAP_BACKEND}' (expected STD, BOOST or empty)")
+    message(FATAL_ERROR
+            "No Boost >= ${COLMAP_MIN_BOOST_VERSION} was found and FETCH_BOOST "
+            "is OFF, so boost::unordered_node_map is unavailable. Upgrade Boost "
+            "or set -DFETCH_BOOST=ON.")
 endif()
-message(STATUS "Using ${COLMAP_HASH_MAP_BACKEND} hash map backend "
-        "(Boost ${_colmap_boost_version})")
 
 find_package(Eigen3 ${COLMAP_FIND_TYPE})
 
 find_package(OpenImageIO ${COLMAP_FIND_TYPE})
 
 find_package(Metis ${COLMAP_FIND_TYPE})
-
-find_package(Glog ${COLMAP_FIND_TYPE})
-if(DEFINED glog_VERSION_MAJOR)
-  # Older versions of glog don't export version variables.
-  list(APPEND COLMAP_COMPILE_DEFINITIONS GLOG_VERSION_MAJOR=${glog_VERSION_MAJOR})
-  list(APPEND COLMAP_COMPILE_DEFINITIONS GLOG_VERSION_MINOR=${glog_VERSION_MINOR})
-endif()
 
 find_package(SQLite3 ${COLMAP_FIND_TYPE})
 # Older CMake versions define SQLite::SQLite3 instead of SQLite3::SQLite3.
@@ -98,6 +175,20 @@ find_package(Git)
 
 find_package(CHOLMOD REQUIRED)
 
+# Ceres and glog expose gflags::gflags in their interface dependencies, but gflags
+# only defines the namespaced target when GFLAGS_USE_TARGET_NAMESPACE is ON. Bridge
+# the gap so consumers can resolve the expected target when only the plain target exists.
+find_package(gflags CONFIG QUIET)
+if(NOT TARGET gflags::gflags AND TARGET gflags)
+    add_library(gflags::gflags ALIAS gflags)
+endif()
+
+# Ceres is found before Glog on purpose. Some distributions (e.g. Fedora) ship a
+# Ceres whose bundled FindGlog.cmake unconditionally calls add_library(glog::glog)
+# in module mode. If we created the glog::glog target first, that call collides
+# with a "target already exists" error (see issue #3347). By finding Ceres first,
+# Ceres creates glog::glog itself, and our subsequent find_package(Glog) reuses
+# the existing target instead.
 find_package(Ceres ${COLMAP_FIND_TYPE})
 if(NOT TARGET Ceres::ceres)
     # Older Ceres versions don't come with an imported interface target.
@@ -108,8 +199,75 @@ if(NOT TARGET Ceres::ceres)
         Ceres::ceres INTERFACE ${CERES_LIBRARIES})
 endif()
 
+find_package(Glog ${COLMAP_FIND_TYPE})
+if(DEFINED glog_VERSION_MAJOR)
+  # Older versions of glog don't export version variables.
+  list(APPEND COLMAP_COMPILE_DEFINITIONS GLOG_VERSION_MAJOR=${glog_VERSION_MAJOR})
+  list(APPEND COLMAP_COMPILE_DEFINITIONS GLOG_VERSION_MINOR=${glog_VERSION_MINOR})
+endif()
+
 if(TESTS_ENABLED)
     find_package(GTest ${COLMAP_FIND_TYPE})
+endif()
+
+if(HIP_ENABLED)
+    # Locate the ROCm installation. Precedence: an explicit -DROCM_PATH, then the
+    # ROCM_PATH environment variable, then a pip/venv ROCm install (AMD's TheRock
+    # packaging exposes a "rocm-sdk" helper that reports its own root), then the
+    # system default /opt/rocm. This lets a non-default install (e.g. a Python
+    # virtualenv) be picked up without hand-setting paths.
+    find_program(ROCM_SDK_EXECUTABLE rocm-sdk)
+    set(_rocm_path_default "/opt/rocm")
+    if(DEFINED ENV{ROCM_PATH})
+        set(_rocm_path_default "$ENV{ROCM_PATH}")
+    elseif(ROCM_SDK_EXECUTABLE)
+        execute_process(
+            COMMAND "${ROCM_SDK_EXECUTABLE}" path --root
+            OUTPUT_VARIABLE _rocm_sdk_root
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+            RESULT_VARIABLE _rocm_sdk_root_result)
+        if(_rocm_sdk_root_result EQUAL 0 AND IS_DIRECTORY "${_rocm_sdk_root}")
+            set(_rocm_path_default "${_rocm_sdk_root}")
+        endif()
+    endif()
+    set(ROCM_PATH "${_rocm_path_default}" CACHE PATH "Path to ROCm installation")
+    list(APPEND CMAKE_PREFIX_PATH "${ROCM_PATH}")
+    find_package(hip REQUIRED)
+    find_package(hiprand REQUIRED)
+    find_package(rocrand REQUIRED)
+    # enable_language(HIP) introduces a separate CMake HIP language with its
+    # own flag namespace (CMAKE_HIP_FLAGS / CMAKE_HIP_ARCHITECTURES). Only
+    # files marked with set_source_files_properties(... LANGUAGE HIP) are
+    # compiled by the HIP toolchain; ordinary C++ files keep using the host
+    # compiler. This is the same pattern PyTorch uses to compile a small
+    # number of HIP translation units inside an otherwise plain C++ build.
+    enable_language(HIP)
+    if(NOT DEFINED CMAKE_HIP_ARCHITECTURES OR CMAKE_HIP_ARCHITECTURES STREQUAL "")
+        # When the user does not pin the target architectures, try to discover
+        # them from the local ROCm install via "rocm-sdk targets" (TheRock); it
+        # prints the gfx IDs the SDK was built for as a Python-style list, e.g.
+        # ['gfx1100', 'gfx1101']. Extract the gfx tokens regardless of quoting or
+        # separators, and fall back to a portable default set of validated parts.
+        set(_hip_archs "")
+        if(ROCM_SDK_EXECUTABLE)
+            execute_process(
+                COMMAND "${ROCM_SDK_EXECUTABLE}" targets
+                OUTPUT_VARIABLE _rocm_sdk_targets
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                ERROR_QUIET
+                RESULT_VARIABLE _rocm_sdk_targets_result)
+            if(_rocm_sdk_targets_result EQUAL 0)
+                string(REGEX MATCHALL "gfx[0-9a-fA-F]+" _hip_archs "${_rocm_sdk_targets}")
+            endif()
+        endif()
+        if(NOT _hip_archs)
+            set(_hip_archs "gfx90a;gfx942;gfx1100")
+        endif()
+        set(CMAKE_HIP_ARCHITECTURES "${_hip_archs}" CACHE STRING
+            "AMD GPU architectures to compile HIP code for" FORCE)
+    endif()
+    list(APPEND COLMAP_COMPILE_DEFINITIONS COLMAP_HIP_ENABLED)
 endif()
 
 if(CGAL_ENABLED)
@@ -328,10 +486,17 @@ if(ONNX_ENABLED)
 
         message(STATUS "Configuring onnxruntime...")
 
-        set(ONNX_VERSION "1.24.4")
-        # ONNX Runtime >= 1.22 GPU binaries are built with CUDA >= 12
-        if(ONNX_VERSION VERSION_GREATER_EQUAL "1.22"
-           AND CUDA_ENABLED AND CUDA_FOUND AND CUDAToolkit_VERSION VERSION_LESS "12.0")
+        set(ONNX_VERSION "1.32.0")
+        # Upstream ONNX Runtime release archives are no longer available on GitHub, so
+        # COLMAP mirrors them in its own GitHub release. The archives are repackaged
+        # from Microsoft's official NuGet packages (see the release notes for details),
+        # following the layout of the former upstream release archives.
+        set(_onnx_base_url
+            "https://github.com/colmap/colmap/releases/download/deps-onnxruntime-v${ONNX_VERSION}")
+        # ONNX Runtime ships separate GPU binaries per CUDA major version
+        # (gpu_cuda12 / gpu_cuda13). We consume the CUDA 12 build below, so CUDA
+        # >= 12 is required for the GPU execution provider.
+        if(CUDA_ENABLED AND CUDA_FOUND AND CUDAToolkit_VERSION VERSION_LESS "12.0")
             message(WARNING
                 "ONNX Runtime ${ONNX_VERSION} GPU binary is built with CUDA >= 12, "
                 "but CUDA ${CUDAToolkit_VERSION} was detected. The ONNX Runtime CUDA "
@@ -347,44 +512,54 @@ if(ONNX_ENABLED)
             endif()
             if(_COLMAP_MACOS_ARCH STREQUAL "x86_64")
                 message(FATAL_ERROR "x86_64 is not supported for onnxruntime")
-            else()
-                FetchContent_Declare(onnxruntime
-                    URL https://github.com/microsoft/onnxruntime/releases/download/v${ONNX_VERSION}/onnxruntime-osx-arm64-${ONNX_VERSION}.tgz
-                    URL_HASH SHA256=93787795f47e1eee369182e43ed51b9e5da0878ab0346aecf4258979b8bba989
-                    ${_fetch_content_declare_args}
-                )
             endif()
+            set(_onnx_archive "onnxruntime-osx-arm64-${ONNX_VERSION}.tgz")
+            set(_onnx_sha256 "f4c693ad2d149b3f1b9d32ff82a481017a3c50a57e2a65f30bd2d631b45433c5")
         elseif(IS_LINUX)
             if(IS_ARM64)
-                FetchContent_Declare(onnxruntime
-                    URL https://github.com/microsoft/onnxruntime/releases/download/v${ONNX_VERSION}/onnxruntime-linux-aarch64-${ONNX_VERSION}.tgz
-                    URL_HASH SHA256=866109a9248d057671a039b9d725be4bd86888e3754140e6701ec621be9d4d7e
-                    ${_fetch_content_declare_args}
-                )
+                set(_onnx_archive "onnxruntime-linux-aarch64-${ONNX_VERSION}.tgz")
+                set(_onnx_sha256 "19eca8c4a541089421e29d8b4818a631c615ec484ca7a41591b32ddfe276bf58")
+            elseif(CUDA_ENABLED)
+                set(_onnx_archive "onnxruntime-linux-x64-gpu_cuda12-${ONNX_VERSION}.tgz")
+                set(_onnx_sha256 "f87f984fa2d10052b9933fbd37ca465836167a6e4452d219e24e44def720324f")
             else()
-                if(CUDA_ENABLED)
-                    FetchContent_Declare(onnxruntime
-                        URL https://github.com/microsoft/onnxruntime/releases/download/v${ONNX_VERSION}/onnxruntime-linux-x64-gpu-${ONNX_VERSION}.tgz
-                        URL_HASH SHA256=c5f804ff5d239b436fa59e9f2fb288a39f7eb9552f6a636c8b71e792e91a8808
-                        ${_fetch_content_declare_args}
-                    )
-                else()
-                    FetchContent_Declare(onnxruntime
-                        URL https://github.com/microsoft/onnxruntime/releases/download/v${ONNX_VERSION}/onnxruntime-linux-x64-${ONNX_VERSION}.tgz
-                        URL_HASH SHA256=3a211fbea252c1e66290658f1b735b772056149f28321e71c308942cdb54b747
-                        ${_fetch_content_declare_args}
-                    )
-                endif()
+                set(_onnx_archive "onnxruntime-linux-x64-${ONNX_VERSION}.tgz")
+                set(_onnx_sha256 "b7fa2a77d6781ebc9aca9efd90fd8efe7729fbefd3f484a9ba9a09f22ac4cc38")
             endif()
         elseif(IS_WINDOWS)
-            FetchContent_Declare(onnxruntime
-                URL https://github.com/microsoft/onnxruntime/releases/download/v${ONNX_VERSION}/onnxruntime-win-x64-gpu-${ONNX_VERSION}.zip
-                URL_HASH SHA256=ef3337a0b8184eb8beec310f7c83bd50376b3eefc43aab84ac8e452f6987df0a
-                ${_fetch_content_declare_args}
-            )
+            if(CUDA_ENABLED)
+                set(_onnx_archive "onnxruntime-win-x64-gpu_cuda12-${ONNX_VERSION}.zip")
+                set(_onnx_sha256 "1a0fd941cb36410eb2dd33afd2132012b16aeb912890430de53bdf533e44f47d")
+            else()
+                set(_onnx_archive "onnxruntime-win-x64-${ONNX_VERSION}.zip")
+                set(_onnx_sha256 "5fcb4251a7ab1fd5b9550f3f70985c05eec02927343a3a937d5a78fd7fea5c9d")
+            endif()
         endif()
 
+        FetchContent_Declare(onnxruntime
+            URL ${_onnx_base_url}/${_onnx_archive}
+            URL_HASH SHA256=${_onnx_sha256}
+            ${_fetch_content_declare_args}
+        )
         FetchContent_MakeAvailable(onnxruntime)
+
+        # The headers, libraries, and CMake configs are staged into the binary
+        # directory once. Re-stage them whenever the archive changes, so that
+        # existing build directories (or cached FetchContent directories) do not
+        # keep using stale files from a previous version.
+        set(_onnx_stamp_file ${onnxruntime_BINARY_DIR}/colmap_onnxruntime_archive.txt)
+        set(_onnx_stamp "${_onnx_archive} ${_onnx_sha256}")
+        set(_onnx_prev_stamp "")
+        if(EXISTS ${_onnx_stamp_file})
+            file(READ ${_onnx_stamp_file} _onnx_prev_stamp)
+        endif()
+        if(NOT _onnx_prev_stamp STREQUAL _onnx_stamp)
+            file(REMOVE_RECURSE
+                ${onnxruntime_BINARY_DIR}/include
+                ${onnxruntime_BINARY_DIR}/lib
+                ${onnxruntime_BINARY_DIR}/lib64
+                ${onnxruntime_BINARY_DIR}/share)
+        endif()
 
         set(ONNX_INCLUDE_DIR ${onnxruntime_BINARY_DIR}/include/onnxruntime)
         if(NOT EXISTS ${ONNX_INCLUDE_DIR})
@@ -403,21 +578,24 @@ if(ONNX_ENABLED)
             if(NOT EXISTS ${ONNX_DATA_DIR})
                 file(MAKE_DIRECTORY ${ONNX_DATA_DIR})
                 file(COPY ${onnxruntime_SOURCE_DIR}/lib/cmake/onnxruntime/ DESTINATION ${ONNX_DATA_DIR}/cmake/)
-                file(REMOVE_RECURSE ${onnxruntime_SOURCE_DIR}/lib/cmake)
-                # The downloaded cmake configs may reference lib64/ (e.g. on Linux x64),
-                # but the actual install directory depends on CMAKE_INSTALL_LIBDIR
-                # (lib/ or lib64/ depending on the distro). Patch the configs to match.
-                if(IS_LINUX AND NOT IS_ARM64)
+                # The archived cmake configs reference lib/, but the actual install
+                # directory depends on CMAKE_INSTALL_LIBDIR (lib/ or lib64/ depending
+                # on the distro). Patch the configs to match.
+                if(NOT CMAKE_INSTALL_LIBDIR STREQUAL "lib")
                     file(GLOB _onnx_cmake_configs "${ONNX_DATA_DIR}/cmake/*.cmake")
                     foreach(_config_file ${_onnx_cmake_configs})
                         file(READ "${_config_file}" _config_content)
-                        string(REPLACE "/lib64/" "/${CMAKE_INSTALL_LIBDIR}/" _config_content "${_config_content}")
+                        string(REPLACE
+                            "\${_IMPORT_PREFIX}/lib/"
+                            "\${_IMPORT_PREFIX}/${CMAKE_INSTALL_LIBDIR}/"
+                            _config_content "${_config_content}")
                         file(WRITE "${_config_file}" "${_config_content}")
                     endforeach()
                 endif()
             endif()
             set(onnxruntime_CONFIG_DIR_HINTS ${ONNX_DATA_DIR}/cmake CACHE PATH "ONNX Runtime config directory hints")
         endif()
+        file(WRITE ${_onnx_stamp_file} "${_onnx_stamp}")
 
         set(onnxruntime_INCLUDE_DIR_HINTS ${onnxruntime_BINARY_DIR}/include CACHE PATH "ONNX Runtime include directory hints")
         set(onnxruntime_LIBRARY_DIR_HINTS ${onnxruntime_BINARY_DIR}/lib CACHE PATH "ONNX Runtime library directory hints")
@@ -427,16 +605,11 @@ if(ONNX_ENABLED)
         if(IS_WINDOWS)
             # On Windows, selectively install Libs to lib/. Always install core Libs.
             # For not supporting TensorRT/ROCM/etc. as a runtime, so not installing it intentionally.
+            # The CUDA provider is loaded at runtime by onnxruntime, so only its DLL is needed.
             install(FILES
                 "${onnxruntime_LIB_DIR}/onnxruntime.lib"
                 "${onnxruntime_LIB_DIR}/onnxruntime_providers_shared.lib"
                 TYPE LIB)
-            # Only install CUDA provider Lib if CUDA is enabled.
-            if(CUDA_ENABLED)
-                install(FILES
-                    "${onnxruntime_LIB_DIR}/onnxruntime_providers_cuda.lib"
-                    TYPE LIB)
-            endif()
             # On Windows, selectively install DLLs to bin/. Always install core DLLs.
             # For not supporting TensorRT/ROCM/etc. as a runtime, so not installing it intentionally.
             install(FILES
@@ -490,6 +663,14 @@ endif()
 if(TARGET onnxruntime::onnxruntime)
     list(APPEND COLMAP_COMPILE_DEFINITIONS COLMAP_ONNX_ENABLED)
     message(STATUS "Enabling ONNX support")
+    # The prebuilt macOS onnxruntime binaries ship with the CoreML execution
+    # provider, which accelerates ONNX inference on the GPU / Apple Neural
+    # Engine. Enable it as the GPU backend on Apple platforms (CUDA is
+    # unavailable there).
+    if(IS_MACOS)
+        list(APPEND COLMAP_COMPILE_DEFINITIONS COLMAP_COREML_ENABLED)
+        message(STATUS "Enabling ONNX CoreML execution provider")
+    endif()
 endif()
 
 if(GUI_ENABLED)
@@ -557,8 +738,8 @@ else()
 endif()
 
 set(GPU_ENABLED OFF)
-if(OPENGL_ENABLED OR CUDA_ENABLED)
+if(OPENGL_ENABLED OR CUDA_ENABLED OR HIP_ENABLED)
     list(APPEND COLMAP_COMPILE_DEFINITIONS COLMAP_GPU_ENABLED)
-    message(STATUS "Enabling GPU support (OpenGL: ${OPENGL_ENABLED}, CUDA: ${CUDA_ENABLED})")
+    message(STATUS "Enabling GPU support (OpenGL: ${OPENGL_ENABLED}, CUDA: ${CUDA_ENABLED}, HIP: ${HIP_ENABLED})")
     set(GPU_ENABLED ON)
 endif()

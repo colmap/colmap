@@ -1,35 +1,11 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/scene/correspondence_graph.h"
 
 #include "colmap/geometry/rigid3_matchers.h"
+#include "colmap/math/random_eigen.h"
+
+#include <stdexcept>
 
 #include <gtest/gtest.h>
 
@@ -85,7 +61,7 @@ TEST_P(CorrespondenceGraphFinalizeTest, TwoView) {
   EXPECT_EQ(correspondence_graph.NumImages(), 2);
   TwoViewGeometry two_view_geometry01;
   two_view_geometry01.cam2_from_cam1 =
-      Rigid3d(Eigen::Quaterniond::UnitRandom(), Eigen::Vector3d::Random());
+      Rigid3d(RandomEigenQuaterniond(), RandomEigenVectord<3>());
   two_view_geometry01.inlier_matches = {
       {0, 0},
       {1, 2},
@@ -339,6 +315,22 @@ TEST(CorrespondenceGraph, Duplicate) {
   EXPECT_EQ(correspondence_graph.NumMatchesBetweenAllImages().at(pair_id), 4);
 }
 
+TEST(CorrespondenceGraph, DuplicateImagePair) {
+  CorrespondenceGraph correspondence_graph;
+  correspondence_graph.AddImage(0, 10);
+  correspondence_graph.AddImage(1, 10);
+  TwoViewGeometry two_view_geometry;
+  two_view_geometry.inlier_matches = {{0, 0}, {1, 1}};
+  correspondence_graph.AddTwoViewGeometry(0, 1, two_view_geometry);
+  EXPECT_THROW(correspondence_graph.AddTwoViewGeometry(0, 1, two_view_geometry),
+               std::invalid_argument);
+  EXPECT_THROW(correspondence_graph.AddTwoViewGeometry(1, 0, two_view_geometry),
+               std::invalid_argument);
+  EXPECT_EQ(correspondence_graph.NumCorrespondencesForImage(0), 2);
+  EXPECT_EQ(correspondence_graph.NumCorrespondencesForImage(1), 2);
+  EXPECT_EQ(correspondence_graph.NumMatchesBetweenImages(0, 1), 2);
+}
+
 TEST(CorrespondenceGraph, UpdateTwoViewGeometry) {
   CorrespondenceGraph correspondence_graph;
   correspondence_graph.AddImage(0, 10);
@@ -358,7 +350,7 @@ TEST(CorrespondenceGraph, UpdateTwoViewGeometry) {
   // Update with a decomposed relative pose.
   TwoViewGeometry updated = extracted;
   updated.cam2_from_cam1 =
-      Rigid3d(Eigen::Quaterniond::UnitRandom(), Eigen::Vector3d::Random());
+      Rigid3d(RandomEigenQuaterniond(), RandomEigenVectord<3>());
   correspondence_graph.UpdateTwoViewGeometry(0, 1, updated);
 
   // Verify the updated geometry is returned.
@@ -387,8 +379,8 @@ TEST(CorrespondenceGraph, UpdateTwoViewGeometrySwapped) {
   correspondence_graph.Finalize();
 
   // Update using the swapped order (1, 0).
-  const Rigid3d cam1_from_cam0(Eigen::Quaterniond::UnitRandom(),
-                               Eigen::Vector3d::Random());
+  const Rigid3d cam1_from_cam0(RandomEigenQuaterniond(),
+                               RandomEigenVectord<3>());
   TwoViewGeometry updated;
   updated.config = TwoViewGeometry::CALIBRATED;
   updated.cam2_from_cam1 = cam1_from_cam0;

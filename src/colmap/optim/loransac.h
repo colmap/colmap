@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #pragma once
 
@@ -37,7 +10,9 @@
 
 #include <atomic>
 #include <cfloat>
+#include <mutex>
 #include <optional>
+#include <type_traits>
 #include <vector>
 
 #ifdef _OPENMP
@@ -45,6 +20,26 @@
 #endif
 
 namespace colmap {
+
+namespace internal {
+
+// Detects whether a local estimator provides a Refine method that takes an
+// initial model: `Refine(X, Y, initial_model, models)`. If so, LO-RANSAC passes
+// the current best model as the initial value for the local optimization (e.g.
+// a nonlinear refiner that starts from the current model). Estimators without a
+// Refine method use `Estimate(X, Y, models)` and are unaffected.
+template <typename Estimator, typename = void>
+struct SupportsRefineWithInitialModel : std::false_type {};
+
+template <typename Estimator>
+struct SupportsRefineWithInitialModel<
+    Estimator,
+    std::void_t<decltype(std::declval<Estimator&>().Refine(
+        std::declval<const std::vector<typename Estimator::X_t>&>(),
+        std::declval<const std::vector<typename Estimator::Y_t>&>(),
+        std::declval<typename Estimator::M_t*>()))>> : std::true_type {};
+
+}  // namespace internal
 
 // Implementation of LO-RANSAC (Locally Optimized RANSAC).
 //
@@ -134,14 +129,23 @@ LORANSAC<Estimator, LocalEstimator, SupportMeasurer, Sampler>::Estimate(
 
   [[maybe_unused]] const int num_threads =
       GetEffectiveNumThreads(options_.num_threads);
-  if constexpr (!std::is_same_v<Sampler, RandomSampler>) {
+  if constexpr (!is_parallel_safe_sampler<Sampler>::value) {
     THROW_CHECK_EQ(num_threads, 1)
-        << "Parallel LORANSAC only supports RandomSampler";
+        << "Parallel LORANSAC only supports parallel-safe samplers";
   }
 
   std::atomic<size_t> trial_counter(0);
   std::atomic<size_t> dyn_max_num_trials(max_num_trials);
   std::atomic<bool> abort_flag(false);
+
+  // Guards updates to the shared best model/support in the parallel case. We
+  // deliberately avoid `#pragma omp critical`, which maps to a single
+  // process-global lock and would serialize concurrent single-threaded RANSAC
+  // calls (e.g. during multi-threaded geometric verification, where many
+  // matches are estimated in parallel with num_threads == 1). A per-call mutex
+  // is only contended among this call's own threads and is not even locked in
+  // the serial case.
+  std::mutex best_mutex;
 
 // This creates a parallel region that runs with num_threads threads (or
 // serially when num_threads == 1 via the if-clause). Without OpenMP, the
@@ -152,7 +156,9 @@ LORANSAC<Estimator, LocalEstimator, SupportMeasurer, Sampler>::Estimate(
   {
     // Per-thread copies of mutable objects. Each thread needs its own sampler
     // (see random_sampler.h) and its own estimator/support_measurer instances.
-    Sampler thread_sampler(Estimator::kMinNumSamples);
+    // The sampler is copied from the provided instance so that samplers
+    // carrying estimation-specific state (e.g. group labels) propagate it.
+    Sampler thread_sampler = sampler;
     thread_sampler.Initialize(num_samples);
     Estimator thread_estimator = estimator;
     LocalEstimator thread_local_estimator = local_estimator;
@@ -186,6 +192,11 @@ LORANSAC<Estimator, LocalEstimator, SupportMeasurer, Sampler>::Estimate(
           trial_counter.fetch_add(1, std::memory_order_relaxed);
       if (curr_thread_trial >= max_num_trials ||
           abort_flag.load(std::memory_order_relaxed)) {
+        // Undo the reservation, so that trial_counter counts only the
+        // trials that pass the checks above. A reused index fails the
+        // gate again: the abort flag is never cleared, and a budget
+        // failure means max_num_trials was already reached.
+        trial_counter.fetch_sub(1, std::memory_order_relaxed);
         break;
       }
 
@@ -207,10 +218,11 @@ LORANSAC<Estimator, LocalEstimator, SupportMeasurer, Sampler>::Estimate(
         // case, multiple threads may pass this check concurrently — the
         // authoritative update below re-checks under the same lock.
         bool is_better = false;
-#ifdef _OPENMP
-#pragma omp critical
-#endif
         {
+          std::unique_lock<std::mutex> lock(best_mutex, std::defer_lock);
+          if (num_threads > 1) {
+            lock.lock();
+          }
           is_better =
               thread_support_measurer.IsLeftBetter(support, best_support);
         }
@@ -241,9 +253,27 @@ LORANSAC<Estimator, LocalEstimator, SupportMeasurer, Sampler>::Estimate(
                 }
               }
 
+              // With support measures such as MSAC, a better model can have
+              // fewer inliers. Stop recursive refinement if the updated
+              // inlier set is too small for the local estimator.
+              if (X_inlier.size() < LocalEstimator::kMinNumSamples) {
+                break;
+              }
+
               local_models.clear();
-              thread_local_estimator.Estimate(
-                  X_inlier, Y_inlier, &local_models);
+              if constexpr (internal::SupportsRefineWithInitialModel<
+                                LocalEstimator>::value) {
+                // Initialize the local optimization with the current best model
+                // and refine it in place.
+                typename LocalEstimator::M_t refined_model = *local_best_model;
+                if (thread_local_estimator.Refine(
+                        X_inlier, Y_inlier, &refined_model)) {
+                  local_models.push_back(refined_model);
+                }
+              } else {
+                thread_local_estimator.Estimate(
+                    X_inlier, Y_inlier, &local_models);
+              }
 
               bool improved_support = false;
               for (const auto& local_model : local_models) {
@@ -276,10 +306,11 @@ LORANSAC<Estimator, LocalEstimator, SupportMeasurer, Sampler>::Estimate(
           }
 
           // Commit local optimization result to global best under lock.
-#ifdef _OPENMP
-#pragma omp critical
-#endif
           {
+            std::unique_lock<std::mutex> lock(best_mutex, std::defer_lock);
+            if (num_threads > 1) {
+              lock.lock();
+            }
             if (thread_support_measurer.IsLeftBetter(local_best_support,
                                                      best_support)) {
               best_support = local_best_support;

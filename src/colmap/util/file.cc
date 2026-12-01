@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/util/file.h"
 
@@ -74,9 +47,11 @@ bool HasFileExtension(const std::filesystem::path& file_name,
                       const std::string& ext) {
   THROW_CHECK(!ext.empty());
   THROW_CHECK_EQ(ext.at(0), '.');
+  std::string file_ext_lower = file_name.extension().string();
+  StringToLower(&file_ext_lower);
   std::string ext_lower = ext;
   StringToLower(&ext_lower);
-  return file_name.extension() == ext_lower;
+  return file_ext_lower == ext_lower;
 }
 
 std::filesystem::path AddFileExtension(std::filesystem::path path,
@@ -88,22 +63,17 @@ std::filesystem::path AddFileExtension(std::filesystem::path path,
 void SplitFileExtension(const std::string& path,
                         std::string* root,
                         std::string* ext) {
-  const auto parts = StringSplit(path, ".");
-  THROW_CHECK_GT(parts.size(), 0);
-  if (parts.size() == 1) {
-    *root = parts[0];
+  const size_t filename_start =
+      path.size() - std::filesystem::path(path).filename().string().size();
+  const size_t extension_start = path.find_last_of('.');
+  if (extension_start == std::string::npos ||
+      extension_start < filename_start) {
+    *root = path;
     *ext = "";
   } else {
-    *root = "";
-    for (size_t i = 0; i < parts.size() - 1; ++i) {
-      *root += parts[i] + ".";
-    }
-    *root = root->substr(0, root->length() - 1);
-    if (parts.back() == "") {
-      *ext = "";
-    } else {
-      *ext = "." + parts.back();
-    }
+    *root = path.substr(0, extension_start);
+    *ext =
+        extension_start + 1 == path.size() ? "" : path.substr(extension_start);
   }
 }
 
@@ -118,7 +88,8 @@ void FileCopy(const std::filesystem::path& src_path,
       std::filesystem::create_hard_link(src_path, dst_path);
       break;
     case FileCopyType::SOFT_LINK:
-      std::filesystem::create_symlink(src_path, dst_path);
+      std::filesystem::create_symlink(std::filesystem::absolute(src_path),
+                                      dst_path);
       break;
   }
 }
@@ -200,8 +171,6 @@ std::vector<std::filesystem::path> GetDirList(
   return dir_list;
 }
 
-namespace {
-
 std::optional<std::string> GetEnvSafe(const char* key) {
 #ifdef _MSC_VER
   size_t size = 0;
@@ -233,8 +202,6 @@ std::optional<std::string> GetEnvSafe(const char* key) {
   return std::nullopt;
 #endif
 }
-
-}  // namespace
 
 std::optional<std::filesystem::path> HomeDir() {
 #ifdef _MSC_VER
@@ -279,6 +246,8 @@ void WriteBinaryBlob(const std::filesystem::path& path,
   std::ofstream file(path, std::ios::binary);
   THROW_CHECK_FILE_OPEN(file, path);
   file.write(data.begin(), data.size());
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write binary blob to " << path;
 }
 
 std::vector<std::string> ReadTextFileLines(const std::filesystem::path& path) {
@@ -490,26 +459,30 @@ std::string DownloadAndCacheFile(const std::string& uri) {
 
   if (!std::filesystem::exists(download_cache_dir)) {
     VLOG(2) << "Creating download cache directory: " << download_cache_dir;
-    THROW_CHECK(std::filesystem::create_directories(download_cache_dir));
+    THROW_CHECK(std::filesystem::create_directories(download_cache_dir) ||
+                std::filesystem::is_directory(download_cache_dir));
   }
 
   const auto path = download_cache_dir / (sha256 + "-" + name);
 
   if (std::filesystem::exists(path)) {
-    VLOG(2) << "File already downloaded. Skipping download.";
     std::vector<char> blob;
     ReadBinaryBlob(path.string(), &blob);
-    THROW_CHECK_EQ(ComputeSHA256({blob.data(), blob.size()}), sha256)
-        << "The cached file does not match the expected SHA256";
-  } else {
-    LOG(INFO) << "Downloading file from: " << url;
-    const std::optional<std::string> blob = DownloadFile(url);
-    THROW_CHECK(blob.has_value()) << "Failed to download file";
-    THROW_CHECK_EQ(ComputeSHA256({blob->data(), blob->size()}), sha256)
-        << "The downloaded file does not match the expected SHA256";
-    LOG(INFO) << "Caching file at: " << path;
-    WriteBinaryBlob(path.string(), {blob->data(), blob->size()});
+    if (ComputeSHA256({blob.data(), blob.size()}) == sha256) {
+      VLOG(2) << "File already downloaded. Skipping download.";
+      return path.string();
+    }
+    LOG(WARNING) << "Cached file does not match the expected SHA256. "
+                 << "Re-downloading: " << path;
   }
+
+  LOG(INFO) << "Downloading file from: " << url;
+  const std::optional<std::string> blob = DownloadFile(url);
+  THROW_CHECK(blob.has_value()) << "Failed to download file";
+  THROW_CHECK_EQ(ComputeSHA256({blob->data(), blob->size()}), sha256)
+      << "The downloaded file does not match the expected SHA256";
+  LOG(INFO) << "Caching file at: " << path;
+  WriteBinaryBlob(path.string(), {blob->data(), blob->size()});
 
   return path.string();
 }

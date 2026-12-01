@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/controllers/base_option_manager.h"
 
@@ -290,25 +263,116 @@ TEST(BaseOptionManager, ParseWithProjectPath) {
   const auto config_path = test_dir / "config.ini";
   CreateDirIfNotExists(test_dir / "images");
 
-  // Create and write a config file
-  BaseOptionManager options_write;
-  options_write.AddDatabaseOptions();
-  options_write.AddImageOptions();
+  auto make_options = [](int* int_opt, TestEnumType* enum_opt) {
+    BaseOptionManager opts;
+    opts.AddDatabaseOptions();
+    opts.AddImageOptions();
+    opts.AddDefaultOption("int_option", int_opt);
+    opts.AddDefaultEnumOption(
+        "enum_option", enum_opt, TestEnumTypeToString, TestEnumTypeFromString);
+    return opts;
+  };
+  auto parse_args = [](BaseOptionManager& opts, std::vector<std::string> args) {
+    std::vector<char*> argv;
+    argv.reserve(args.size());
+    for (auto& arg : args) {
+      argv.push_back(arg.data());
+    }
+    return opts.Parse(argv.size(), argv.data());
+  };
 
+  int int_write = 42;
+  TestEnumType enum_write = TestEnumType::VALUE_B;
+  BaseOptionManager options_write = make_options(&int_write, &enum_write);
   *options_write.database_path = test_dir / "database.db";
   *options_write.image_path = test_dir / "images";
   options_write.Write(config_path);
 
-  // Parse using project_path
+  // Parse using project_path alone.
+  int int_read = 0;
+  TestEnumType enum_read = TestEnumType::VALUE_A;
+  BaseOptionManager options = make_options(&int_read, &enum_read);
+  ASSERT_TRUE(
+      parse_args(options, {"colmap", "--project_path", config_path.string()}));
+  EXPECT_EQ(*options.database_path, *options_write.database_path);
+  EXPECT_EQ(*options.image_path, *options_write.image_path);
+  EXPECT_EQ(int_read, 42);
+  EXPECT_EQ(enum_read, TestEnumType::VALUE_B);
+
+  // Command-line flags override project-file values (including overriding an
+  // invalid project-file path and resetting an option to its C++ default).
+  *options_write.database_path = test_dir / "missing_dir" / "config.db";
+  options_write.Write(config_path);
+
+  int int_override = 0;
+  TestEnumType enum_override = TestEnumType::VALUE_A;
+  BaseOptionManager options_override =
+      make_options(&int_override, &enum_override);
+  const auto cli_database_path = test_dir / "command_line.db";
+  ASSERT_TRUE(parse_args(options_override,
+                         {"colmap",
+                          "--project_path",
+                          config_path.string(),
+                          "--database_path",
+                          cli_database_path.string(),
+                          "--enum_option",
+                          "VALUE_A"}));
+  EXPECT_EQ(*options_override.database_path, cli_database_path);
+  EXPECT_EQ(*options_override.image_path, *options_write.image_path);
+  EXPECT_EQ(int_override, 42);
+  EXPECT_EQ(enum_override, TestEnumType::VALUE_A);
+}
+
+TEST(BaseOptionManager, ParseWithProjectPathSplitOptions) {
+  const auto test_dir = CreateTestDir();
+  const auto config_path = test_dir / "config.ini";
+  CreateDirIfNotExists(test_dir / "images");
+
+  // The project file provides only image_path. The required database_path
+  // is supplied on the command line instead, and int_option appears only
+  // on the command line. Both must be applied by the single merged parse.
+  std::ofstream file(config_path);
+  file << "image_path=" << (test_dir / "images").string() << "\n";
+  file.close();
+
+  int int_option = 0;
+  BaseOptionManager options;
+  options.AddDatabaseOptions();
+  options.AddImageOptions();
+  options.AddDefaultOption("int_option", &int_option);
+
+  const auto cli_database_path = test_dir / "command_line.db";
+  std::vector<std::string> args = {
+      "colmap",
+      "--project_path",
+      config_path.string(),
+      "--database_path",
+      cli_database_path.string(),
+      "--int_option",
+      "7",
+  };
+
+  std::vector<char*> argv;
+  argv.reserve(args.size());
+  for (auto& arg : args) {
+    argv.push_back(arg.data());
+  }
+
+  ASSERT_TRUE(options.Parse(argv.size(), argv.data()));
+  EXPECT_EQ(*options.database_path, cli_database_path);
+  EXPECT_EQ(*options.image_path, test_dir / "images");
+  EXPECT_EQ(int_option, 7);
+}
+
+TEST(BaseOptionManager, ParseWithMissingProjectPathFails) {
+  const auto test_dir = CreateTestDir();
+
   BaseOptionManager options;
   options.AddDatabaseOptions();
   options.AddImageOptions();
 
   const std::vector<std::string> args = {
-      "colmap",
-      "--project_path",
-      config_path.string(),
-  };
+      "colmap", "--project_path", (test_dir / "missing.ini").string()};
 
   std::vector<char*> argv;
   argv.reserve(args.size());
@@ -316,11 +380,7 @@ TEST(BaseOptionManager, ParseWithProjectPath) {
     argv.push_back(const_cast<char*>(arg.c_str()));
   }
 
-  EXPECT_TRUE(options.Parse(argv.size(), argv.data()));
-
-  // Verify values were loaded from config file
-  EXPECT_EQ(*options.database_path, *options_write.database_path);
-  EXPECT_EQ(*options.image_path, *options_write.image_path);
+  EXPECT_FALSE(options.Parse(argv.size(), argv.data()));
 }
 
 TEST(BaseOptionManager, ParseEmptyArguments) {

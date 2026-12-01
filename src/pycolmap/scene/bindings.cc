@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "pycolmap/scene/types.h"
 
 #include <pybind11/pybind11.h>
@@ -32,6 +34,7 @@ void BindReconstruction(py::module& m);
 void BindReconstructionManager(py::module& m);
 void BindSynthetic(py::module& m);
 void BindTrack(py::module& m);
+void BindImu(py::module& m);
 void BindPoseGraph(py::module& m);
 
 void BindScene(py::module& m) {
@@ -45,4 +48,5 @@ void BindScene(py::module& m) {
   BindSceneRig(m);
   BindSynthetic(m);
   BindPoseGraph(m);
+  BindImu(m);
 }

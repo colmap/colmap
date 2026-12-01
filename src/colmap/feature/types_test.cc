@@ -1,35 +1,9 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/feature/types.h"
 
 #include "colmap/math/math.h"
+#include "colmap/util/eigen_matchers.h"
 
 #include <gtest/gtest.h>
 
@@ -201,17 +175,40 @@ TEST(FeatureKeypoints, Nominal) {
   EXPECT_EQ(keypoint.x, 2.0f);
   EXPECT_EQ(keypoint.y, 2.0f);
   EXPECT_NEAR(keypoint.a11, 0.0f, 1e-6);
-  EXPECT_NEAR(keypoint.a12, -2.12132025f, 1e-6);
-  EXPECT_NEAR(keypoint.a21, 4.0f, 1e-6);
+  EXPECT_NEAR(keypoint.a12, -4.2426405f, 1e-6);
+  EXPECT_NEAR(keypoint.a21, 2.0f, 1e-6);
   EXPECT_NEAR(keypoint.a22, -2.12132025f, 1e-6);
-  EXPECT_NEAR(keypoint.ComputeScale(), 3.5f, 1e-6);
-  EXPECT_NEAR(keypoint.ComputeScaleX() - 2, 2.0f, 1e-6);
-  EXPECT_NEAR(keypoint.ComputeScaleY(), 3.0f, 1e-6);
+  EXPECT_NEAR(keypoint.ComputeScale(), (2.0f + std::sqrt(22.5f)) / 2, 1e-6);
+  EXPECT_NEAR(keypoint.ComputeScaleX(), 2.0f, 1e-6);
+  EXPECT_NEAR(keypoint.ComputeScaleY(), std::sqrt(22.5f), 1e-6);
   EXPECT_NEAR(keypoint.ComputeOrientation(), M_PI / 2, 1e-6);
-  EXPECT_NEAR(keypoint.ComputeShear(), M_PI / 4, 1e-6);
+  EXPECT_NEAR(keypoint.ComputeShear(), std::atan(0.5f), 1e-6);
 
   EXPECT_EQ(keypoint, keypoint);
   EXPECT_NE(keypoint, FeatureKeypoint(1, 2, 1, 0));
+}
+
+TEST(FeatureKeypoint, RescaleImageCoordinates) {
+  for (const float orientation : {0.0f, 0.5f, 1.5f}) {
+    for (const Eigen::Vector2f& scale :
+         {Eigen::Vector2f(2, 3),
+          Eigen::Vector2f(0.5f, 2),
+          Eigen::Vector2f(4031.0f / 2048, 3023.0f / 1536)}) {
+      auto keypoint =
+          FeatureKeypoint::FromShapeParameters(10, 20, 2, 3, orientation, 0.2f);
+      Eigen::Matrix2f shape;
+      shape << keypoint.a11, keypoint.a12, keypoint.a21, keypoint.a22;
+      const Eigen::Vector2f point(2.0f, 2.0f);
+      // A frame maps patch coordinates into image coordinates before resizing.
+      const Eigen::Vector2f expected =
+          scale.asDiagonal() * (shape * point + Eigen::Vector2f(10, 20));
+      keypoint.Rescale(scale.x(), scale.y());
+      shape << keypoint.a11, keypoint.a12, keypoint.a21, keypoint.a22;
+      const Eigen::Vector2f actual =
+          shape * point + Eigen::Vector2f(keypoint.x, keypoint.y);
+      EXPECT_THAT(actual, EigenMatrixNear(expected, 1e-6));
+    }
+  }
 }
 
 TEST(FeatureKeypoint, Rot90) {

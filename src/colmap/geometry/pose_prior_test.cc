@@ -1,34 +1,11 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/geometry/pose_prior.h"
 
+#include "colmap/geometry/gps.h"
+#include "colmap/util/eigen_matchers.h"
+
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 namespace colmap {
@@ -120,6 +97,89 @@ TEST(PosePrior, ComputeRot90FromGravity) {
   EXPECT_EQ(ComputeRot90FromGravity(gravity), 0);
   gravity = Eigen::Vector3d(0.99, -0.01, 0.1);
   EXPECT_EQ(ComputeRot90FromGravity(gravity), 3);
+}
+
+TEST(PosePrior, ConvertPosePriorsToENU) {
+  std::vector<PosePrior> empty_priors;
+  ConvertPosePriorsToENU(empty_priors);
+  EXPECT_TRUE(empty_priors.empty());
+
+  // Gravity-only and already-Cartesian priors are left unchanged.
+  PosePrior gravity_only_prior;
+  gravity_only_prior.gravity = Eigen::Vector3d(0, 1, 0);
+  PosePrior cartesian_prior;
+  cartesian_prior.position = Eigen::Vector3d(1, 2, 3);
+  cartesian_prior.coordinate_system = PosePrior::CoordinateSystem::CARTESIAN;
+  std::vector<PosePrior> non_gps_priors = {gravity_only_prior, cartesian_prior};
+  ConvertPosePriorsToENU(non_gps_priors);
+  EXPECT_EQ(non_gps_priors[0], gravity_only_prior);
+  EXPECT_EQ(non_gps_priors[1], cartesian_prior);
+
+  // Mixed WGS84 + gravity-only (UNDEFINED, NaN position) priors convert only
+  // the WGS84 entries and preserve gravity-only entries intact.
+  PosePrior gps_prior1;
+  gps_prior1.position = Eigen::Vector3d(47.3769, 8.5417, 408.0);
+  gps_prior1.coordinate_system = PosePrior::CoordinateSystem::WGS84;
+  gps_prior1.gravity = Eigen::Vector3d(0, 1, 0);
+  PosePrior gps_prior2;
+  gps_prior2.position = Eigen::Vector3d(47.3779, 8.5427, 418.0);
+  gps_prior2.coordinate_system = PosePrior::CoordinateSystem::WGS84;
+
+  std::vector<PosePrior> mixed_priors = {
+      gravity_only_prior, gps_prior1, gravity_only_prior, gps_prior2};
+  ConvertPosePriorsToENU(mixed_priors);
+  EXPECT_EQ(mixed_priors[0], gravity_only_prior);
+  EXPECT_EQ(mixed_priors[2], gravity_only_prior);
+  EXPECT_EQ(mixed_priors[1].coordinate_system,
+            PosePrior::CoordinateSystem::CARTESIAN);
+  EXPECT_EQ(mixed_priors[1].gravity, gps_prior1.gravity);
+  EXPECT_THAT(mixed_priors[1].position,
+              EigenMatrixNear(Eigen::Vector3d(0, 0, 0), 1e-6));
+  EXPECT_EQ(mixed_priors[3].coordinate_system,
+            PosePrior::CoordinateSystem::CARTESIAN);
+  const GPSTransform gps_transform(GPSTransform::Ellipsoid::WGS84);
+  const Eigen::Vector3d expected_enu2 =
+      gps_transform
+          .EllipsoidToENU({gps_prior2.position},
+                          gps_prior1.position.x(),
+                          gps_prior1.position.y(),
+                          gps_prior1.position.z())
+          .front();
+  EXPECT_THAT(mixed_priors[3].position, EigenMatrixNear(expected_enu2, 1e-6));
+
+  // Mixing WGS84 and CARTESIAN finite positions throws.
+  std::vector<PosePrior> inconsistent_priors = {gps_prior1, cartesian_prior};
+  EXPECT_THAT([&]() { ConvertPosePriorsToENU(inconsistent_priors); },
+              testing::ThrowsMessage<std::invalid_argument>(
+                  testing::HasSubstr("Inconsistent coordinate systems")));
+}
+
+TEST(PosePrior, SetPosePriorPositionCovariances) {
+  PosePrior without_cov;
+  PosePrior with_cov;
+  with_cov.position_covariance = 9.0 * Eigen::Matrix3d::Identity();
+
+  const Eigen::Vector3d stddev(1.0, 2.0, 3.0);
+  const Eigen::Matrix3d expected_cov =
+      Eigen::Vector3d(1.0, 4.0, 9.0).asDiagonal();
+
+  std::vector<PosePrior> priors = {without_cov, with_cov};
+  SetPosePriorPositionCovariances(stddev, /*overwrite=*/false, priors);
+  EXPECT_EQ(priors[0].position_covariance, expected_cov);
+  EXPECT_EQ(priors[1].position_covariance, with_cov.position_covariance);
+
+  SetPosePriorPositionCovariances(stddev, /*overwrite=*/true, priors);
+  for (const PosePrior& prior : priors) {
+    EXPECT_EQ(prior.position_covariance, expected_cov);
+  }
+
+  EXPECT_THAT(
+      [&]() {
+        SetPosePriorPositionCovariances(
+            Eigen::Vector3d(0.0, 1.0, 1.0), /*overwrite=*/false, priors);
+      },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("stddev must be finite and positive")));
 }
 
 }  // namespace

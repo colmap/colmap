@@ -1,33 +1,35 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
 import numpy as np
 
 import pycolmap
 
 
-def test_gps_transform_ellipsoid_enum():
-    assert pycolmap.GPSTransfromEllipsoid.GRS80 is not None
-    assert pycolmap.GPSTransfromEllipsoid.WGS84 is not None
+def test_gps_transform_ellipsoid_enum() -> None:
+    assert pycolmap.GPSTransformEllipsoid.GRS80 is not None
+    assert pycolmap.GPSTransformEllipsoid.WGS84 is not None
 
 
-def test_gps_transform_default_init():
+def test_gps_transform_default_init() -> None:
     transform = pycolmap.GPSTransform()
     assert transform is not None
 
 
-def test_gps_transform_init_with_wgs84():
-    transform = pycolmap.GPSTransform(pycolmap.GPSTransfromEllipsoid.WGS84)
+def test_gps_transform_init_with_wgs84() -> None:
+    transform = pycolmap.GPSTransform(pycolmap.GPSTransformEllipsoid.WGS84)
     assert transform is not None
 
 
-def test_gps_transform_ellipsoid_to_ecef():
-    transform = pycolmap.GPSTransform(pycolmap.GPSTransfromEllipsoid.WGS84)
+def test_gps_transform_ellipsoid_to_ecef() -> None:
+    transform = pycolmap.GPSTransform(pycolmap.GPSTransformEllipsoid.WGS84)
     lat_lon_alt = [np.array([47.0, 8.0, 500.0])]
     result = transform.ellipsoid_to_ecef(lat_lon_alt)
     assert len(result) == 1
     assert result[0].shape == (3,)
 
 
-def test_gps_transform_ecef_to_ellipsoid():
-    transform = pycolmap.GPSTransform(pycolmap.GPSTransfromEllipsoid.WGS84)
+def test_gps_transform_ecef_to_ellipsoid() -> None:
+    transform = pycolmap.GPSTransform(pycolmap.GPSTransformEllipsoid.WGS84)
     lat_lon_alt = [np.array([47.0, 8.0, 500.0])]
     ecef = transform.ellipsoid_to_ecef(lat_lon_alt)
     result = transform.ecef_to_ellipsoid(ecef)
@@ -35,8 +37,8 @@ def test_gps_transform_ecef_to_ellipsoid():
     assert result[0].shape == (3,)
 
 
-def test_gps_transform_ellipsoid_ecef_roundtrip():
-    transform = pycolmap.GPSTransform(pycolmap.GPSTransfromEllipsoid.WGS84)
+def test_gps_transform_ellipsoid_ecef_roundtrip() -> None:
+    transform = pycolmap.GPSTransform(pycolmap.GPSTransformEllipsoid.WGS84)
     lat_lon_alt = [np.array([47.0, 8.0, 500.0])]
     ecef = transform.ellipsoid_to_ecef(lat_lon_alt)
     roundtrip = transform.ecef_to_ellipsoid(ecef)
@@ -45,8 +47,8 @@ def test_gps_transform_ellipsoid_ecef_roundtrip():
     )
 
 
-def test_gps_transform_ellipsoid_to_enu():
-    transform = pycolmap.GPSTransform(pycolmap.GPSTransfromEllipsoid.WGS84)
+def test_gps_transform_ellipsoid_to_enu() -> None:
+    transform = pycolmap.GPSTransform(pycolmap.GPSTransformEllipsoid.WGS84)
     lat_lon_alt = [np.array([47.0, 8.0, 500.0])]
     ref_lat = 47.0
     ref_lon = 8.0
@@ -56,8 +58,8 @@ def test_gps_transform_ellipsoid_to_enu():
     assert result[0].shape == (3,)
 
 
-def test_gps_transform_ecef_to_enu():
-    transform = pycolmap.GPSTransform(pycolmap.GPSTransfromEllipsoid.WGS84)
+def test_gps_transform_ecef_to_enu() -> None:
+    transform = pycolmap.GPSTransform(pycolmap.GPSTransformEllipsoid.WGS84)
     lat_lon_alt = [np.array([47.0, 8.0, 500.0])]
     ecef = transform.ellipsoid_to_ecef(lat_lon_alt)
     ref_ecef = ecef[0]
@@ -66,8 +68,8 @@ def test_gps_transform_ecef_to_enu():
     assert result[0].shape == (3,)
 
 
-def test_gps_transform_enu_to_ellipsoid():
-    transform = pycolmap.GPSTransform(pycolmap.GPSTransfromEllipsoid.WGS84)
+def test_gps_transform_enu_to_ellipsoid() -> None:
+    transform = pycolmap.GPSTransform(pycolmap.GPSTransformEllipsoid.WGS84)
     ref_lat = 47.0
     ref_lon = 8.0
     ref_alt = 500.0
@@ -77,8 +79,8 @@ def test_gps_transform_enu_to_ellipsoid():
     assert result[0].shape == (3,)
 
 
-def test_gps_transform_enu_to_ecef():
-    transform = pycolmap.GPSTransform(pycolmap.GPSTransfromEllipsoid.WGS84)
+def test_gps_transform_enu_to_ecef() -> None:
+    transform = pycolmap.GPSTransform(pycolmap.GPSTransformEllipsoid.WGS84)
     ref_lat = 47.0
     ref_lon = 8.0
     ref_alt = 500.0
@@ -88,8 +90,8 @@ def test_gps_transform_enu_to_ecef():
     assert result[0].shape == (3,)
 
 
-def test_gps_transform_ellipsoid_to_utm():
-    transform = pycolmap.GPSTransform(pycolmap.GPSTransfromEllipsoid.WGS84)
+def test_gps_transform_ellipsoid_to_utm() -> None:
+    transform = pycolmap.GPSTransform(pycolmap.GPSTransformEllipsoid.WGS84)
     lat_lon_alt = [np.array([47.0, 8.0, 500.0])]
     utm_coords, zone = transform.ellipsoid_to_utm(lat_lon_alt)
     assert len(utm_coords) == 1
@@ -97,8 +99,8 @@ def test_gps_transform_ellipsoid_to_utm():
     assert isinstance(zone, int)
 
 
-def test_gps_transform_utm_to_ellipsoid():
-    transform = pycolmap.GPSTransform(pycolmap.GPSTransfromEllipsoid.WGS84)
+def test_gps_transform_utm_to_ellipsoid() -> None:
+    transform = pycolmap.GPSTransform(pycolmap.GPSTransformEllipsoid.WGS84)
     lat_lon_alt = [np.array([47.0, 8.0, 500.0])]
     utm_coords, zone = transform.ellipsoid_to_utm(lat_lon_alt)
     is_north = lat_lon_alt[0][0] >= 0

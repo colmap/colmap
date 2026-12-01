@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
 # COLMAP documentation build configuration file, created by
 # sphinx-quickstart on Wed Jan 28 09:31:25 2015.
 #
@@ -12,11 +14,12 @@
 
 import re
 import subprocess
+from typing import Any
 
 from sphinx.ext import autodoc
 
 
-def get_git_revision():
+def get_git_revision() -> str:
     try:
         commit_id = (
             subprocess.check_output(["git", "rev-parse", "--short", "HEAD"])
@@ -51,6 +54,9 @@ def get_git_revision():
 extensions = [
     "sphinx.ext.mathjax",
     "sphinx.ext.autodoc",
+    "sphinx_design",
+    "sphinx_sitemap",
+    "sphinxext.opengraph",
 ]
 
 # Add any paths that contain templates here, relative to this directory.
@@ -74,7 +80,7 @@ copyright = "2026, COLMAP Team"
 # built documents.
 #
 # The short MAJOR.MINOR.PATCH version.
-version = "4.2.0.dev0" + " | " + get_git_revision()
+version = "4.3.0.dev0" + " | " + get_git_revision()
 # The full version, including alpha/beta/rc tags.
 release = version
 
@@ -121,37 +127,101 @@ pygments_style = "sphinx"
 
 # The theme to use for HTML and HTML Help pages.  See the documentation for
 # a list of builtin themes.
-html_theme = "sphinx_rtd_theme"
+html_theme = "pydata_sphinx_theme"
 
 # Theme options are theme-specific and customize the look and feel of a theme
 # further.  For a list of options available for each theme, see the
 # documentation.
-html_theme_options = {}
+html_theme_options = {
+    "logo": {
+        "text": "COLMAP",
+        "image_light": "_static/colmap-logo.svg",
+        "image_dark": "_static/colmap-logo-dark.svg",
+    },
+    "icon_links": [
+        {
+            "name": "GitHub",
+            "url": "https://github.com/colmap/colmap",
+            "icon": "fa-brands fa-github",
+        },
+        {
+            "name": "PyPI",
+            "url": "https://pypi.org/project/pycolmap/",
+            "icon": "fa-brands fa-python",
+        },
+        {
+            "name": "Docker Hub",
+            "url": "https://hub.docker.com/r/colmap/colmap",
+            "icon": "fa-brands fa-docker",
+        },
+    ],
+    "navbar_align": "left",
+    # Keep the primary guides and 3D Viewer visible. Collapse the rest into
+    # More.
+    "header_links_before_dropdown": 4,
+    "navigation_with_keys": True,
+    "show_prev_next": True,
+    "pygments_light_style": "default",
+    "pygments_dark_style": "monokai",
+    "footer_start": ["copyright"],
+    "footer_center": ["version"],
+    "footer_end": ["theme-version"],
+}
 
-# Add any paths that contain custom themes here, relative to this directory.
-html_theme_path = ["_themes"]
+# Follow the visitor's OS/browser preference for light/dark mode by default.
+html_context = {"default_mode": "auto"}
+
+# -- SEO -----------------------------------------------------------------
+
+# Canonical site URL. Base URL for the sitemap and Open Graph tags, and makes
+# every page emit a self-referential <link rel="canonical">. (This alone does
+# not dedupe the hosted legacy/<version>/ copies; those would each need their
+# own HTML updated to point here.)
+html_baseurl = "https://colmap.github.io/"
+
+# sphinx-sitemap: the docs are not multi-version/multi-language, so emit plain
+# page URLs (no {version}/{lang} path segments).
+sitemap_url_scheme = "{link}"
+
+# sphinxext-opengraph: Open Graph / Twitter card metadata + meta description.
+ogp_site_url = html_baseurl
+ogp_site_name = "COLMAP"
+ogp_description_length = 200
+ogp_enable_meta_description = True
+ogp_image = "https://colmap.github.io/_static/og-image.png"
+ogp_image_alt = "COLMAP — Structure-from-Motion & Multi-View Stereo"
+ogp_use_first_image = False
+ogp_custom_meta_tags = [
+    '<meta name="twitter:card" content="summary_large_image" />',
+]
+
+# Copy robots.txt (which points crawlers to the sitemap) to the site root.
+html_extra_path = ["robots.txt"]
 
 # The name for this set of Sphinx documents.  If None, it defaults to
 # "<project> v<release> documentation".
-# html_title = None
+html_title = "COLMAP"
 
 # A shorter title for the navigation bar.  Default is the same as html_title.
 # html_short_title = None
 
 # The name of an image file (relative to this directory) to place at the top
 # of the sidebar.
-# html_logo = None
+html_logo = "_static/colmap-logo.svg"
 
 # The name of an image file (within the static path) to use as favicon of the
-# docs.  This file should be a Windows icon file (.ico) being 16x16 or 32x32
-# pixels large.
-# html_favicon = None
+# docs.
+html_favicon = "_static/favicon.svg"
+
+# Give the landing page a full-width layout by dropping the left sidebar.
+html_sidebars: dict[str, list[str]] = {"index": [], "viewer": []}
 
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
 html_static_path = ["_static"]
-html_css_files = ["custom.css"]
+html_css_files = ["custom.css", "landing.css"]
+html_js_files = ["install_selector.js", "external_links.js"]
 
 # Add any extra paths that contain custom files (such as robots.txt or
 # .htaccess) here, relative to this directory. These files are copied
@@ -205,7 +275,7 @@ htmlhelp_basename = "COLMAPdoc"
 
 # -- Options for LaTeX output ---------------------------------------------
 
-latex_elements = {
+latex_elements: dict[str, str] = {
     # The paper size ('letterpaper' or 'a4paper').
     # 'papersize': 'a4paper',
     # The font size ('10pt', '11pt' or '12pt').
@@ -304,7 +374,9 @@ autodoc_use_legacy_class_based = True
 
 
 def sort_members(
-    self, documenters: list[tuple[autodoc.Documenter, bool]], order: str
+    self: autodoc.ClassDocumenter,
+    documenters: list[tuple[autodoc.Documenter, bool]],
+    order: str,
 ) -> list[tuple[autodoc.Documenter, bool]]:
     """Order the members by their definition order."""
     class_names = list(self.object.__dict__)
@@ -323,10 +395,12 @@ def sort_members(
 # autodoc_member_order=bysource does not work for C++-defined classes since they
 # cannot be introspected and do not have an __all__ list. Instead,
 # we extract the definition order from object.__dict__.
-autodoc.ClassDocumenter.sort_members = sort_members
+autodoc.ClassDocumenter.sort_members = sort_members  # type: ignore[assignment, method-assign]
 
 
-def process_doc(app, what, name, obj, options, lines):
+def process_doc(
+    app: Any, what: str, name: str, obj: Any, options: Any, lines: list[str]
+) -> None:
     if not lines:
         return
     has_overload = lines[0] == "Overloaded function."
@@ -338,7 +412,15 @@ def process_doc(app, what, name, obj, options, lines):
             lines[i] = ". ".join([index, signature])
 
 
-def process_sig(app, what, name, obj, options, signature, return_annotation):
+def process_sig(
+    app: Any,
+    what: str,
+    name: str,
+    obj: Any,
+    options: Any,
+    signature: str | None,
+    return_annotation: Any,
+) -> tuple[str | None, Any]:
     if signature is None:
         return None, return_annotation
     signature = signature.replace("pycolmap._core", "pycolmap")
@@ -349,7 +431,7 @@ def process_sig(app, what, name, obj, options, signature, return_annotation):
     return signature, return_annotation
 
 
-def setup(app):
+def setup(app: Any) -> None:
     # Remap types from the C++ module pycolmap._core to the Python namespace.
     app.connect("autodoc-process-docstring", process_doc)
     app.connect("autodoc-process-signature", process_sig)

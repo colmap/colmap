@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #pragma once
 
@@ -62,6 +35,10 @@ class LRUCache {
   // Manually evict an element from the cache.
   // Returns true if the element was evicted.
   bool Evict(const key_t& key);
+
+  // Manually evict an element from the cache if it still contains the
+  // expected value. Returns true if the element was evicted.
+  bool Evict(const key_t& key, const std::shared_ptr<value_t>& expected_value);
 
   // Pop least recently used element from cache.
   void Pop();
@@ -239,6 +216,18 @@ bool LRUCache<key_t, value_t>::Evict(const key_t& key) {
 }
 
 template <typename key_t, typename value_t>
+bool LRUCache<key_t, value_t>::Evict(
+    const key_t& key, const std::shared_ptr<value_t>& expected_value) {
+  const auto it = elems_map_.find(key);
+  if (it != elems_map_.end() && it->second->second == expected_value) {
+    elems_list_.erase(it->second);
+    elems_map_.erase(it);
+    return true;
+  }
+  return false;
+}
+
+template <typename key_t, typename value_t>
 void LRUCache<key_t, value_t>::Pop() {
   if (!elems_list_.empty()) {
     auto last = elems_list_.end();
@@ -305,9 +294,9 @@ std::shared_ptr<value_t> ThreadSafeLRUCache<key_t, value_t>::Get(
     try {
       entry->promise.set_value(THROW_CHECK_NOTNULL(load_fn_(key)));
     } catch (...) {
-      // Evict the cache entry after load failed and set the exception.
+      // Evict the failed entry if it is still cached and set the exception.
       std::unique_lock lock(cache_mutex_);
-      cache_.Evict(key);
+      cache_.Evict(key, entry);
       entry->promise.set_exception(std::current_exception());
     }
   }

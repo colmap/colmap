@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 // NOTE: On Blackwell GPUs (CUDA compute >= 100), nvcc may miscompile the
 // SweepFromTopToBottom kernel at -O2/-O3 optimization levels, producing
@@ -60,10 +33,20 @@
 namespace colmap {
 namespace mvs {
 
-// Calibration of reference image as {fx, cx, fy, cy}.
-__constant__ float ref_K[4];
-// Calibration of reference image as {1/fx, -cx/fx, 1/fy, -cy/fy}.
-__constant__ float ref_inv_K[4];
+namespace {
+
+// An immutable value copied into each kernel launch's parameter state.
+struct RefCamera {
+  RefCamera(const float ref_K[4], const float ref_inv_K[4]) {
+    std::copy_n(ref_K, 4, K);
+    std::copy_n(ref_inv_K, 4, inv_K);
+  }
+
+  float K[4];      // fx, cx, fy, cy
+  float inv_K[4];  // 1/fx, -cx/fx, 1/fy, -cy/fy
+};
+
+}  // namespace
 
 __device__ inline void Mat33DotVec3(const float mat[9],
                                     const float vec[3],
@@ -91,7 +74,8 @@ __device__ inline float GenerateRandomDepth(const float depth_min,
   return curand_uniform(rand_state) * (depth_max - depth_min) + depth_min;
 }
 
-__device__ inline void GenerateRandomNormal(const int row,
+__device__ inline void GenerateRandomNormal(const RefCamera& ref_camera,
+                                            const int row,
                                             const int col,
                                             curandState* rand_state,
                                             float normal[3]) {
@@ -112,8 +96,8 @@ __device__ inline void GenerateRandomNormal(const int row,
   normal[2] = 1.0f - 2.0f * s;
 
   // Make sure normal is looking away from camera.
-  const float view_ray[3] = {ref_inv_K[0] * col + ref_inv_K[1],
-                             ref_inv_K[2] * row + ref_inv_K[3],
+  const float view_ray[3] = {ref_camera.inv_K[0] * col + ref_camera.inv_K[1],
+                             ref_camera.inv_K[2] * row + ref_camera.inv_K[3],
                              1.0f};
   if (DotProduct3(normal, view_ray) > 0) {
     normal[0] = -normal[0];
@@ -130,7 +114,8 @@ __device__ inline float PerturbDepth(const float perturbation,
   return GenerateRandomDepth(depth_min, depth_max, rand_state);
 }
 
-__device__ inline void PerturbNormal(const int row,
+__device__ inline void PerturbNormal(const RefCamera& ref_camera,
+                                     const int row,
                                      const int col,
                                      const float perturbation,
                                      const float normal[3],
@@ -166,13 +151,14 @@ __device__ inline void PerturbNormal(const int row,
 
   // Make sure the perturbed normal is still looking in the same direction as
   // the viewing direction, otherwise try again but with smaller perturbation.
-  const float view_ray[3] = {ref_inv_K[0] * col + ref_inv_K[1],
-                             ref_inv_K[2] * row + ref_inv_K[3],
+  const float view_ray[3] = {ref_camera.inv_K[0] * col + ref_camera.inv_K[1],
+                             ref_camera.inv_K[2] * row + ref_camera.inv_K[3],
                              1.0f};
   if (DotProduct3(perturbed_normal, view_ray) >= 0.0f) {
     const int kMaxNumTrials = 3;
     if (num_trials < kMaxNumTrials) {
-      PerturbNormal(row,
+      PerturbNormal(ref_camera,
+                    row,
                     col,
                     0.5f * perturbation,
                     normal,
@@ -195,24 +181,26 @@ __device__ inline void PerturbNormal(const int row,
   perturbed_normal[2] *= inv_norm;
 }
 
-__device__ inline void ComputePointAtDepth(const float row,
+__device__ inline void ComputePointAtDepth(const RefCamera& ref_camera,
+                                           const float row,
                                            const float col,
                                            const float depth,
                                            float point[3]) {
-  point[0] = depth * (ref_inv_K[0] * col + ref_inv_K[1]);
-  point[1] = depth * (ref_inv_K[2] * row + ref_inv_K[3]);
+  point[0] = depth * (ref_camera.inv_K[0] * col + ref_camera.inv_K[1]);
+  point[1] = depth * (ref_camera.inv_K[2] * row + ref_camera.inv_K[3]);
   point[2] = depth;
 }
 
 // Transfer depth on plane from viewing ray at row1 to row2. The returned
 // depth is the intersection of the viewing ray through row2 with the plane
 // at row1 defined by the given depth and normal.
-__device__ inline float PropagateDepth(const float depth1,
+__device__ inline float PropagateDepth(const RefCamera& ref_camera,
+                                       const float depth1,
                                        const float normal1[3],
                                        const float row1,
                                        const float row2) {
   // Point along first viewing ray.
-  const float x1 = depth1 * (ref_inv_K[2] * row1 + ref_inv_K[3]);
+  const float x1 = depth1 * (ref_camera.inv_K[2] * row1 + ref_camera.inv_K[3]);
   const float y1 = depth1;
   // Point on plane defined by point along first viewing ray and plane normal1.
   const float x2 = x1 + normal1[2];
@@ -222,7 +210,7 @@ __device__ inline float PropagateDepth(const float depth1,
   // const float x3 = 0.0f;
   // const float y3 = 0.0f;
   // Point on second viewing ray.
-  const float x4 = ref_inv_K[2] * row2 + ref_inv_K[3];
+  const float x4 = ref_camera.inv_K[2] * row2 + ref_camera.inv_K[3];
   // const float y4 = 1.0f;
 
   // Intersection of the lines ((x1, y1), (x2, y2)) and ((x3, y3), (x4, y4)).
@@ -269,6 +257,7 @@ __device__ inline void ComputeViewingAngles(
 }
 
 __device__ inline void ComposeHomography(
+    const RefCamera& ref_camera,
     const cudaTextureObject_t poses_texture,
     const int image_idx,
     const int row,
@@ -296,8 +285,9 @@ __device__ inline void ComposeHomography(
 
   // Distance to the plane.
   const float dist =
-      depth * (normal[0] * (ref_inv_K[0] * col + ref_inv_K[1]) +
-               normal[1] * (ref_inv_K[2] * row + ref_inv_K[3]) + normal[2]);
+      depth * (normal[0] * (ref_camera.inv_K[0] * col + ref_camera.inv_K[1]) +
+               normal[1] * (ref_camera.inv_K[2] * row + ref_camera.inv_K[3]) +
+               normal[2]);
   const float inv_dist = 1.0f / dist;
 
   const float inv_dist_N0 = inv_dist * normal[0];
@@ -305,30 +295,30 @@ __device__ inline void ComposeHomography(
   const float inv_dist_N2 = inv_dist * normal[2];
 
   // Homography as H = K * (R - T * n' / d) * Kref^-1.
-  H[0] = ref_inv_K[0] * (K[0] * (R[0] + inv_dist_N0 * T[0]) +
-                         K[1] * (R[6] + inv_dist_N0 * T[2]));
-  H[1] = ref_inv_K[2] * (K[0] * (R[1] + inv_dist_N1 * T[0]) +
-                         K[1] * (R[7] + inv_dist_N1 * T[2]));
+  H[0] = ref_camera.inv_K[0] * (K[0] * (R[0] + inv_dist_N0 * T[0]) +
+                                K[1] * (R[6] + inv_dist_N0 * T[2]));
+  H[1] = ref_camera.inv_K[2] * (K[0] * (R[1] + inv_dist_N1 * T[0]) +
+                                K[1] * (R[7] + inv_dist_N1 * T[2]));
   H[2] = K[0] * (R[2] + inv_dist_N2 * T[0]) +
          K[1] * (R[8] + inv_dist_N2 * T[2]) +
-         ref_inv_K[1] * (K[0] * (R[0] + inv_dist_N0 * T[0]) +
-                         K[1] * (R[6] + inv_dist_N0 * T[2])) +
-         ref_inv_K[3] * (K[0] * (R[1] + inv_dist_N1 * T[0]) +
-                         K[1] * (R[7] + inv_dist_N1 * T[2]));
-  H[3] = ref_inv_K[0] * (K[2] * (R[3] + inv_dist_N0 * T[1]) +
-                         K[3] * (R[6] + inv_dist_N0 * T[2]));
-  H[4] = ref_inv_K[2] * (K[2] * (R[4] + inv_dist_N1 * T[1]) +
-                         K[3] * (R[7] + inv_dist_N1 * T[2]));
+         ref_camera.inv_K[1] * (K[0] * (R[0] + inv_dist_N0 * T[0]) +
+                                K[1] * (R[6] + inv_dist_N0 * T[2])) +
+         ref_camera.inv_K[3] * (K[0] * (R[1] + inv_dist_N1 * T[0]) +
+                                K[1] * (R[7] + inv_dist_N1 * T[2]));
+  H[3] = ref_camera.inv_K[0] * (K[2] * (R[3] + inv_dist_N0 * T[1]) +
+                                K[3] * (R[6] + inv_dist_N0 * T[2]));
+  H[4] = ref_camera.inv_K[2] * (K[2] * (R[4] + inv_dist_N1 * T[1]) +
+                                K[3] * (R[7] + inv_dist_N1 * T[2]));
   H[5] = K[2] * (R[5] + inv_dist_N2 * T[1]) +
          K[3] * (R[8] + inv_dist_N2 * T[2]) +
-         ref_inv_K[1] * (K[2] * (R[3] + inv_dist_N0 * T[1]) +
-                         K[3] * (R[6] + inv_dist_N0 * T[2])) +
-         ref_inv_K[3] * (K[2] * (R[4] + inv_dist_N1 * T[1]) +
-                         K[3] * (R[7] + inv_dist_N1 * T[2]));
-  H[6] = ref_inv_K[0] * (R[6] + inv_dist_N0 * T[2]);
-  H[7] = ref_inv_K[2] * (R[7] + inv_dist_N1 * T[2]);
-  H[8] = R[8] + ref_inv_K[1] * (R[6] + inv_dist_N0 * T[2]) +
-         ref_inv_K[3] * (R[7] + inv_dist_N1 * T[2]) + inv_dist_N2 * T[2];
+         ref_camera.inv_K[1] * (K[2] * (R[3] + inv_dist_N0 * T[1]) +
+                                K[3] * (R[6] + inv_dist_N0 * T[2])) +
+         ref_camera.inv_K[3] * (K[2] * (R[4] + inv_dist_N1 * T[1]) +
+                                K[3] * (R[7] + inv_dist_N1 * T[2]));
+  H[6] = ref_camera.inv_K[0] * (R[6] + inv_dist_N0 * T[2]);
+  H[7] = ref_camera.inv_K[2] * (R[7] + inv_dist_N1 * T[2]);
+  H[8] = R[8] + ref_camera.inv_K[1] * (R[6] + inv_dist_N0 * T[2]) +
+         ref_camera.inv_K[3] * (R[7] + inv_dist_N1 * T[2]) + inv_dist_N2 * T[2];
 }
 
 // Each thread in the current warp / thread block reads in 3 columns of the
@@ -413,6 +403,35 @@ struct LocalRefImage {
   const cudaTextureObject_t ref_image_texture_;
 };
 
+#if defined(__GFX9__)
+// AMD CDNA/gfx9 hardware cannot create a linear-filtered layered texture
+// (cudaCreateTextureObject returns hipErrorNotSupported), so on gfx9 device
+// code the source image texture is bound with cudaFilterModePoint (see the
+// runtime branch in InitSourceImages) and we emulate the hardware bilinear
+// fetch with four point samples. Non-normalized coordinates place texel
+// centers at integer+0.5; cudaAddressModeBorder returns 0 outside the image,
+// so out-of-range point samples reproduce the border blend. __GFX9__ is a
+// per-architecture device macro, so a fat binary still uses the hardware path
+// for its non-gfx9 (e.g. RDNA) device code.
+__device__ inline float SampleLayeredBilinear(const cudaTextureObject_t texture,
+                                              const float x,
+                                              const float y,
+                                              const int layer) {
+  const float px = x - 0.5f;
+  const float py = y - 0.5f;
+  const float fx = floorf(px);
+  const float fy = floorf(py);
+  const float wx = px - fx;
+  const float wy = py - fy;
+  const float c00 = tex2DLayered<float>(texture, fx + 0.5f, fy + 0.5f, layer);
+  const float c10 = tex2DLayered<float>(texture, fx + 1.5f, fy + 0.5f, layer);
+  const float c01 = tex2DLayered<float>(texture, fx + 0.5f, fy + 1.5f, layer);
+  const float c11 = tex2DLayered<float>(texture, fx + 1.5f, fy + 1.5f, layer);
+  return (c00 * (1.0f - wx) + c10 * wx) * (1.0f - wy) +
+         (c01 * (1.0f - wx) + c11 * wx) * wy;
+}
+#endif
+
 // The return values is 1 - NCC, so the range is [0, 2], the smaller the
 // value, the better the color consistency.
 template <int kWindowSize, int kWindowStep>
@@ -420,12 +439,14 @@ struct PhotoConsistencyCostComputer {
   const static int kWindowRadius = kWindowSize / 2;
 
   __device__ PhotoConsistencyCostComputer(
+      const RefCamera& ref_camera,
       const cudaTextureObject_t ref_image_texture,
       const cudaTextureObject_t src_images_texture,
       const cudaTextureObject_t poses_texture,
       const float sigma_spatial,
       const float sigma_color)
       : local_ref_image(ref_image_texture),
+        ref_camera_(ref_camera),
         src_images_texture_(src_images_texture),
         poses_texture_(poses_texture),
         bilateral_weight_computer_(sigma_spatial, sigma_color) {}
@@ -459,8 +480,14 @@ struct PhotoConsistencyCostComputer {
 
   __device__ inline float Compute() const {
     float tform[9];
-    ComposeHomography(
-        poses_texture_, src_image_idx, row, col, depth, normal, tform);
+    ComposeHomography(ref_camera_,
+                      poses_texture_,
+                      src_image_idx,
+                      row,
+                      col,
+                      depth,
+                      normal,
+                      tform);
 
     float tform_step[8];
     for (int i = 0; i < 8; ++i) {
@@ -498,8 +525,13 @@ struct PhotoConsistencyCostComputer {
         const float norm_col_src = inv_z * col_src + 0.5f;
         const float norm_row_src = inv_z * row_src + 0.5f;
         const float ref_color = local_ref_image.data[ref_image_idx];
+#if defined(__GFX9__)
+        const float src_color = SampleLayeredBilinear(
+            src_images_texture_, norm_col_src, norm_row_src, src_image_idx);
+#else
         const float src_color = tex2DLayered<float>(
             src_images_texture_, norm_col_src, norm_row_src, src_image_idx);
+#endif
 
         const float bilateral_weight = bilateral_weight_computer_.Compute(
             row, col, ref_center_color, ref_color);
@@ -559,12 +591,14 @@ struct PhotoConsistencyCostComputer {
   }
 
  private:
+  const RefCamera& ref_camera_;
   const cudaTextureObject_t src_images_texture_;
   const cudaTextureObject_t poses_texture_;
   const BilateralWeightComputer bilateral_weight_computer_;
 };
 
 __device__ inline float ComputeGeomConsistencyCost(
+    const RefCamera& ref_camera,
     const cudaTextureObject_t poses_texture,
     const cudaTextureObject_t src_depth_maps_texture,
     const float row,
@@ -584,7 +618,7 @@ __device__ inline float ComputeGeomConsistencyCost(
 
   // Project point in reference image to world.
   float forward_point[3];
-  ComputePointAtDepth(row, col, depth, forward_point);
+  ComputePointAtDepth(ref_camera, row, col, depth, forward_point);
 
   // Project world point to source image.
   const float inv_forward_z =
@@ -620,10 +654,10 @@ __device__ inline float ComputeGeomConsistencyCost(
   // Project world point back to reference image.
   const float backward_col =
       inv_backward_point_z *
-      (ref_K[0] * backward_point_x + ref_K[1] * backward_point_z);
+      (ref_camera.K[0] * backward_point_x + ref_camera.K[1] * backward_point_z);
   const float backward_row =
       inv_backward_point_z *
-      (ref_K[2] * backward_point_y + ref_K[3] * backward_point_z);
+      (ref_camera.K[2] * backward_point_y + ref_camera.K[3] * backward_point_z);
 
   // Return truncated reprojection error between original observation and
   // the forward-backward projected observation.
@@ -798,14 +832,15 @@ class LikelihoodComputer {
 };
 
 // Generate random normals for each pixel in the normal map.
-__global__ void InitNormalMap(GpuMatView<float> normal_map,
+__global__ void InitNormalMap(const RefCamera ref_camera,
+                              GpuMatView<float> normal_map,
                               GpuMatView<curandState> rand_state_map) {
   const int row = blockDim.y * blockIdx.y + threadIdx.y;
   const int col = blockDim.x * blockIdx.x + threadIdx.x;
   if (col < normal_map.GetWidth() && row < normal_map.GetHeight()) {
     curandState rand_state = rand_state_map.Get(row, col);
     float normal[3];
-    GenerateRandomNormal(row, col, &rand_state, normal);
+    GenerateRandomNormal(ref_camera, row, col, &rand_state, normal);
     normal_map.SetSlice(row, col, normal);
     rand_state_map.Set(row, col, rand_state);
   }
@@ -828,6 +863,7 @@ __global__ void RotateNormalMap(GpuMatView<float> normal_map) {
 
 template <int kWindowSize, int kWindowStep>
 __global__ void ComputeInitialCost(
+    const RefCamera ref_camera,
     GpuMatView<float> cost_map,
     const GpuMatView<float> depth_map,
     const GpuMatView<float> normal_map,
@@ -842,7 +878,8 @@ __global__ void ComputeInitialCost(
 
   typedef PhotoConsistencyCostComputer<kWindowSize, kWindowStep>
       PhotoConsistencyCostComputerType;
-  PhotoConsistencyCostComputerType pcc_computer(ref_image_texture,
+  PhotoConsistencyCostComputerType pcc_computer(ref_camera,
+                                                ref_image_texture,
                                                 src_images_texture,
                                                 poses_texture,
                                                 sigma_spatial,
@@ -902,6 +939,7 @@ template <int kWindowSize,
           bool kFilterPhotoConsistency = false,
           bool kFilterGeomConsistency = false>
 __global__ void SweepFromTopToBottom(
+    const RefCamera ref_camera,
     GpuMatView<float> global_workspace,
     GpuMatView<curandState> rand_state_map,
     GpuMatView<float> cost_map,
@@ -960,7 +998,8 @@ __global__ void SweepFromTopToBottom(
 
   typedef PhotoConsistencyCostComputer<kWindowSize, kWindowStep>
       PhotoConsistencyCostComputerType;
-  PhotoConsistencyCostComputerType pcc_computer(ref_image_texture,
+  PhotoConsistencyCostComputerType pcc_computer(ref_camera,
+                                                ref_image_texture,
                                                 src_images_texture,
                                                 poses_texture,
                                                 options.sigma_spatial,
@@ -1010,8 +1049,11 @@ __global__ void SweepFromTopToBottom(
     // of the normal of the previous ray. This helps to better estimate
     // the depth of very oblique structures, i.e. pixels whose normal direction
     // is significantly different from their viewing direction.
-    prev_param_state.depth = PropagateDepth(
-        prev_param_state.depth, prev_param_state.normal, row - 1, row);
+    prev_param_state.depth = PropagateDepth(ref_camera,
+                                            prev_param_state.depth,
+                                            prev_param_state.normal,
+                                            row - 1,
+                                            row);
 
     // Read parameters for current pixel from previous sweep.
     curr_param_state.depth = depth_map.Get(row, col);
@@ -1020,7 +1062,8 @@ __global__ void SweepFromTopToBottom(
     // Generate random parameters.
     rand_param_state.depth =
         PerturbDepth(options.perturbation, curr_param_state.depth, &rand_state);
-    PerturbNormal(row,
+    PerturbNormal(ref_camera,
+                  row,
                   col,
                   options.perturbation * M_PI,
                   curr_param_state.normal,
@@ -1031,7 +1074,7 @@ __global__ void SweepFromTopToBottom(
     // modulate selection probabilities with priors.
 
     float point[3];
-    ComputePointAtDepth(row, col, curr_param_state.depth, point);
+    ComputePointAtDepth(ref_camera, row, col, curr_param_state.depth, point);
 
     for (int image_idx = 0; image_idx < cost_map.GetDepth(); ++image_idx) {
       const float cost = cost_map.Get(row, col, image_idx);
@@ -1056,7 +1099,8 @@ __global__ void SweepFromTopToBottom(
           likelihood_computer.ComputeIncProb(cos_incident_angle);
 
       float H[9];
-      ComposeHomography(poses_texture,
+      ComposeHomography(ref_camera,
+                        poses_texture,
                         image_idx,
                         row,
                         col,
@@ -1111,7 +1155,8 @@ __global__ void SweepFromTopToBottom(
       if (kGeomConsistencyTerm) {
         costs[0] +=
             options.geom_consistency_regularizer *
-            ComputeGeomConsistencyCost(poses_texture,
+            ComputeGeomConsistencyCost(ref_camera,
+                                       poses_texture,
                                        src_depth_maps_texture,
                                        row,
                                        col,
@@ -1127,7 +1172,8 @@ __global__ void SweepFromTopToBottom(
         if (kGeomConsistencyTerm) {
           costs[i] +=
               options.geom_consistency_regularizer *
-              ComputeGeomConsistencyCost(poses_texture,
+              ComputeGeomConsistencyCost(ref_camera,
+                                         poses_texture,
                                          src_depth_maps_texture,
                                          row,
                                          col,
@@ -1176,7 +1222,7 @@ __global__ void SweepFromTopToBottom(
       int num_consistent = 0;
 
       float best_point[3];
-      ComputePointAtDepth(row, col, best_depth, best_point);
+      ComputePointAtDepth(ref_camera, row, col, best_depth, best_point);
 
       const float min_ncc_prob =
           likelihood_computer.ComputeNCCProb(1.0f - options.filter_min_ncc);
@@ -1203,7 +1249,8 @@ __global__ void SweepFromTopToBottom(
             num_consistent += 1;
           }
         } else if (!kFilterPhotoConsistency) {
-          if (ComputeGeomConsistencyCost(poses_texture,
+          if (ComputeGeomConsistencyCost(ref_camera,
+                                         poses_texture,
                                          src_depth_maps_texture,
                                          row,
                                          col,
@@ -1216,7 +1263,8 @@ __global__ void SweepFromTopToBottom(
           }
         } else {
           if (sel_prob_map.Get(row, col, image_idx) >= min_ncc_prob &&
-              ComputeGeomConsistencyCost(poses_texture,
+              ComputeGeomConsistencyCost(ref_camera,
+                                         poses_texture,
                                          src_depth_maps_texture,
                                          row,
                                          col,
@@ -1367,6 +1415,7 @@ void PatchMatchCuda::RunWithWindowSizeAndStep() {
   ComputeCudaConfig();
   ComputeInitialCost<kWindowSize, kWindowStep>
       <<<sweep_grid_size_, sweep_block_size_>>>(
+          RefCamera(ref_K_host_[0], ref_inv_K_host_[0]),
           cost_map_->View(),
           depth_map_->View(),
           normal_map_->View(),
@@ -1418,29 +1467,31 @@ void PatchMatchCuda::RunWithWindowSizeAndStep() {
 
       const bool last_sweep = iter == options_.num_iterations - 1 && sweep == 3;
 
-#define CALL_SWEEP_FUNC                                   \
-  SweepFromTopToBottom<kWindowSize,                       \
-                       kWindowStep,                       \
-                       kGeomConsistencyTerm,              \
-                       kFilterPhotoConsistency,           \
-                       kFilterGeomConsistency>            \
-      <<<sweep_grid_size_, sweep_block_size_>>>(          \
-          global_workspace_->View(),                      \
-          rand_state_map_->View(),                        \
-          cost_map_->View(),                              \
-          depth_map_->View(),                             \
-          normal_map_->View(),                            \
-          consistency_mask_->View(),                      \
-          sel_prob_map_->View(),                          \
-          prev_sel_prob_map_->View(),                     \
-          ref_image_texture_->GetObj(),                   \
-          ref_image_->sum_image->View(),                  \
-          ref_image_->squared_sum_image->View(),          \
-          src_images_texture_->GetObj(),                  \
-          src_depth_maps_texture_ == nullptr              \
-              ? 0                                         \
-              : src_depth_maps_texture_->GetObj(),        \
-          poses_texture_[rotation_in_half_pi_]->GetObj(), \
+#define CALL_SWEEP_FUNC                                     \
+  SweepFromTopToBottom<kWindowSize,                         \
+                       kWindowStep,                         \
+                       kGeomConsistencyTerm,                \
+                       kFilterPhotoConsistency,             \
+                       kFilterGeomConsistency>              \
+      <<<sweep_grid_size_, sweep_block_size_>>>(            \
+          RefCamera(ref_K_host_[rotation_in_half_pi_],      \
+                    ref_inv_K_host_[rotation_in_half_pi_]), \
+          global_workspace_->View(),                        \
+          rand_state_map_->View(),                          \
+          cost_map_->View(),                                \
+          depth_map_->View(),                               \
+          normal_map_->View(),                              \
+          consistency_mask_->View(),                        \
+          sel_prob_map_->View(),                            \
+          prev_sel_prob_map_->View(),                       \
+          ref_image_texture_->GetObj(),                     \
+          ref_image_->sum_image->View(),                    \
+          ref_image_->squared_sum_image->View(),            \
+          src_images_texture_->GetObj(),                    \
+          src_depth_maps_texture_ == nullptr                \
+              ? 0                                           \
+              : src_depth_maps_texture_->GetObj(),          \
+          poses_texture_[rotation_in_half_pi_]->GetObj(),   \
           sweep_options);
 
       if (last_sweep) {
@@ -1583,8 +1634,19 @@ void PatchMatchCuda::InitSourceImages() {
     for (size_t i = 0; i < problem_.src_image_idxs.size(); ++i) {
       const Image& image = problem_.images->at(problem_.src_image_idxs[i]);
       const Bitmap& bitmap = image.GetBitmap();
+      // The texture reads each layer with a row stride of max_width, while
+      // the bitmap rows are packed with the image's own width. Images
+      // narrower than max_width must therefore be copied row by row - a
+      // single contiguous copy would displace row r by r * (max_width -
+      // width) pixels. Example for a 2x2 image in a 3-wide layer:
+      //   bitmap [a b; c d] -> contiguous copy [a b c; d 0 0] (wrong)
+      //                        row-wise copy   [a b 0; c d 0] (correct)
+      const uint8_t* src = bitmap.RowMajorData().data();
       uint8_t* dest = src_images_host_data.data() + max_width * max_height * i;
-      memcpy(dest, bitmap.RowMajorData().data(), bitmap.NumBytes());
+      for (size_t r = 0; r < image.GetHeight(); ++r) {
+        memcpy(dest, src + r * image.GetWidth(), image.GetWidth());
+        dest += max_width;
+      }
     }
 
     // Create source images texture.
@@ -1594,6 +1656,21 @@ void PatchMatchCuda::InitSourceImages() {
     texture_desc.addressMode[1] = cudaAddressModeBorder;
     texture_desc.addressMode[2] = cudaAddressModeBorder;
     texture_desc.filterMode = cudaFilterModeLinear;
+#ifdef COLMAP_HIP_ENABLED
+    // AMD CDNA/gfx9 GPUs do not support linear filtering of layered textures.
+    // Detect the actual device at runtime (so a binary built for several
+    // architectures still picks the right path per GPU) and fall back to point
+    // filtering there; the gfx9 device code emulates bilinear filtering in the
+    // kernel (see SampleLayeredBilinear). Non-gfx9 GPUs keep hardware
+    // filtering.
+    int device = 0;
+    CUDA_SAFE_CALL(cudaGetDevice(&device));
+    cudaDeviceProp device_prop;
+    CUDA_SAFE_CALL(cudaGetDeviceProperties(&device_prop, device));
+    if (std::string(device_prop.gcnArchName).rfind("gfx9", 0) == 0) {
+      texture_desc.filterMode = cudaFilterModePoint;
+    }
+#endif
     texture_desc.readMode = cudaReadModeNormalizedFloat;
     texture_desc.normalizedCoords = false;
     src_images_texture_ = CudaArrayLayeredTexture<uint8_t>::FromHostArray(
@@ -1651,9 +1728,9 @@ void PatchMatchCuda::InitTransforms() {
 
   for (size_t i = 0; i < 4; ++i) {
     ref_K_host_[i][0] = ref_image.GetK()[0];
-    ref_K_host_[i][1] = ref_image.GetK()[2];
+    ref_K_host_[i][1] = ref_image.GetK()[2] - 0.5f;
     ref_K_host_[i][2] = ref_image.GetK()[4];
-    ref_K_host_[i][3] = ref_image.GetK()[5];
+    ref_K_host_[i][3] = ref_image.GetK()[5] - 0.5f;
   }
 
   // Rotated by 90 degrees.
@@ -1677,15 +1754,6 @@ void PatchMatchCuda::InitTransforms() {
     ref_inv_K_host_[i][2] = 1.0f / ref_K_host_[i][2];
     ref_inv_K_host_[i][3] = -ref_K_host_[i][3] / ref_K_host_[i][2];
   }
-
-  // Bind 0 degrees version to constant global memory.
-  CUDA_SAFE_CALL(cudaMemcpyToSymbol(
-      ref_K, ref_K_host_[0], sizeof(float) * 4, 0, cudaMemcpyHostToDevice));
-  CUDA_SAFE_CALL(cudaMemcpyToSymbol(ref_inv_K,
-                                    ref_inv_K_host_[0],
-                                    sizeof(float) * 4,
-                                    0,
-                                    cudaMemcpyHostToDevice));
 
   //////////////////////////////////////////////////////////////////////////////
   // Generate rotated versions of camera poses.
@@ -1717,8 +1785,12 @@ void PatchMatchCuda::InitTransforms() {
     for (const auto image_idx : problem_.src_image_idxs) {
       const Image& image = problem_.images->at(image_idx);
 
-      const float K[4] = {
-          image.GetK()[0], image.GetK()[2], image.GetK()[4], image.GetK()[5]};
+      float src_K[9];
+      memcpy(src_K, image.GetK(), 9 * sizeof(float));
+      src_K[2] -= 0.5f;
+      src_K[5] -= 0.5f;
+
+      const float K[4] = {src_K[0], src_K[2], src_K[4], src_K[5]};
       memcpy(poses_host_data.data() + offset, K, 4 * sizeof(float));
       offset += 4;
 
@@ -1737,12 +1809,12 @@ void PatchMatchCuda::InitTransforms() {
       offset += 3;
 
       float P[12];
-      ComposeProjectionMatrix(image.GetK(), rel_R, rel_T, P);
+      ComposeProjectionMatrix(src_K, rel_R, rel_T, P);
       memcpy(poses_host_data.data() + offset, P, 12 * sizeof(float));
       offset += 12;
 
       float inv_P[12];
-      ComposeInverseProjectionMatrix(image.GetK(), rel_R, rel_T, inv_P);
+      ComposeInverseProjectionMatrix(src_K, rel_R, rel_T, inv_P);
       memcpy(poses_host_data.data() + offset, inv_P, 12 * sizeof(float));
       offset += 12;
     }
@@ -1803,7 +1875,9 @@ void PatchMatchCuda::InitWorkspaceMemory() {
                               init_normal_map.GetWidth() * sizeof(float));
   } else {
     InitNormalMap<<<elem_wise_grid_size_, elem_wise_block_size_>>>(
-        normal_map_->View(), rand_state_map_->View());
+        RefCamera(ref_K_host_[0], ref_inv_K_host_[0]),
+        normal_map_->View(),
+        rand_state_map_->View());
   }
 }
 
@@ -1872,18 +1946,6 @@ void PatchMatchCuda::Rotate() {
     cost_map_->Rotate(rotated_cost_map.get());
     cost_map_.swap(rotated_cost_map);
   }
-
-  // Rotate calibration.
-  CUDA_SAFE_CALL(cudaMemcpyToSymbol(ref_K,
-                                    ref_K_host_[rotation_in_half_pi_],
-                                    sizeof(float) * 4,
-                                    0,
-                                    cudaMemcpyHostToDevice));
-  CUDA_SAFE_CALL(cudaMemcpyToSymbol(ref_inv_K,
-                                    ref_inv_K_host_[rotation_in_half_pi_],
-                                    sizeof(float) * 4,
-                                    0,
-                                    cudaMemcpyHostToDevice));
 
   // Recompute Cuda configuration for rotated reference image.
   ComputeCudaConfig();

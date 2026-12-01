@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/geometry/pose.h"
 
@@ -33,9 +6,17 @@
 #include "colmap/util/eigen_alignment.h"
 #include "colmap/util/logging.h"
 
+#include <cmath>
+#include <limits>
+
 #include <Eigen/Geometry>
 
 namespace colmap {
+
+namespace {
+// Cutoff below which so(3) exponentials use first-order Taylor expansions.
+constexpr double kSmallAngleThreshold = 1e-10;
+}  // namespace
 
 Eigen::VectorXd AverageUnitVectors(const Eigen::MatrixXd& vectors,
                                    const Eigen::VectorXd& weights) {
@@ -90,7 +71,9 @@ Eigen::Matrix3d ComputeClosestRotationMatrix(const Eigen::Matrix3d& matrix) {
       matrix, Eigen::ComputeFullU | Eigen::ComputeFullV);
   Eigen::Matrix3d R = svd.matrixU() * (svd.matrixV().transpose());
   if (R.determinant() < 0.0) {
-    R *= -1.0;
+    Eigen::Matrix3d U = svd.matrixU();
+    U.col(2) *= -1.0;
+    R = U * svd.matrixV().transpose();
   }
   return R;
 }
@@ -136,9 +119,7 @@ Eigen::Vector3d RotationMatrixToAngleAxis(const Eigen::Matrix3d& R) {
 
 Eigen::Matrix3d AngleAxisToRotationMatrix(const Eigen::Vector3d& w) {
   const double angle = w.norm();
-  if (angle > 1e-12) {
-    return Eigen::AngleAxis<double>(angle, w / angle).toRotationMatrix();
-  } else {
+  if (angle < kSmallAngleThreshold) {
     // Small angle approximation: I + [w]_x.
     Eigen::Matrix3d R;
     R(0, 0) = 1;
@@ -152,15 +133,24 @@ Eigen::Matrix3d AngleAxisToRotationMatrix(const Eigen::Vector3d& w) {
     R(2, 2) = 1;
     return R;
   }
+  return Eigen::AngleAxis<double>(angle, w / angle).toRotationMatrix();
 }
 
 void RotationMatrixToEulerAngles(const Eigen::Matrix3d& R,
                                  double* rx,
                                  double* ry,
                                  double* rz) {
-  *rx = std::atan2(R(2, 1), R(2, 2));
-  *ry = std::asin(-R(2, 0));
-  *rz = std::atan2(R(1, 0), R(0, 0));
+  const double cos_ry = std::hypot(R(0, 0), R(1, 0));
+  *ry = std::atan2(-R(2, 0), cos_ry);
+  // Roll and yaw are coupled at gimbal lock. Choose zero yaw.
+  *rz = cos_ry > std::numeric_limits<double>::epsilon()
+            ? std::atan2(R(1, 0), R(0, 0))
+            : 0;
+  const double cos_rz = std::cos(*rz);
+  const double sin_rz = std::sin(*rz);
+  // Remove yaw before extracting roll to avoid independent near-lock errors.
+  *rx = std::atan2(sin_rz * R(0, 2) - cos_rz * R(1, 2),
+                   cos_rz * R(1, 1) - sin_rz * R(0, 1));
 
   *rx = std::isnan(*rx) ? 0 : *rx;
   *ry = std::isnan(*ry) ? 0 : *ry;
@@ -208,10 +198,6 @@ Rigid3d InterpolateCameraPoses(const Rigid3d& cam1_from_world,
       cam1_from_world.translation() + translation12 * t);
 }
 
-namespace {
-constexpr double kSmallAngleThreshold = 1e-10;
-}  // namespace
-
 Eigen::Quaterniond QuaternionFromAngleAxis(const Eigen::Vector3d& omega) {
   const double theta = omega.norm();
   if (theta < kSmallAngleThreshold) {
@@ -232,9 +218,10 @@ Eigen::Matrix3d LeftJacobianFromAngleAxis(const Eigen::Vector3d& omega) {
   const Eigen::Matrix3d a_x = CrossProductMatrix(a);
   const double sin_theta = std::sin(theta);
   const double sinc_theta = sin_theta / theta;
+  const double sin_half_theta = std::sin(theta / 2);
   return sinc_theta * Eigen::Matrix3d::Identity() +
          (1.0 - sinc_theta) * a * a.transpose() +
-         ((1.0 - std::cos(theta)) / theta) * a_x;
+         (2 * sin_half_theta * sin_half_theta / theta) * a_x;
 }
 
 Eigen::Matrix3d RightJacobianFromAngleAxis(const Eigen::Vector3d& omega) {

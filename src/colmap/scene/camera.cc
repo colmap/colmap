@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/scene/camera.h"
 
@@ -39,8 +12,10 @@ Camera Camera::CreateFromModelId(camera_t camera_id,
                                  const CameraModelId model_id,
                                  const double focal_length,
                                  const size_t width,
-                                 const size_t height) {
+                                 const size_t height,
+                                 const CameraSource source) {
   THROW_CHECK(ExistsCameraModelWithId(model_id));
+  THROW_CHECK_NE(source, CameraSource::BEST) << "Camera source cannot be BEST.";
   Camera camera;
   camera.camera_id = camera_id;
   camera.model_id = model_id;
@@ -48,6 +23,7 @@ Camera Camera::CreateFromModelId(camera_t camera_id,
   camera.height = height;
   camera.params =
       CameraModelInitializeParams(model_id, focal_length, width, height);
+  camera.source = source;
   return camera;
 }
 
@@ -55,20 +31,20 @@ Camera Camera::CreateFromModelName(camera_t camera_id,
                                    const std::string& model_name,
                                    const double focal_length,
                                    const size_t width,
-                                   const size_t height) {
-  return CreateFromModelId(
-      camera_id, CameraModelNameToId(model_name), focal_length, width, height);
+                                   const size_t height,
+                                   const CameraSource source) {
+  return CreateFromModelId(camera_id,
+                           CameraModelNameToId(model_name),
+                           focal_length,
+                           width,
+                           height,
+                           source);
 }
 
 Eigen::Matrix3d Camera::CalibrationMatrix() const {
   THROW_CHECK(IsPerspective())
       << "CalibrationMatrix() only defined for perspective cameras.";
-  Eigen::Matrix3d K = Eigen::Matrix3d::Identity();
-  K(0, 0) = FocalLengthX();
-  K(1, 1) = FocalLengthY();
-  K(0, 2) = PrincipalPointX();
-  K(1, 2) = PrincipalPointY();
-  return K;
+  return CameraModelCalibrationMatrix(model_id, params);
 }
 
 double Camera::MeanFocalLength() const {

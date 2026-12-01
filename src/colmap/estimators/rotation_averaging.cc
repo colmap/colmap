@@ -1,13 +1,21 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "colmap/estimators/rotation_averaging.h"
 
-#include "colmap/estimators/rotation_averaging_impl.h"
+#include "colmap/estimators/rotation_averaging_ceres.h"
+#include "colmap/estimators/rotation_averaging_l1_irls.h"
+#include "colmap/estimators/two_view_rotation_covariance.h"
 #include "colmap/geometry/pose.h"
 #include "colmap/math/math.h"
 #include "colmap/math/spanning_tree.h"
+#include "colmap/scene/database_cache.h"
 #include "colmap/util/hash_containers.h"
+#include "colmap/util/threading.h"
 
 #include <algorithm>
+#include <cmath>
 #include <queue>
+#include <stdexcept>
 
 namespace colmap {
 namespace {
@@ -43,12 +51,15 @@ bool AllSensorsFromRigKnown(const NodeHashMap<rig_t, Rig>& rigs) {
   return all_known;
 }
 
-// Compute maximum spanning tree of the pose graph weighted by inlier count.
-// Returns the root image_id and populates the parents map.
+// Compute maximum spanning tree of the pose graph weighted by rotation
+// certainty (if use_rotation_covariance) or inlier count, with rig calibration
+// edges taking precedence. Returns the root image_id and populates the parents
+// map.
 image_t ComputeMaximumPoseGraphSpanningTree(
     const PoseGraph& pose_graph,
     const FlatHashSet<image_t>& image_ids,
-    NodeHashMap<image_t, image_t>& parents) {
+    NodeHashMap<image_t, image_t>& parents,
+    bool use_rotation_covariance) {
   // Build mapping between image_id and contiguous indices.
   NodeHashMap<image_t, int> image_id_to_idx;
   std::vector<image_t> idx_to_image_id;
@@ -63,10 +74,14 @@ image_t ComputeMaximumPoseGraphSpanningTree(
   // Build edges and weights from view graph.
   std::vector<std::pair<int, int>> edges;
   std::vector<float> weights;
+  std::vector<size_t> prior_indices;
+  float max_weight = 0;
   edges.reserve(pose_graph.NumEdges());
   weights.reserve(pose_graph.NumEdges());
 
-  for (const auto& [pair_id, edge] : pose_graph.ValidEdges()) {
+  // A rejected measurement does not invalidate its rig calibration.
+  for (const auto& [pair_id, edge] : pose_graph.Edges()) {
+    if (!edge.valid && !edge.prior) continue;
     const auto [image_id1, image_id2] = PairIdToImagePair(pair_id);
     const auto it1 = image_id_to_idx.find(image_id1);
     const auto it2 = image_id_to_idx.find(image_id2);
@@ -74,7 +89,33 @@ image_t ComputeMaximumPoseGraphSpanningTree(
       continue;
     }
     edges.emplace_back(it1->second, it2->second);
-    weights.push_back(static_cast<float>(edge.num_matches));
+    if (edge.prior) {
+      // Re-weighted below, so it needs no covariance.
+      weights.push_back(0);
+      prior_indices.push_back(weights.size() - 1);
+      continue;
+    }
+    if (use_rotation_covariance) {
+      THROW_CHECK(edge.cam2_from_cam1_rotation_cov.has_value())
+          << "Missing rotation covariance of edge (" << image_id1 << ", "
+          << image_id2 << ")";
+      THROW_CHECK(edge.cam2_from_cam1_rotation_cov->allFinite())
+          << "Non-finite rotation covariance of edge (" << image_id1 << ", "
+          << image_id2 << ")";
+      // The trace is the expected squared angular error in radians. Only the
+      // order of the weights matters, which its negative logarithm keeps
+      // within single precision.
+      weights.push_back(static_cast<float>(-std::log(std::max<double>(
+          edge.cam2_from_cam1_rotation_cov->cast<double>().trace(), 1e-12))));
+    } else {
+      weights.push_back(static_cast<float>(edge.num_matches));
+    }
+    max_weight = std::max(max_weight, weights.back());
+  }
+
+  // Fixed rig calibration takes precedence over measured relative rotations.
+  for (const size_t i : prior_indices) {
+    weights[i] = max_weight + 1;
   }
 
   // Compute spanning tree using generic algorithm.
@@ -98,8 +139,8 @@ FlatHashSet<image_t> ComputeLargestConnectedComponentImageIds(
     const Reconstruction& reconstruction,
     bool filter_unregistered) {
   const FlatHashSet<frame_t> frame_ids =
-      pose_graph.ComputeLargestConnectedFrameComponent(reconstruction,
-                                                       filter_unregistered);
+      pose_graph.LargestConnectedFrameComponent(reconstruction,
+                                                filter_unregistered);
 
   FlatHashSet<image_t> image_ids;
   for (const auto& [image_id, image] : reconstruction.Images()) {
@@ -243,6 +284,40 @@ Reconstruction CreateExpandedReconstruction(
   return recon_expanded;
 }
 
+}  // namespace
+
+RotationEstimatorBackendOptions::RotationEstimatorBackendOptions()
+    : l1_irls(std::make_shared<L1IrlsRotationAveragerOptions>()),
+      ceres(std::make_shared<CeresRotationAveragerOptions>()) {}
+
+RotationEstimatorBackendOptions::RotationEstimatorBackendOptions(
+    const RotationEstimatorBackendOptions& other) {
+  if (other.l1_irls) {
+    l1_irls = std::make_shared<L1IrlsRotationAveragerOptions>(*other.l1_irls);
+  }
+  if (other.ceres) {
+    ceres = std::make_shared<CeresRotationAveragerOptions>(*other.ceres);
+  }
+}
+
+RotationEstimatorBackendOptions& RotationEstimatorBackendOptions::operator=(
+    const RotationEstimatorBackendOptions& other) {
+  if (this == &other) {
+    return *this;
+  }
+  if (other.l1_irls) {
+    l1_irls = std::make_shared<L1IrlsRotationAveragerOptions>(*other.l1_irls);
+  } else {
+    l1_irls.reset();
+  }
+  if (other.ceres) {
+    ceres = std::make_shared<CeresRotationAveragerOptions>(*other.ceres);
+  } else {
+    ceres.reset();
+  }
+  return *this;
+}
+
 // Mark edges as invalid if their relative rotation differs from the
 // reconstructed rotation by more than max_angle_deg.
 void FilterEdgesByRelativeRotation(PoseGraph& pose_graph,
@@ -274,7 +349,77 @@ void FilterEdgesByRelativeRotation(PoseGraph& pose_graph,
             << max_angle_deg << " degrees";
 }
 
-}  // namespace
+bool RunRotationAveragingOnComponent(
+    const RotationEstimatorOptions& options,
+    PoseGraph& pose_graph,
+    const FlatHashSet<image_t>& active_image_ids,
+    Reconstruction& reconstruction,
+    const std::vector<PosePrior>& pose_priors) {
+  if (active_image_ids.empty()) {
+    LOG(ERROR) << "No connected components found";
+    return false;
+  }
+
+  pose_graph.AddRigEdges(
+      reconstruction, active_image_ids, options.refine_sensor_from_rig);
+
+  if (!HasUnknownCamsFromRig(reconstruction)) {
+    pose_graph.InvalidatePairsOutsideActiveImageIds(active_image_ids);
+
+    RotationEstimator rotation_estimator(options);
+    return rotation_estimator.EstimateRotations(
+        pose_graph, pose_priors, active_image_ids, reconstruction);
+  }
+
+  // First solve on an expanded reconstruction where cameras with unknown
+  // cam_from_rig are treated as independent rigs.
+  LOG(INFO) << "Detected cameras with unknown cam_from_rig, "
+               "estimating rotations with these cameras as independent";
+  Reconstruction recon_expanded = CreateExpandedReconstruction(reconstruction);
+  const FlatHashSet<image_t> expanded_active_image_ids =
+      ComputeLargestConnectedComponentImageIds(
+          pose_graph, recon_expanded, options.filter_unregistered);
+  if (expanded_active_image_ids.empty()) {
+    LOG(ERROR) << "No connected components found";
+    return false;
+  }
+
+  pose_graph.InvalidatePairsOutsideActiveImageIds(expanded_active_image_ids);
+  RotationEstimator rotation_estimator_expanded(options);
+  if (!rotation_estimator_expanded.EstimateRotations(
+          pose_graph, pose_priors, expanded_active_image_ids, recon_expanded)) {
+    return false;
+  }
+
+  NodeHashMap<image_t, Rigid3d> expanded_cams_from_world;
+  for (const auto& [image_id, image] : recon_expanded.Images()) {
+    if (image.HasPose()) {
+      expanded_cams_from_world[image_id] = image.CamFromWorld();
+    }
+  }
+
+  LOG(INFO) << "Initializing cam_from_rig from preliminary rotation estimates";
+  InitializeRigRotationsFromImages(
+      expanded_cams_from_world, reconstruction, options.refine_sensor_from_rig);
+
+  // Expanding rigs changes frame connectivity, so recompute the active set on
+  // the original reconstruction before the final solve.
+  const FlatHashSet<image_t> final_active_image_ids =
+      ComputeLargestConnectedComponentImageIds(
+          pose_graph, reconstruction, options.filter_unregistered);
+  if (final_active_image_ids.empty()) {
+    LOG(ERROR) << "No connected components found";
+    return false;
+  }
+
+  pose_graph.InvalidatePairsOutsideActiveImageIds(final_active_image_ids);
+  RotationEstimatorOptions final_options = options;
+  final_options.skip_initialization = true;
+  final_options.use_stratified = false;
+  RotationEstimator rotation_estimator(final_options);
+  return rotation_estimator.EstimateRotations(
+      pose_graph, pose_priors, final_active_image_ids, reconstruction);
+}
 
 bool RotationEstimator::EstimateRotations(
     const PoseGraph& pose_graph,
@@ -373,6 +518,9 @@ bool RotationEstimator::MaybeSolveGravityAlignedSubset(
                                                  gravity_reconstruction,
                                                  /*filter_unregistered=*/false);
     gravity_pose_graph.InvalidatePairsOutsideActiveImageIds(gravity_image_ids);
+    gravity_pose_graph.AddRigEdges(gravity_reconstruction,
+                                   gravity_image_ids,
+                                   options_.refine_sensor_from_rig);
 
     if (!SolveRotationAveraging(gravity_pose_graph,
                                 pose_priors,
@@ -409,12 +557,31 @@ bool RotationEstimator::SolveRotationAveraging(
     const std::vector<PosePrior>& pose_priors,
     const FlatHashSet<image_t>& active_image_ids,
     Reconstruction& reconstruction) {
+  if (options_.backend == RotationAveragingBackend::CERES) {
+    if (!UseGravity(options_, pose_priors)) {
+      return SolveRotationAveragingWithCeres(
+          pose_graph, active_image_ids, reconstruction);
+    }
+    // L1_IRLS ignores COVARIANCE reweighting (equivalent to UNIFORM).
+    LOG(WARNING) << "Gravity priors are not supported by the CERES rotation "
+                    "averaging backend, falling back to L1_IRLS"
+                 << (options_.reweighting ==
+                             RotationAveragingReweighting::COVARIANCE
+                         ? " (COVARIANCE reweighting is ignored)"
+                         : "");
+  } else if (options_.reweighting == RotationAveragingReweighting::COVARIANCE) {
+    LOG(FATAL_THROW) << "COVARIANCE reweighting is not implemented for the "
+                        "L1_IRLS rotation averaging backend";
+  }
+
   // Initialize rotations from maximum spanning tree. Note that without
   // intialization, the gravity-aligned rotation averaging is prone to random
   // flips by 180deg.
   if (!options_.skip_initialization) {
-    InitializeFromMaximumSpanningTree(
-        pose_graph, active_image_ids, reconstruction);
+    InitializeFromMaximumSpanningTree(pose_graph,
+                                      active_image_ids,
+                                      reconstruction,
+                                      options_.refine_sensor_from_rig);
   }
 
   // Build the optimization problem.
@@ -422,7 +589,7 @@ bool RotationEstimator::SolveRotationAveraging(
       pose_graph, pose_priors, options_, active_image_ids, reconstruction);
 
   // Solve and apply results.
-  RotationAveragingSolver solver(options_);
+  RotationAveragingSolver solver(*THROW_CHECK_NOTNULL(options_.l1_irls));
   if (!solver.Solve(problem)) {
     return false;
   }
@@ -431,14 +598,23 @@ bool RotationEstimator::SolveRotationAveraging(
   return true;
 }
 
-void RotationEstimator::InitializeFromMaximumSpanningTree(
+void InitializeFromMaximumSpanningTree(
     const PoseGraph& pose_graph,
     const FlatHashSet<image_t>& active_image_ids,
-    Reconstruction& reconstruction) {
+    Reconstruction& reconstruction,
+    bool refine_sensor_from_rig,
+    bool use_rotation_covariance) {
+  const auto cam_from_rig = [&](image_t image_id) {
+    const auto& image = reconstruction.Image(image_id);
+    return image.IsRefInFrame() ? Rigid3d()
+                                : image.FramePtr()->RigPtr()->SensorFromRig(
+                                      image.CameraPtr()->SensorId());
+  };
+
   // Compute maximum spanning tree over active images.
   NodeHashMap<image_t, image_t> parents;
   const image_t root = ComputeMaximumPoseGraphSpanningTree(
-      pose_graph, active_image_ids, parents);
+      pose_graph, active_image_ids, parents, use_rotation_covariance);
   THROW_CHECK(active_image_ids.count(root));
 
   // Iterate through the tree to initialize the rotation.
@@ -469,12 +645,15 @@ void RotationEstimator::InitializeFromMaximumSpanningTree(
     // Directly use the relative pose for estimation rotation.
     // GetEdge(parent, curr) returns curr_from_parent
     const PoseGraph::Edge edge = pose_graph.GetEdge(parents[curr], curr);
+    const Rigid3d curr_from_parent =
+        edge.prior ? cam_from_rig(curr) * Inverse(cam_from_rig(parents[curr]))
+                   : edge.cam2_from_cam1;
     cams_from_world[curr].rotation() =
-        (edge.cam2_from_cam1 * cams_from_world[parents[curr]]).rotation();
+        (curr_from_parent * cams_from_world[parents[curr]]).rotation();
   }
 
   InitializeRigRotationsFromImages(
-      cams_from_world, reconstruction, options_.refine_sensor_from_rig);
+      cams_from_world, reconstruction, refine_sensor_from_rig);
 }
 
 bool InitializeRigRotationsFromImages(
@@ -602,89 +781,14 @@ bool RunRotationAveraging(const RotationEstimatorOptions& options,
                           PoseGraph& pose_graph,
                           Reconstruction& reconstruction,
                           const std::vector<PosePrior>& pose_priors) {
-  FlatHashSet<image_t> active_image_ids;
-
-  // Step 1: Solve rotation averaging on the largest connected component.
-  if (!HasUnknownCamsFromRig(reconstruction)) {
-    // All cam_from_rig are known, solve directly.
-    active_image_ids = ComputeLargestConnectedComponentImageIds(
-        pose_graph, reconstruction, options.filter_unregistered);
-
-    if (active_image_ids.empty()) {
-      LOG(ERROR) << "No connected components found";
-      return false;
-    }
-
-    pose_graph.InvalidatePairsOutsideActiveImageIds(active_image_ids);
-
-    RotationEstimator rotation_estimator(options);
-    if (!rotation_estimator.EstimateRotations(
-            pose_graph, pose_priors, active_image_ids, reconstruction)) {
-      return false;
-    }
-  } else {
-    // Some cam_from_rig are unknown. First solve on an expanded reconstruction
-    // where each such camera is treated as an independent rig, then use the
-    // results to initialize cam_from_rig before the final solve.
-    LOG(INFO) << "Detected cameras with unknown cam_from_rig, "
-                 "estimating rotations with these cameras as independent";
-
-    // Step 1a: Create expanded reconstruction and solve.
-    Reconstruction recon_expanded =
-        CreateExpandedReconstruction(reconstruction);
-
-    FlatHashSet<image_t> expanded_active_image_ids =
-        ComputeLargestConnectedComponentImageIds(
-            pose_graph, recon_expanded, options.filter_unregistered);
-
-    if (expanded_active_image_ids.empty()) {
-      LOG(ERROR) << "No connected components found";
-      return false;
-    }
-
-    pose_graph.InvalidatePairsOutsideActiveImageIds(expanded_active_image_ids);
-
-    RotationEstimator rotation_estimator_expanded(options);
-    if (!rotation_estimator_expanded.EstimateRotations(
-            pose_graph,
-            pose_priors,
-            expanded_active_image_ids,
-            recon_expanded)) {
-      return false;
-    }
-
-    // Step 1b: Initialize cam_from_rig from expanded results.
-    NodeHashMap<image_t, Rigid3d> expanded_cams_from_world;
-    for (const auto& [image_id, image] : recon_expanded.Images()) {
-      if (!image.HasPose()) continue;
-      expanded_cams_from_world[image_id] = image.CamFromWorld();
-    }
-
-    LOG(INFO)
-        << "Initializing cam_from_rig from preliminary rotation estimates";
-    InitializeRigRotationsFromImages(expanded_cams_from_world,
-                                     reconstruction,
-                                     options.refine_sensor_from_rig);
-
-    // Step 1c: Solve on original reconstruction with initialized cam_from_rig.
-    active_image_ids = ComputeLargestConnectedComponentImageIds(
-        pose_graph, reconstruction, options.filter_unregistered);
-
-    if (active_image_ids.empty()) {
-      LOG(ERROR) << "No connected components found";
-      return false;
-    }
-
-    pose_graph.InvalidatePairsOutsideActiveImageIds(active_image_ids);
-
-    RotationEstimatorOptions options_ra = options;
-    options_ra.skip_initialization = true;
-    options_ra.use_stratified = false;
-    RotationEstimator rotation_estimator(options_ra);
-    if (!rotation_estimator.EstimateRotations(
-            pose_graph, pose_priors, active_image_ids, reconstruction)) {
-      return false;
-    }
+  // Step 1: Compute the largest connected component and solve rotation
+  // averaging on it.
+  const FlatHashSet<image_t> active_image_ids =
+      ComputeLargestConnectedComponentImageIds(
+          pose_graph, reconstruction, options.filter_unregistered);
+  if (!RunRotationAveragingOnComponent(
+          options, pose_graph, active_image_ids, reconstruction, pose_priors)) {
+    return false;
   }
 
   // Step 2: Filter outlier pairs by rotation error and update the active set.
@@ -693,19 +797,20 @@ bool RunRotationAveraging(const RotationEstimatorOptions& options,
         pose_graph, reconstruction, options.max_rotation_error_deg);
 
     // Recompute largest connected component among registered frames.
-    active_image_ids = ComputeLargestConnectedComponentImageIds(
-        pose_graph, reconstruction, /*filter_unregistered=*/true);
+    const FlatHashSet<image_t> filtered_active_image_ids =
+        ComputeLargestConnectedComponentImageIds(
+            pose_graph, reconstruction, /*filter_unregistered=*/true);
 
-    if (active_image_ids.empty()) {
+    if (filtered_active_image_ids.empty()) {
       LOG(ERROR) << "No connected components found after filtering";
       return false;
     }
 
-    pose_graph.InvalidatePairsOutsideActiveImageIds(active_image_ids);
+    pose_graph.InvalidatePairsOutsideActiveImageIds(filtered_active_image_ids);
 
     // De-register frames outside the new active set.
     FlatHashSet<frame_t> active_frame_ids;
-    for (const image_t image_id : active_image_ids) {
+    for (const image_t image_id : filtered_active_image_ids) {
       active_frame_ids.insert(reconstruction.Image(image_id).FrameId());
     }
     const std::vector<frame_t> reg_frame_ids_snapshot =
@@ -719,6 +824,43 @@ bool RunRotationAveraging(const RotationEstimatorOptions& options,
   }
 
   return true;
+}
+
+void MaybeEstimatePoseGraphRotationCovariances(
+    const RotationEstimatorOptions& options,
+    const DatabaseCache& database_cache,
+    PoseGraph& pose_graph) {
+  if (options.reweighting != RotationAveragingReweighting::COVARIANCE) {
+    return;
+  }
+  if (options.backend != RotationAveragingBackend::CERES) {
+    LOG(FATAL_THROW) << "COVARIANCE reweighting is not implemented for the "
+                     << options.backend << " rotation averaging backend";
+  }
+  if (UseGravity(options, database_cache.PosePriors())) {
+    LOG(WARNING) << "COVARIANCE reweighting is ignored when falling back to "
+                    "L1_IRLS for gravity priors";
+    return;
+  }
+  // Estimate the covariances with as many threads as the solver uses.
+  EstimatePoseGraphRotationCovariances(
+      database_cache,
+      pose_graph,
+      TwoViewRotationCovarianceOptions(),
+      THROW_CHECK_NOTNULL(options.ceres)->solver_options.num_threads);
+
+  // Edges whose covariance cannot be estimated lack enough valid
+  // correspondences to be trusted.
+  size_t num_invalidated = 0;
+  for (auto& [pair_id, edge] : pose_graph.Edges()) {
+    if (edge.valid && !edge.cam2_from_cam1_rotation_cov.has_value()) {
+      edge.valid = false;
+      ++num_invalidated;
+    }
+  }
+  LOG_IF(WARNING, num_invalidated > 0)
+      << "Invalidated " << num_invalidated
+      << " pose graph edges without rotation covariance";
 }
 
 }  // namespace colmap

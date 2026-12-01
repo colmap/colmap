@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
 """
 Runs the COLMAP automatic reconstruction pipeline on the ETH3D dataset
 and asserts that the reconstructed model is close to the ground truth.
@@ -28,6 +30,8 @@ def download_file(url: str, file_path: str, max_retries: int = 3) -> None:
                 f"Failed to download {url} (trial={retry + 1}) "
                 f"to {file_path} due to {exc}"
             )
+            if retry + 1 == max_retries:
+                raise
 
 
 def check_small_errors_or_exit(

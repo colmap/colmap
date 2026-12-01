@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "colmap/retrieval/visual_index.h"
 
 #include "colmap/feature/types.h"
@@ -19,6 +21,21 @@ using namespace pybind11::literals;
 namespace py = pybind11;
 
 namespace {
+
+std::vector<ImageScore> QueryVisualIndex(
+    const VisualIndex& index,
+    const VisualIndex::QueryOptions& options,
+    const FeatureDescriptorsFloat& descriptors,
+    const FeatureKeypoints* keypoints = nullptr) {
+  std::vector<ImageScore> image_scores;
+  py::gil_scoped_release release;
+  if (keypoints) {
+    index.Query(options, *keypoints, descriptors, &image_scores);
+  } else {
+    index.Query(options, descriptors, &image_scores);
+  }
+  return image_scores;
+}
 
 class PyVisualIndexImpl : public VisualIndex, py::trampoline_self_life_support {
  public:
@@ -65,8 +82,13 @@ class PyVisualIndexImpl : public VisualIndex, py::trampoline_self_life_support {
              const FeatureKeypoints& keypoints,
              const FeatureDescriptorsFloat& descriptors,
              std::vector<ImageScore>* image_scores) const override {
-    PYBIND11_OVERRIDE_PURE(
-        void, VisualIndex, Query, keypoints, descriptors, image_scores);
+    PYBIND11_OVERRIDE_PURE(void,
+                           VisualIndex,
+                           Query,
+                           options,
+                           keypoints,
+                           descriptors,
+                           image_scores);
   }
 
   void Prepare() override {
@@ -79,7 +101,7 @@ class PyVisualIndexImpl : public VisualIndex, py::trampoline_self_life_support {
   }
 
   void Write(const std::filesystem::path& path) const override {
-    PYBIND11_OVERRIDE_PURE(void, VisualIndex, Read);
+    PYBIND11_OVERRIDE_PURE(void, VisualIndex, Write, path);
   }
 
  protected:
@@ -140,7 +162,9 @@ void BindVisualIndex(py::module& m) {
   MakeDataclass(PyBuildOptions);
 
   PyVisualIndex.def(py::init<>())
-      .def_static("create", &VisualIndex::Create)
+      .def_static("create", py::overload_cast<>(&VisualIndex::Create))
+      .def_static("create", py::overload_cast<int>(&VisualIndex::Create))
+      .def_static("create", py::overload_cast<int, int>(&VisualIndex::Create))
       .def("add",
            static_cast<void (VisualIndex::*)(
                const typename VisualIndex::IndexOptions&,
@@ -154,19 +178,29 @@ void BindVisualIndex(py::module& m) {
       .def("desc_dim", &VisualIndex::DescDim)
       .def("embedding_dim", &VisualIndex::EmbeddingDim)
       .def("feature_type", &VisualIndex::FeatureType)
-      .def("query",
-           static_cast<void (VisualIndex::*)(
-               const typename VisualIndex::QueryOptions&,
-               const FeatureDescriptorsFloat&,
-               std::vector<ImageScore>*) const>(&VisualIndex::Query),
-           py::call_guard<py::gil_scoped_release>())
-      .def("query",
-           static_cast<void (VisualIndex::*)(
-               const typename VisualIndex::QueryOptions&,
-               const FeatureKeypoints&,
-               const FeatureDescriptorsFloat&,
-               std::vector<ImageScore>*) const>(&VisualIndex::Query),
-           py::call_guard<py::gil_scoped_release>())
+      .def(
+          "query",
+          [](const VisualIndex& self,
+             const VisualIndex::QueryOptions& options,
+             const FeatureDescriptorsFloat& descriptors) {
+            return QueryVisualIndex(self, options, descriptors);
+          },
+          "options"_a,
+          "descriptors"_a,
+          "Return the most similar images and their retrieval scores.")
+      .def(
+          "query",
+          [](const VisualIndex& self,
+             const VisualIndex::QueryOptions& options,
+             const FeatureKeypoints& keypoints,
+             const FeatureDescriptorsFloat& descriptors) {
+            return QueryVisualIndex(self, options, descriptors, &keypoints);
+          },
+          "options"_a,
+          "keypoints"_a,
+          "descriptors"_a,
+          "Return the most similar images, optionally with spatial "
+          "verification.")
       .def("prepare",
            &VisualIndex::Prepare,
            py::call_guard<py::gil_scoped_release>())

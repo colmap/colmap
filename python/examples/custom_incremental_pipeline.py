@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
 """
 Python reimplementation of the C++ incremental mapper with equivalent logic.
 """
@@ -25,7 +27,7 @@ from pycolmap import (
 
 def write_snapshot(reconstruction: Reconstruction, snapshot_path: Path) -> None:
     logging.info("Creating snapshot")
-    timestamp = time.time() * 1000
+    timestamp = int(time.time() * 1000)
     path = snapshot_path / f"{timestamp:010d}"
     path.mkdir(exist_ok=True, parents=True)
     logging.verbose(1, f"=> Writing to {path}")
@@ -414,7 +416,7 @@ def main_incremental_mapper(controller: IncrementalPipeline) -> None:
     ):
         return
 
-    def should_stop():
+    def should_stop() -> bool:
         return (
             mapper.num_total_reg_images() == num_images
             or controller.check_reached_max_runtime()

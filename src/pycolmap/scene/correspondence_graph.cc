@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "colmap/scene/correspondence_graph.h"
 
 #include "colmap/feature/types.h"
@@ -122,6 +124,7 @@ void BindCorrespondenceGraph(py::module& m) {
            &CorrespondenceGraph::FindCorrespondences,
            "image_id"_a,
            "point2D_idx"_a,
+           py::keep_alive<0, 1>(),
            "Find range of correspondences of an image observation.")
       .def("is_two_view_observation",
            &CorrespondenceGraph::IsTwoViewObservation,
@@ -136,13 +139,4 @@ void BindCorrespondenceGraph(py::module& m) {
              return CorrespondenceGraph(self);
            })
       .def("__repr__", &CreateRepresentation<CorrespondenceGraph>);
-  DefDeprecation(PyCorrespondenceGraph,
-                 "num_correspondences_between_images",
-                 "num_matches_between_images");
-  DefDeprecation(PyCorrespondenceGraph,
-                 "num_correspondences_between_all_images",
-                 "num_matches_between_all_images");
-  DefDeprecation(PyCorrespondenceGraph,
-                 "find_correspondences_between_images",
-                 "extract_matches_between_images");
 }

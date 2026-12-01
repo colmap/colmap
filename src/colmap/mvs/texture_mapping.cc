@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/mvs/texture_mapping.h"
 
@@ -47,6 +20,10 @@
 
 #if defined(COLMAP_CGAL_ENABLED)
 #include <CGAL/version.h>
+// Older CGAL releases use boost::prior without including its header and rely
+// on another Boost header pulling it in. That no longer happens with the Boost
+// COLMAP pins, so include it here, ahead of the CGAL headers that need it.
+#include <boost/next_prior.hpp>
 #if CGAL_VERSION_MAJOR >= 6
 #include <CGAL/AABB_traits_3.h>
 #include <CGAL/AABB_triangle_primitive_3.h>
@@ -125,12 +102,6 @@ float ProjectPointDepth(const float* P, const Eigen::Vector3f& point) {
   const Eigen::Map<const Eigen::Matrix<float, 3, 4, Eigen::RowMajor>> P_m(P);
   const Eigen::Vector4f ph(point.x(), point.y(), point.z(), 1.0f);
   return (P_m.row(2) * ph)(0, 0);
-}
-
-Eigen::Vector3f ComputeCameraCenter(const float* R, const float* T) {
-  const Eigen::Map<const Eigen::Matrix<float, 3, 3, Eigen::RowMajor>> R_m(R);
-  const Eigen::Map<const Eigen::Vector3f> T_m(T);
-  return -R_m.transpose() * T_m;
 }
 
 std::vector<Eigen::Vector3f> ComputeFaceNormals(const PlyMesh& mesh) {
@@ -286,8 +257,18 @@ std::vector<int> SelectViews(const PlyMesh& mesh,
   occlusion_tester.Build(mesh);
 #endif
 
-  // Flat score buffer: scores[fi * num_images + ii].
-  std::vector<double> scores(num_faces * num_images, -1.0);
+  std::vector<Eigen::Vector3f> camera_centers(num_images);
+  for (size_t ii = 0; ii < num_images; ++ii) {
+    ComputeProjectionCenter(
+        images[ii].GetR(), images[ii].GetT(), camera_centers[ii].data());
+  }
+
+  std::vector<int> view_per_face(num_faces, -1);
+  // Smoothing only needs positive-score eligibility, not the scores themselves.
+  std::vector<uint8_t> eligible_views;
+  if (options.view_selection_smoothing_iterations > 0) {
+    eligible_views.resize(num_faces * num_images, 0);
+  }
 
 #ifdef _OPENMP
   [[maybe_unused]] const int num_threads =
@@ -306,11 +287,11 @@ std::vector<int> SelectViews(const PlyMesh& mesh,
     const Eigen::Vector3f v2 = GetVertex(mesh, idx[2]);
     const Eigen::Vector3f centroid = (v0 + v1 + v2) / 3.0f;
     const std::array<Eigen::Vector3f, 3> verts = {v0, v1, v2};
+    double best_score = -1.0;
 
     for (size_t ii = 0; ii < num_images; ++ii) {
       const Image& img = images[ii];
-      const Eigen::Vector3f cam_center =
-          ComputeCameraCenter(img.GetR(), img.GetT());
+      const Eigen::Vector3f& cam_center = camera_centers[ii];
 
       const Eigen::Vector3f view_dir = (cam_center - centroid).normalized();
       const float cos_angle = normal.dot(view_dir);
@@ -354,17 +335,11 @@ std::vector<int> SelectViews(const PlyMesh& mesh,
       const double area =
           std::abs(static_cast<double>(e1.x()) * static_cast<double>(e2.y()) -
                    static_cast<double>(e1.y()) * static_cast<double>(e2.x()));
-      scores[fi * num_images + ii] = area;
-    }
-  }
-
-  std::vector<int> view_per_face(num_faces, -1);
-  for (size_t fi = 0; fi < num_faces; ++fi) {
-    double best_score = -1.0;
-    for (size_t ii = 0; ii < num_images; ++ii) {
-      const double s = scores[fi * num_images + ii];
-      if (s > best_score) {
-        best_score = s;
+      if (!eligible_views.empty()) {
+        eligible_views[fi * num_images + ii] = area > 0;
+      }
+      if (area > best_score) {
+        best_score = area;
         view_per_face[fi] = static_cast<int>(ii);
       }
     }
@@ -387,7 +362,7 @@ std::vector<int> SelectViews(const PlyMesh& mesh,
       int best_count =
           label_counts.count(best_label) ? label_counts[best_label] : 0;
       for (const auto& [label, count] : label_counts) {
-        if (count > best_count && scores[fi * num_images + label] > 0) {
+        if (count > best_count && eligible_views[fi * num_images + label]) {
           best_count = count;
           best_label = label;
         }
@@ -727,9 +702,12 @@ void BakeTexture(Bitmap* atlas,
                bary.z() * rp.face_projections[i][2]) *
               texture_inv_scale_factor;
 
-          const auto color =
-              src_bmp.InterpolateBilinear(static_cast<double>(img_pos.x()),
-                                          static_cast<double>(img_pos.y()));
+          // Projections are in continuous coordinates (pixel centers at
+          // integer + 0.5), while Bitmap sampling expects pixel centers
+          // at integers.
+          const auto color = src_bmp.InterpolateBilinear(
+              static_cast<double>(img_pos.x()) - 0.5,
+              static_cast<double>(img_pos.y()) - 0.5);
           if (!color) {
             continue;
           }
@@ -853,10 +831,13 @@ void ApplyGlobalColorCorrection(
         const Eigen::Vector2f proj_l = ProjectPoint(img_l.GetP(), vert);
         const Eigen::Vector2f proj_r = ProjectPoint(img_r.GetP(), vert);
 
-        const auto color_l =
-            img_l.GetBitmap().InterpolateBilinear(proj_l.x(), proj_l.y());
-        const auto color_r =
-            img_r.GetBitmap().InterpolateBilinear(proj_r.x(), proj_r.y());
+        // Projections are in continuous coordinates (pixel centers at
+        // integer + 0.5), while Bitmap sampling expects pixel centers
+        // at integers.
+        const auto color_l = img_l.GetBitmap().InterpolateBilinear(
+            proj_l.x() - 0.5, proj_l.y() - 0.5);
+        const auto color_r = img_r.GetBitmap().InterpolateBilinear(
+            proj_r.x() - 0.5, proj_r.y() - 0.5);
         if (!color_l || !color_r) {
           continue;
         }
@@ -959,11 +940,11 @@ void ApplyGlobalColorCorrection(
           auto color =
               atlas->GetPixel(px, py).value_or(BitmapColor<uint8_t>(0));
           color.r = static_cast<uint8_t>(
-              std::max(0.0, std::min(255.0, color.r + offset_interp[0])));
+              std::clamp(color.r + offset_interp[0], 0.0, 255.0));
           color.g = static_cast<uint8_t>(
-              std::max(0.0, std::min(255.0, color.g + offset_interp[1])));
+              std::clamp(color.g + offset_interp[1], 0.0, 255.0));
           color.b = static_cast<uint8_t>(
-              std::max(0.0, std::min(255.0, color.b + offset_interp[2])));
+              std::clamp(color.b + offset_interp[2], 0.0, 255.0));
           atlas->SetPixel(px, py, color);
         }
       }
@@ -1036,8 +1017,7 @@ void InpaintAtlas(Bitmap* atlas,
 bool MeshTextureMappingOptions::Check() const {
   CHECK_OPTION_GT(min_cos_normal_angle, 0.0);
   CHECK_OPTION_LE(min_cos_normal_angle, 1.0);
-  CHECK_OPTION_GE(min_visible_vertices, 1);
-  CHECK_OPTION_LE(min_visible_vertices, 3);
+  CHECK_OPTION_IN(min_visible_vertices, 1, 3);
   CHECK_OPTION_GE(view_selection_smoothing_iterations, 0);
   CHECK_OPTION_GE(atlas_patch_padding, 0);
   CHECK_OPTION_GE(inpaint_radius, 0);

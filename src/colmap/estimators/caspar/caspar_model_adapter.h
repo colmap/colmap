@@ -1,4 +1,8 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
 #pragma once
+
+#ifdef CASPAR_ENABLED
 
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/scene/camera.h"
@@ -984,3 +988,5 @@ inline caspar::GraphSolver CreateSolver(
 }
 
 }  // namespace colmap
+
+#endif  // CASPAR_ENABLED

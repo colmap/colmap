@@ -1,38 +1,14 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/sensor/bitmap.h"
 
 #include "colmap/util/testing.h"
 
 #include <fstream>
+#include <iterator>
+#include <string>
 #include <tuple>
+#include <vector>
 
 #include <OpenImageIO/imagebufalgo.h>
 #include <OpenImageIO/imageio.h>
@@ -47,12 +23,82 @@ void WriteImageOIIO(const int width,
                     const int channels,
                     const std::filesystem::path& path,
                     const uint8_t* data) {
-  const OIIO::ImageSpec spec(width, height, channels, OIIO::TypeDesc::UINT8);
+  OIIO::ImageSpec spec(width, height, channels, OIIO::TypeDesc::UINT8);
+  if (channels == 2 || channels == 4) {
+    spec["oiio:UnassociatedAlpha"] = 1;
+  }
   auto output = OIIO::ImageOutput::create(path.string());
   ASSERT_NE(output, nullptr);
   ASSERT_TRUE(output->open(path.string(), spec));
   ASSERT_TRUE(output->write_image(OIIO::TypeDesc::UINT8, data));
   ASSERT_TRUE(output->close());
+}
+
+bool AddIptcMetadataToJpeg(const std::filesystem::path& path) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    return false;
+  }
+
+  const std::istreambuf_iterator<char> begin(input);
+  const std::istreambuf_iterator<char> end;
+  std::string jpeg(begin, end);
+  input.close();
+  if (jpeg.size() < 2 || static_cast<uint8_t>(jpeg[0]) != 0xff ||
+      static_cast<uint8_t>(jpeg[1]) != 0xd8) {
+    return false;
+  }
+
+  // Add an empty IPTC ObjectName followed by a populated City tag.
+  const std::string city = "Chapel Hill";
+  std::vector<uint8_t> iptc_data = {0x1c,
+                                    0x02,
+                                    0x05,
+                                    0x00,
+                                    0x00,
+                                    0x1c,
+                                    0x02,
+                                    0x5a,
+                                    0x00,
+                                    static_cast<uint8_t>(city.size())};
+  iptc_data.insert(iptc_data.end(), city.begin(), city.end());
+
+  std::vector<uint8_t> resource;
+  const std::string resource_signature = "8BIM";
+  resource.insert(
+      resource.end(), resource_signature.begin(), resource_signature.end());
+  resource.insert(resource.end(), {0x04, 0x04, 0x00, 0x00});
+  const uint32_t resource_size = static_cast<uint32_t>(iptc_data.size());
+  resource.push_back(static_cast<uint8_t>(resource_size >> 24));
+  resource.push_back(static_cast<uint8_t>(resource_size >> 16));
+  resource.push_back(static_cast<uint8_t>(resource_size >> 8));
+  resource.push_back(static_cast<uint8_t>(resource_size));
+  resource.insert(resource.end(), iptc_data.begin(), iptc_data.end());
+  if (iptc_data.size() % 2 != 0) {
+    resource.push_back(0);
+  }
+
+  std::vector<uint8_t> payload;
+  const std::string photoshop_header = "Photoshop 3.0";
+  payload.insert(
+      payload.end(), photoshop_header.begin(), photoshop_header.end());
+  payload.push_back(0);
+  payload.insert(payload.end(), resource.begin(), resource.end());
+
+  const uint16_t segment_size = static_cast<uint16_t>(payload.size() + 2);
+  std::vector<uint8_t> app13 = {0xff,
+                                0xed,
+                                static_cast<uint8_t>(segment_size >> 8),
+                                static_cast<uint8_t>(segment_size)};
+  app13.insert(app13.end(), payload.begin(), payload.end());
+  jpeg.insert(2, reinterpret_cast<const char*>(app13.data()), app13.size());
+
+  std::ofstream output(path, std::ios::binary | std::ios::trunc);
+  if (!output) {
+    return false;
+  }
+  output.write(jpeg.data(), static_cast<std::streamsize>(jpeg.size()));
+  return output.good();
 }
 
 TEST(BitmapColor, Empty) {
@@ -360,6 +406,50 @@ TEST(Bitmap, InterpolateBilinearGrey) {
   EXPECT_NEAR(color->r, 25.0f, 1e-5);
 }
 
+TEST(Bitmap, InterpolateBilinearGreyWithGradients) {
+  Bitmap bitmap(11, 10, /*as_rgb=*/false);
+  for (int y = 0; y < bitmap.Height(); ++y) {
+    for (int x = 0; x < bitmap.Width(); ++x) {
+      bitmap.SetPixel(x, y, BitmapColor<uint8_t>(2 * x + 3 * y + 10));
+    }
+  }
+  double dx = 0.0;
+  double dy = 0.0;
+  auto val = bitmap.InterpolateBilinearGrey(4.35, 3.65, &dx, &dy);
+  ASSERT_TRUE(val.has_value());
+  EXPECT_DOUBLE_EQ(*val, 2.0 * 4.35 + 3.0 * 3.65 + 10.0);
+  EXPECT_DOUBLE_EQ(dx, 2.0);
+  EXPECT_DOUBLE_EQ(dy, 3.0);
+
+  // Finite-difference check on a non-linear pixel neighborhood.
+  bitmap.SetPixel(5, 4, BitmapColor<uint8_t>(200));
+  val = bitmap.InterpolateBilinearGrey(4.35, 3.65, &dx, &dy);
+  ASSERT_TRUE(val.has_value());
+  const double eps = 1e-5;
+  const auto vp_x = bitmap.InterpolateBilinearGrey(4.35 + eps, 3.65);
+  const auto vm_x = bitmap.InterpolateBilinearGrey(4.35 - eps, 3.65);
+  ASSERT_TRUE(vp_x.has_value() && vm_x.has_value());
+  EXPECT_NEAR(dx, (*vp_x - *vm_x) / (2.0 * eps), 1e-8);
+  const auto vp_y = bitmap.InterpolateBilinearGrey(4.35, 3.65 + eps);
+  const auto vm_y = bitmap.InterpolateBilinearGrey(4.35, 3.65 - eps);
+  ASSERT_TRUE(vp_y.has_value() && vm_y.has_value());
+  EXPECT_NEAR(dy, (*vp_y - *vm_y) / (2.0 * eps), 1e-8);
+
+  // Out-of-bounds and NaN return std::nullopt; RGB and empty bitmaps throw.
+  EXPECT_FALSE(bitmap.InterpolateBilinearGrey(-0.1, 3.0).has_value());
+  EXPECT_FALSE(bitmap.InterpolateBilinearGrey(10.0, 3.0).has_value());
+  EXPECT_FALSE(bitmap.InterpolateBilinearGrey(3.0, 9.0).has_value());
+  EXPECT_FALSE(bitmap
+                   .InterpolateBilinearGrey(
+                       std::numeric_limits<double>::quiet_NaN(), 3.0)
+                   .has_value());
+  Bitmap rgb(11, 10, /*as_rgb=*/true);
+  EXPECT_THROW(rgb.InterpolateBilinearGrey(3.0, 3.0, &dx, &dy),
+               std::invalid_argument);
+  Bitmap empty;
+  EXPECT_THROW(empty.InterpolateBilinearGrey(0.0, 0.0), std::invalid_argument);
+}
+
 TEST(Bitmap, InterpolateBilinearOutOfBounds) {
   Bitmap bitmap(11, 10, /*as_rgb=*/true);
   bitmap.Fill(BitmapColor<uint8_t>(1, 2, 3));
@@ -371,6 +461,8 @@ TEST(Bitmap, InterpolateBilinearOutOfBounds) {
   EXPECT_FALSE(bitmap.InterpolateBilinear(-0.5, 5.0).has_value());
   // Negative y: y0=-1 < 0
   EXPECT_FALSE(bitmap.InterpolateBilinear(5.0, -0.5).has_value());
+  // Empty bitmap
+  EXPECT_FALSE(Bitmap().InterpolateBilinear(0.0, 0.0).has_value());
 }
 
 TEST(Bitmap, RescaleRGB) {
@@ -401,6 +493,19 @@ TEST(Bitmap, RescaleGrey) {
   EXPECT_EQ(bitmap2.Channels(), 1);
 }
 
+TEST(Bitmap, RescaleFilters) {
+  Bitmap bitmap(4, 4, /*as_rgb=*/false);
+  bitmap.Fill(BitmapColor<uint8_t>(0));
+  bitmap.SetPixel(0, 0, BitmapColor<uint8_t>(255));
+
+  Bitmap bilinear = bitmap.Clone();
+  bilinear.Rescale(1, 1, Bitmap::RescaleFilter::kBilinear);
+  Bitmap box = bitmap.Clone();
+  box.Rescale(1, 1, Bitmap::RescaleFilter::kBox);
+
+  EXPECT_NE(bilinear.GetPixel(0, 0)->r, box.GetPixel(0, 0)->r);
+}
+
 TEST(Bitmap, Thumbnail) {
   Bitmap bitmap(100, 80, /*as_rgb=*/true);
 
@@ -426,6 +531,18 @@ TEST(Bitmap, Thumbnail) {
   non_integer.Thumbnail(/*max_image_size=*/100);
   EXPECT_EQ(non_integer.Width(), 100);
   EXPECT_EQ(non_integer.Height(), 67);
+
+  // Thin images: the short side is clamped to at least 1 pixel instead of
+  // rounding to 0.
+  Bitmap thin_landscape(100, 1, /*as_rgb=*/true);
+  EXPECT_DOUBLE_EQ(thin_landscape.Thumbnail(/*max_image_size=*/10), 0.1);
+  EXPECT_EQ(thin_landscape.Width(), 10);
+  EXPECT_EQ(thin_landscape.Height(), 1);
+
+  Bitmap thin_portrait(1, 100, /*as_rgb=*/true);
+  EXPECT_DOUBLE_EQ(thin_portrait.Thumbnail(/*max_image_size=*/10), 0.1);
+  EXPECT_EQ(thin_portrait.Width(), 1);
+  EXPECT_EQ(thin_portrait.Height(), 10);
 }
 
 TEST(Bitmap, ThumbnailNoOp) {
@@ -520,6 +637,63 @@ TEST(Bitmap, Rot90NoOp) {
   EXPECT_EQ(rotated4.RowMajorData(), original_data);
 }
 
+TEST(Bitmap, Crop) {
+  Bitmap bitmap(10, 6, /*as_rgb=*/true);
+  bitmap.Fill(BitmapColor<uint8_t>(0, 0, 0));
+  bitmap.SetPixel(0, 0, BitmapColor<uint8_t>(10, 20, 30));
+  bitmap.SetPixel(9, 0, BitmapColor<uint8_t>(40, 50, 60));
+  bitmap.SetPixel(0, 5, BitmapColor<uint8_t>(70, 80, 90));
+  bitmap.SetPixel(9, 5, BitmapColor<uint8_t>(100, 110, 120));
+  bitmap.SetPixel(4, 3, BitmapColor<uint8_t>(130, 140, 150));
+
+  bitmap.Crop(2, 1, 5, 4);
+  EXPECT_EQ(bitmap.Width(), 5);
+  EXPECT_EQ(bitmap.Height(), 4);
+  EXPECT_EQ(bitmap.Channels(), 3);
+  // Top-left (2,1) -> (0,0), (4,3) -> (2,2).
+  EXPECT_EQ(bitmap.GetPixel(0, 0).value(), BitmapColor<uint8_t>(0, 0, 0));
+  EXPECT_EQ(bitmap.GetPixel(2, 2).value(), BitmapColor<uint8_t>(130, 140, 150));
+  EXPECT_EQ(bitmap.RowMajorData().size(), 5 * 4 * 3);
+}
+
+TEST(Bitmap, CropGrey) {
+  Bitmap bitmap(10, 6, /*as_rgb=*/false);
+  bitmap.Fill(BitmapColor<uint8_t>(0));
+  bitmap.SetPixel(9, 5, BitmapColor<uint8_t>(255));
+
+  bitmap.Crop(5, 2, 5, 4);
+  EXPECT_EQ(bitmap.Width(), 5);
+  EXPECT_EQ(bitmap.Height(), 4);
+  EXPECT_EQ(bitmap.Channels(), 1);
+  // Bottom-right (9,5) -> (4,3).
+  EXPECT_EQ(bitmap.GetPixel(4, 3).value().r, 255);
+  EXPECT_EQ(bitmap.GetPixel(0, 0).value().r, 0);
+}
+
+TEST(Bitmap, CropFullImageNoOp) {
+  Bitmap bitmap(10, 6, /*as_rgb=*/true);
+  bitmap.Fill(BitmapColor<uint8_t>(1, 2, 3));
+  const auto original_data = bitmap.RowMajorData();
+
+  bitmap.Crop(0, 0, 10, 6);
+  EXPECT_EQ(bitmap.Width(), 10);
+  EXPECT_EQ(bitmap.Height(), 6);
+  EXPECT_EQ(bitmap.RowMajorData(), original_data);
+}
+
+TEST(Bitmap, CropOutOfBounds) {
+  Bitmap bitmap(10, 6, /*as_rgb=*/true);
+  EXPECT_THROW(bitmap.Crop(-1, 0, 5, 5), std::invalid_argument);
+  EXPECT_THROW(bitmap.Crop(0, -1, 5, 5), std::invalid_argument);
+  EXPECT_THROW(bitmap.Crop(0, 0, 0, 5), std::invalid_argument);
+  EXPECT_THROW(bitmap.Crop(0, 0, 5, 0), std::invalid_argument);
+  EXPECT_THROW(bitmap.Crop(6, 0, 5, 5), std::invalid_argument);
+  EXPECT_THROW(bitmap.Crop(0, 2, 5, 5), std::invalid_argument);
+  // Failed crops leave the bitmap unmodified.
+  EXPECT_EQ(bitmap.Width(), 10);
+  EXPECT_EQ(bitmap.Height(), 6);
+}
+
 TEST(Bitmap, Clone) {
   Bitmap bitmap(100, 80, /*as_rgb=*/true);
   bitmap.Fill(BitmapColor<uint8_t>(0, 0, 0));
@@ -567,12 +741,21 @@ TEST(Bitmap, CloneAsGrey) {
   Bitmap bitmap(100, 80, /*as_rgb=*/true);
   bitmap.Fill(BitmapColor<uint8_t>(0, 0, 0));
   bitmap.SetPixel(0, 0, BitmapColor<uint8_t>(10, 20, 30));
+  bitmap.SetPixel(1, 0, BitmapColor<uint8_t>(1, 0, 4));
+  bitmap.SetPixel(2, 0, BitmapColor<uint8_t>(0, 0, 6));
+  bitmap.SetPixel(3, 0, BitmapColor<uint8_t>(255, 255, 255));
   const Bitmap cloned_bitmap = bitmap.CloneAsGrey();
   EXPECT_EQ(cloned_bitmap.Width(), 100);
   EXPECT_EQ(cloned_bitmap.Height(), 80);
   EXPECT_EQ(cloned_bitmap.Channels(), 1);
   EXPECT_EQ(cloned_bitmap.GetPixel(0, 0).value(),
             BitmapColor<uint8_t>(19, 19, 19));
+  EXPECT_EQ(cloned_bitmap.GetPixel(1, 0).value(),
+            BitmapColor<uint8_t>(1, 1, 1));
+  EXPECT_EQ(cloned_bitmap.GetPixel(2, 0).value(),
+            BitmapColor<uint8_t>(0, 0, 0));
+  EXPECT_EQ(cloned_bitmap.GetPixel(3, 0).value(),
+            BitmapColor<uint8_t>(255, 255, 255));
   const auto filename = CreateTestDir() / "bitmap.png";
   EXPECT_TRUE(cloned_bitmap.Write(filename));
   Bitmap read_bitmap;
@@ -610,6 +793,54 @@ TEST(Bitmap, SetGetMetaData) {
   EXPECT_FALSE(bitmap.GetMetaData("does_not_exist").has_value());
 }
 
+TEST(Bitmap, WriteJpegAndTiffWithEmptyIptcMetadata) {
+  const auto input_path = CreateTestDir() / "empty_iptc.jpg";
+  Bitmap source_bitmap(2, 2, /*as_rgb=*/true);
+  ASSERT_TRUE(source_bitmap.Write(input_path));
+  ASSERT_TRUE(AddIptcMetadataToJpeg(input_path));
+
+  Bitmap bitmap;
+  ASSERT_TRUE(bitmap.Read(input_path));
+  // OIIO versions differ in whether they surface empty IPTC tags on read, so
+  // set the empty field explicitly to exercise the write path
+  // deterministically.
+  bitmap.SetMetaData("IPTC:ObjectName", "");
+  const auto city = bitmap.GetMetaData("IPTC:City");
+  ASSERT_TRUE(city.has_value());
+  EXPECT_EQ(city.value(), "Chapel Hill");
+
+  const auto output_path = CreateTestDir() / "written_iptc.jpg";
+  ASSERT_TRUE(bitmap.Write(output_path));
+
+  Bitmap output_bitmap;
+  ASSERT_TRUE(output_bitmap.Read(output_path));
+  EXPECT_FALSE(output_bitmap.GetMetaData("IPTC:ObjectName").has_value());
+  const auto output_city = output_bitmap.GetMetaData("IPTC:City");
+  ASSERT_TRUE(output_city.has_value());
+  EXPECT_EQ(output_city.value(), "Chapel Hill");
+
+  // TIFF IPTC writing is opt-in, so enable it to exercise the same encoder.
+  const int write_iptc = 1;
+  bitmap.SetMetaData("tiff:write_iptc", "int", &write_iptc);
+  const auto tiff_output_path = CreateTestDir() / "written_iptc.tif";
+  ASSERT_TRUE(bitmap.Write(tiff_output_path));
+
+  Bitmap tiff_output_bitmap;
+  ASSERT_TRUE(tiff_output_bitmap.Read(tiff_output_path));
+  EXPECT_FALSE(tiff_output_bitmap.GetMetaData("IPTC:ObjectName").has_value());
+  const auto tiff_output_city = tiff_output_bitmap.GetMetaData("IPTC:City");
+  ASSERT_TRUE(tiff_output_city.has_value());
+#if OIIO_VERSION >= OIIO_MAKE_VERSION(2, 4, 0)
+  EXPECT_EQ(tiff_output_city.value(), "Chapel Hill");
+#else
+  // OIIO 2.2 corrupts TIFF IPTC string values on roundtrip, so only verify
+  // presence (i.e. populated fields are preserved, not filtered) there. The
+  // exact value is checked where TIFF IPTC is known to roundtrip correctly.
+  // The JPEG assertions above cover the exact-value preservation on all OIIO
+  // versions.
+#endif
+}
+
 TEST(Bitmap, CloneMetaData) {
   Bitmap bitmap(100, 80, /*as_rgb=*/true);
   const float kValue = 1.f;
@@ -621,6 +852,25 @@ TEST(Bitmap, CloneMetaData) {
   bitmap.CloneMetadata(&bitmap2);
   EXPECT_TRUE(bitmap2.GetMetaData("foobar", "float", &value));
   EXPECT_EQ(value, kValue);
+}
+
+TEST(Bitmap, CloneMetaDataPreservesTargetChannels) {
+  for (const bool as_rgb : {false, true}) {
+    SCOPED_TRACE(as_rgb);
+    const Bitmap source(3, 2, /*as_rgb=*/!as_rgb);
+    Bitmap target(5, 4, as_rgb);
+    target.Fill(BitmapColor<uint8_t>(12, 34, 56));
+    source.CloneMetadata(&target);
+    int metadata_channels = 0;
+    ASSERT_TRUE(target.GetMetaData("nchannels", "int", &metadata_channels));
+    ASSERT_EQ(metadata_channels, target.Channels());
+
+    const auto path = CreateTestDir() / "cloned_metadata.png";
+    ASSERT_TRUE(target.Write(path));
+    Bitmap read_bitmap;
+    ASSERT_TRUE(read_bitmap.Read(path, as_rgb));
+    EXPECT_EQ(read_bitmap.RowMajorData(), target.RowMajorData());
+  }
 }
 
 TEST(Bitmap, ExifOrientation) {
@@ -661,6 +911,21 @@ TEST(Bitmap, ExifCameraModelNoModel) {
       "Exif:FocalLengthIn35mmFilm", "float", &focal_length_in_35mm_film);
 
   EXPECT_FALSE(bitmap.ExifCameraModel().has_value());
+}
+
+TEST(Bitmap, ExifCameraModelUnknownFocalLength) {
+  Bitmap bitmap(100, 80, /*as_rgb=*/true);
+  bitmap.SetMetaData("Make", "make");
+  bitmap.SetMetaData("Model", "model");
+  const float unknown_focal_length = 0.f;
+  bitmap.SetMetaData(
+      "Exif:FocalLengthIn35mmFilm", "float", &unknown_focal_length);
+  bitmap.SetMetaData("Exif:FocalLength", "float", &unknown_focal_length);
+  EXPECT_FALSE(bitmap.ExifCameraModel().has_value());
+
+  const float focal_length = 35.f;
+  bitmap.SetMetaData("Exif:FocalLength", "float", &focal_length);
+  EXPECT_EQ(bitmap.ExifCameraModel(), "make-model-35.000000-100x80");
 }
 
 TEST(Bitmap, ExifCameraModelNoFocalLength) {
@@ -933,9 +1198,54 @@ TEST(Bitmap, ReadWriteLinearColorspace) {
   EXPECT_EQ(read_bitmap.Channels(), 3);
 
   // The colorspace metadata is "linear", so the write converts linear->linear
-  // and the read converts linear->linear (both no-ops). Combined with lossless
+  // (a no-op) and the read skips conversion. Combined with lossless
   // PNG, pixel data should round-trip exactly.
   EXPECT_EQ(read_bitmap.RowMajorData(), bitmap.RowMajorData());
+}
+
+// Reference conversion of a single row of RGB pixels.
+std::vector<uint8_t> ConvertColorSpaceOIIO(std::vector<uint8_t> pixels,
+                                           const char* from,
+                                           const char* to) {
+  const OIIO::ImageSpec spec(
+      static_cast<int>(pixels.size() / 3), 1, 3, OIIO::TypeDesc::UINT8);
+  OIIO::ImageBuf buf(spec, pixels.data());
+  EXPECT_TRUE(OIIO::ImageBufAlgo::colorconvert(buf, buf, from, to));
+  return pixels;
+}
+
+TEST(Bitmap, ReadLinearizationAndInverseWriteMatchOIIO) {
+  const auto dir = CreateTestDir();
+  const auto source = dir / "source.png";
+  const auto output = dir / "output.png";
+  const std::vector<uint8_t> pixels = {48, 96, 144, 80, 128, 192};
+  WriteImageOIIO(2, 1, 3, source, pixels.data());
+  const auto linear = ConvertColorSpaceOIIO(pixels, "sRGB", "linear");
+  ASSERT_NE(linear, pixels);
+
+  Bitmap bitmap;
+  ASSERT_TRUE(
+      bitmap.Read(source, /*as_rgb=*/true, /*linearize_colorspace=*/true));
+  EXPECT_EQ(bitmap.RowMajorData(), linear);
+
+  Bitmap decoded;
+  ASSERT_TRUE(bitmap.Write(output, /*delinearize_colorspace=*/true));
+  ASSERT_TRUE(decoded.Read(output));
+  EXPECT_EQ(decoded.RowMajorData(),
+            ConvertColorSpaceOIIO(linear, "linear", "sRGB"));
+
+  // Without delinearization, the linear pixels are written with a linear tag.
+  ASSERT_TRUE(bitmap.Write(output, /*delinearize_colorspace=*/false));
+  ASSERT_TRUE(
+      decoded.Read(output, /*as_rgb=*/true, /*linearize_colorspace=*/true));
+  EXPECT_EQ(decoded.RowMajorData(), linear);
+
+  // Rereading without linearization resets the linear state.
+  ASSERT_TRUE(
+      bitmap.Read(source, /*as_rgb=*/true, /*linearize_colorspace=*/false));
+  ASSERT_TRUE(bitmap.Write(output));
+  ASSERT_TRUE(decoded.Read(output));
+  EXPECT_EQ(decoded.RowMajorData(), pixels);
 }
 
 TEST(Bitmap, WriteJpegWithQuality) {
@@ -1194,17 +1504,21 @@ TEST(Bitmap, ReadNonExistentFile) {
       << "OIIO error was not cleared: " << pending_error;
 }
 
-TEST(Bitmap, ReadUnsupportedChannels) {
-  const auto filename = CreateTestDir() / "5channel.tif";
+TEST(Bitmap, ReadFailureKeepsBitmap) {
+  const auto dir = CreateTestDir();
+  const auto truncated = dir / "truncated.ppm";
+  std::ofstream(truncated, std::ios::binary) << "P6\n2 2\n255\n\n";
+  const auto unsupported = dir / "5channel.tif";
+  const std::vector<uint8_t> data(2 * 2 * 5, 128);
+  WriteImageOIIO(2, 2, 5, unsupported, data.data());
 
-  constexpr int kWidth = 2;
-  constexpr int kHeight = 2;
-  constexpr int kChannels = 5;
-  const std::vector<uint8_t> data(kWidth * kHeight * kChannels, 128);
-  WriteImageOIIO(kWidth, kHeight, kChannels, filename, data.data());
-
-  Bitmap bitmap;
-  EXPECT_FALSE(bitmap.Read(filename));
+  Bitmap bitmap(3, 4, /*as_rgb=*/true);
+  for (const auto& path : {truncated, unsupported}) {
+    EXPECT_FALSE(bitmap.Read(path)) << path;
+    EXPECT_EQ(bitmap.Width(), 3);
+    EXPECT_EQ(bitmap.Height(), 4);
+    EXPECT_EQ(bitmap.Channels(), 3);
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(

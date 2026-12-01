@@ -1,36 +1,11 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #pragma once
 
 #include <functional>
 #include <iterator>
+#include <type_traits>
+#include <utility>
 
 #ifdef _MSC_VER
 #if _MSC_VER >= 1600
@@ -67,7 +42,9 @@ namespace Eigen {
 using Matrix3x4f = Matrix<float, 3, 4>;
 using Matrix3x4d = Matrix<double, 3, 4>;
 using Matrix2x3d = Matrix<double, 2, 3>;
+using Matrix3x2d = Matrix<double, 3, 2>;
 using Matrix6d = Matrix<double, 6, 6>;
+using Matrix7d = Matrix<double, 7, 7>;
 using Vector3ub = Matrix<uint8_t, 3, 1>;
 using Vector4ub = Matrix<uint8_t, 4, 1>;
 using Vector6d = Matrix<double, 6, 1>;
@@ -92,6 +69,10 @@ constexpr rig_t kInvalidRigId = std::numeric_limits<rig_t>::max();
 // Unique identifier for cameras.
 using camera_t = uint32_t;
 constexpr camera_t kInvalidCameraId = std::numeric_limits<camera_t>::max();
+
+// Unique identifier for IMUs.
+using imu_t = uint32_t;
+constexpr imu_t kInvalidImuId = std::numeric_limits<imu_t>::max();
 
 // Unique identifier for images.
 using image_t = uint32_t;
@@ -349,6 +330,11 @@ struct filter_view {
 template <typename>
 struct always_false : std::false_type {};
 
+// Folds `value` into `seed`, following the classic boost::hash_combine spread.
+inline std::size_t HashCombine(std::size_t seed, std::size_t value) {
+  return seed ^ (value + 0x9e3779b9 + (seed << 6) + (seed >> 2));
+}
+
 // Hash functor for std::pair, e.g., for use with unordered containers keyed on
 // e.g., std::pair<point3D_t, point3D_t>. Provided as an explicit functor
 // (passed to the container) rather than a std::hash<std::pair<...>>
@@ -356,12 +342,29 @@ struct always_false : std::false_type {};
 // is a global ODR hazard: a downstream translation unit that implicitly
 // instantiates the primary template first would make the later explicit
 // specialization ill-formed.
+//
+// Packs both halves into disjoint bits when they fit in a size_t (collision-
+// free), else mixes them with HashCombine.
 struct PairHash {
   template <typename T1, typename T2>
   std::size_t operator()(const std::pair<T1, T2>& p) const {
-    const std::size_t h1 = std::hash<T1>{}(p.first);
-    const std::size_t h2 = std::hash<T2>{}(p.second);
-    return h1 ^ (h2 + 0x9e3779b9 + (h1 << 6) + (h1 >> 2));
+    // Pack into disjoint bits when possible (collision-free, unlike
+    // HashCombine); otherwise fall back to mixing.
+    if constexpr (std::is_integral_v<T1> && std::is_integral_v<T2> &&
+                  !std::is_same_v<T1, bool> && !std::is_same_v<T2, bool> &&
+                  sizeof(T1) + sizeof(T2) <= sizeof(std::size_t)) {
+      // Convert through the unsigned counterpart: the signed->unsigned cast
+      // is a bijection modulo 2^n, so negatives map losslessly into exactly
+      // their low 8*sizeof(T) bits. Both halves then occupy disjoint bit
+      // ranges, making the pack collision-free (unlike HashCombine).
+      return (static_cast<std::size_t>(
+                  static_cast<std::make_unsigned_t<T1>>(p.first))
+              << (8 * sizeof(T2))) |
+             static_cast<std::size_t>(
+                 static_cast<std::make_unsigned_t<T2>>(p.second));
+    } else {
+      return HashCombine(std::hash<T1>{}(p.first), std::hash<T2>{}(p.second));
+    }
   }
 };
 
@@ -370,20 +373,11 @@ struct PairHash {
 // This file provides specializations of the templated hash function for
 // custom types. These are used for comparison in unordered sets/maps.
 namespace std {
-// Hash function specialization for uint32_t pairs, e.g., image_t or camera_t.
-template <>
-struct hash<std::pair<uint32_t, uint32_t>> {
-  std::size_t operator()(const std::pair<uint32_t, uint32_t>& p) const {
-    const uint64_t s = (static_cast<uint64_t>(p.first) << 32) +
-                       static_cast<uint64_t>(p.second);
-    return std::hash<uint64_t>()(s);
-  }
-};
 
 template <>
 struct hash<colmap::sensor_t> {
   std::size_t operator()(const colmap::sensor_t& s) const noexcept {
-    return std::hash<std::pair<uint32_t, uint32_t>>{}(
+    return colmap::PairHash{}(
         std::make_pair(static_cast<uint32_t>(s.type), s.id));
   }
 };
@@ -391,10 +385,8 @@ struct hash<colmap::sensor_t> {
 template <>
 struct hash<colmap::data_t> {
   std::size_t operator()(const colmap::data_t& d) const noexcept {
-    const size_t h1 =
-        std::hash<uint64_t>{}(std::hash<colmap::sensor_t>{}(d.sensor_id));
-    const size_t h2 = std::hash<uint64_t>{}(d.id);
-    return h1 ^ (h2 + 0x9e3779b9 + (h1 << 6) + (h1 >> 2));
+    return colmap::HashCombine(std::hash<colmap::sensor_t>{}(d.sensor_id),
+                               std::hash<uint64_t>{}(d.id));
   }
 };
 
