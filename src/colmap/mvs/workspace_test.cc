@@ -10,6 +10,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -18,9 +19,7 @@ namespace colmap {
 namespace mvs {
 namespace {
 
-class ParameterizedWorkspaceTests
-    : public ::testing::TestWithParam<std::function<std::unique_ptr<Workspace>(
-          const Workspace::Options&)>> {
+class WorkspaceTest : public ::testing::Test {
  protected:
   void SetUp() override {
     temp_dir_ = CreateTestDir();
@@ -68,6 +67,25 @@ class ParameterizedWorkspaceTests
   std::filesystem::path temp_dir_;
   std::string image_name_;
 };
+
+class ParameterizedWorkspaceTests
+    : public WorkspaceTest,
+      public ::testing::WithParamInterface<std::function<
+          std::unique_ptr<Workspace>(const Workspace::Options&)>> {};
+
+TEST_F(WorkspaceTest, ReleaseEagerInputsAllowsReload) {
+  Workspace workspace(GetOptions());
+  workspace.Load({image_name_});
+  workspace.ReleaseEagerImageInputs(0);
+  EXPECT_THROW(workspace.GetBitmap(0), std::invalid_argument);
+  EXPECT_THROW(workspace.GetDepthMap(0), std::invalid_argument);
+  EXPECT_THROW(workspace.GetNormalMap(0), std::invalid_argument);
+
+  workspace.Load({image_name_});
+  EXPECT_FALSE(workspace.GetBitmap(0).IsEmpty());
+  EXPECT_GT(workspace.GetDepthMap(0).GetNumBytes(), 0);
+  EXPECT_GT(workspace.GetNormalMap(0).GetNumBytes(), 0);
+}
 
 TEST_P(ParameterizedWorkspaceTests, GetData) {
   auto workspace = GetParam()(GetOptions());

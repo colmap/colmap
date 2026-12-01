@@ -89,6 +89,12 @@ void Workspace::Load(const std::vector<std::string>& image_names) {
   timer.PrintMinutes();
 }
 
+void Workspace::ReleaseEagerImageInputs(const int image_idx) {
+  bitmaps_.at(image_idx).reset();
+  depth_maps_.at(image_idx).reset();
+  normal_maps_.at(image_idx).reset();
+}
+
 const Bitmap& Workspace::GetBitmap(const int image_idx) {
   return *THROW_CHECK_NOTNULL(bitmaps_.at(image_idx));
 }
