@@ -431,43 +431,48 @@ bool Bitmap::Read(const std::filesystem::path& path,
   // Handle images with alpha channel by dropping alpha:
   // - 4 channels (RGBA) -> 3 channels (RGB)
   // - 2 channels (grayscale + alpha) -> 1 channel (grayscale)
+  int channels = 0;
   if (file_channels == 4) {
-    channels_ = 3;
+    channels = 3;
   } else if (file_channels == 2) {
-    channels_ = 1;
+    channels = 1;
   } else if (file_channels == 1 || file_channels == 3) {
-    channels_ = file_channels;
+    channels = file_channels;
   } else {
     VLOG(3) << "Unsupported number of channels: " << file_channels;
     return false;
   }
 
-  width_ = image_spec.width;
-  height_ = image_spec.height;
-  linear_colorspace_ = false;
-  data_.resize(width_ * height_ * channels_);
+  // Decode into locals so that failures leave the bitmap unchanged.
+  std::vector<uint8_t> data(static_cast<size_t>(image_spec.width) *
+                            image_spec.height * channels);
   // Note that OIIO supports reading a subset of channels.
-  const bool read_success = input->read_image(
-      0, 0, 0, channels_, OIIO::TypeDesc::UINT8, data_.data());
+  const bool read_success =
+      input->read_image(0, 0, 0, channels, OIIO::TypeDesc::UINT8, data.data());
   if (!read_success) {
-    const std::string error = input->geterror();
-    VLOG(3) << "Could not read pixels from " << path << ", error = " << error;
+    VLOG(3) << "Could not read pixels from " << path
+            << ", error = " << input->geterror();
   }
 
   // Capture metadata added during decoding before close invalidates the spec.
   auto meta_data = std::make_unique<OIIOMetaData>();
   meta_data->image_spec = image_spec;
-  meta_data->image_spec.nchannels = channels_;
-  meta_data_ = std::move(meta_data);
+  meta_data->image_spec.nchannels = channels;
 
   const bool close_success = input->close();
   if (!close_success) {
-    const std::string error = input->geterror();
-    VLOG(3) << "Error closing " << path << ", error = " << error;
+    VLOG(3) << "Error closing " << path << ", error = " << input->geterror();
   }
   if (!read_success || !close_success) {
     return false;
   }
+
+  width_ = meta_data->image_spec.width;
+  height_ = meta_data->image_spec.height;
+  channels_ = channels;
+  linear_colorspace_ = false;
+  data_ = std::move(data);
+  meta_data_ = std::move(meta_data);
 
   if (linearize_colorspace) {
     const std::string colorspace =
@@ -516,7 +521,8 @@ bool Bitmap::Write(const std::filesystem::path& path,
         data_.data(), width_, height_, channels_, "linear", *colorspace);
     output_data_ptr = maybe_linearized_output_data.data();
   } else if (linear_colorspace_) {
-    // The source metadata remains the destination for later inverse writes.
+    // Tag linear pixels; meta_data_ keeps the source colorspace for
+    // delinearized writes.
     SetImageSpecColorSpace(meta_data.image_spec, "linear");
   }
 

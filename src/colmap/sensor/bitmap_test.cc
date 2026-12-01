@@ -22,10 +22,8 @@ void WriteImageOIIO(const int width,
                     const int height,
                     const int channels,
                     const std::filesystem::path& path,
-                    const uint8_t* data,
-                    const char* colorspace = nullptr) {
+                    const uint8_t* data) {
   OIIO::ImageSpec spec(width, height, channels, OIIO::TypeDesc::UINT8);
-  if (colorspace != nullptr) spec.attribute("oiio:ColorSpace", colorspace);
   if (channels == 2 || channels == 4) {
     spec["oiio:UnassociatedAlpha"] = 1;
   }
@@ -1120,25 +1118,20 @@ TEST(Bitmap, ReadWriteLinearColorspace) {
   EXPECT_EQ(read_bitmap.Channels(), 3);
 
   // The colorspace metadata is "linear", so the write converts linear->linear
-  // and the read converts linear->linear (both no-ops). Combined with lossless
+  // (a no-op) and the read skips conversion. Combined with lossless
   // PNG, pixel data should round-trip exactly.
   EXPECT_EQ(read_bitmap.RowMajorData(), bitmap.RowMajorData());
 }
 
-std::vector<uint8_t> ConvertPixelsWithOIIO(const Bitmap& bitmap,
-                                           const std::string& from,
-                                           const std::string& to) {
-  const OIIO::ImageSpec spec(bitmap.Width(),
-                             bitmap.Height(),
-                             bitmap.Channels(),
-                             OIIO::TypeDesc::UINT8);
-  OIIO::ImageBuf input(spec,
-                       const_cast<uint8_t*>(bitmap.RowMajorData().data()));
-  std::vector<uint8_t> data(bitmap.NumBytes());
-  OIIO::ImageBuf output(spec, data.data());
-  EXPECT_TRUE(OIIO::ImageBufAlgo::colorconvert(
-      output, input, from.c_str(), to.c_str()));
-  return data;
+// Reference conversion of a single row of RGB pixels.
+std::vector<uint8_t> ConvertColorSpaceOIIO(std::vector<uint8_t> pixels,
+                                           const char* from,
+                                           const char* to) {
+  const OIIO::ImageSpec spec(
+      static_cast<int>(pixels.size() / 3), 1, 3, OIIO::TypeDesc::UINT8);
+  OIIO::ImageBuf buf(spec, pixels.data());
+  EXPECT_TRUE(OIIO::ImageBufAlgo::colorconvert(buf, buf, from, to));
+  return pixels;
 }
 
 TEST(Bitmap, ReadLinearizationAndInverseWriteMatchOIIO) {
@@ -1146,23 +1139,28 @@ TEST(Bitmap, ReadLinearizationAndInverseWriteMatchOIIO) {
   const auto source = dir / "source.png";
   const auto output = dir / "output.png";
   const std::vector<uint8_t> pixels = {48, 96, 144, 80, 128, 192};
-  WriteImageOIIO(2, 1, 3, source, pixels.data(), "sRGB");
-
-  Bitmap decoded;
-  ASSERT_TRUE(decoded.Read(source));
-  ASSERT_EQ(decoded.RowMajorData(), pixels);
-  const auto linear = ConvertPixelsWithOIIO(decoded, "sRGB", "linear");
+  WriteImageOIIO(2, 1, 3, source, pixels.data());
+  const auto linear = ConvertColorSpaceOIIO(pixels, "sRGB", "linear");
   ASSERT_NE(linear, pixels);
 
   Bitmap bitmap;
   ASSERT_TRUE(
       bitmap.Read(source, /*as_rgb=*/true, /*linearize_colorspace=*/true));
   EXPECT_EQ(bitmap.RowMajorData(), linear);
-  const auto encoded = ConvertPixelsWithOIIO(bitmap, "linear", "sRGB");
+
+  Bitmap decoded;
   ASSERT_TRUE(bitmap.Write(output, /*delinearize_colorspace=*/true));
   ASSERT_TRUE(decoded.Read(output));
-  EXPECT_EQ(decoded.RowMajorData(), encoded);
+  EXPECT_EQ(decoded.RowMajorData(),
+            ConvertColorSpaceOIIO(linear, "linear", "sRGB"));
 
+  // Without delinearization, the linear pixels are written with a linear tag.
+  ASSERT_TRUE(bitmap.Write(output, /*delinearize_colorspace=*/false));
+  ASSERT_TRUE(
+      decoded.Read(output, /*as_rgb=*/true, /*linearize_colorspace=*/true));
+  EXPECT_EQ(decoded.RowMajorData(), linear);
+
+  // Rereading without linearization resets the linear state.
   ASSERT_TRUE(
       bitmap.Read(source, /*as_rgb=*/true, /*linearize_colorspace=*/false));
   ASSERT_TRUE(bitmap.Write(output));
@@ -1426,33 +1424,21 @@ TEST(Bitmap, ReadNonExistentFile) {
       << "OIIO error was not cleared: " << pending_error;
 }
 
-TEST(Bitmap, ReadTruncatedImage) {
-  const auto filename = CreateTestDir() / "truncated.ppm";
-  {
-    std::ofstream file(filename, std::ios::binary);
-    file << "P6\n2 2\n255\n";
-    file.put(10);
-    ASSERT_TRUE(file.good());
-  }
-
-  Bitmap bitmap;
-  EXPECT_FALSE(bitmap.Read(filename));
-}
-
-TEST(Bitmap, ReadUnsupportedChannels) {
-  const auto filename = CreateTestDir() / "5channel.tif";
-
-  constexpr int kWidth = 2;
-  constexpr int kHeight = 2;
-  constexpr int kChannels = 5;
-  const std::vector<uint8_t> data(kWidth * kHeight * kChannels, 128);
-  WriteImageOIIO(kWidth, kHeight, kChannels, filename, data.data());
+TEST(Bitmap, ReadFailureKeepsBitmap) {
+  const auto dir = CreateTestDir();
+  const auto truncated = dir / "truncated.ppm";
+  std::ofstream(truncated, std::ios::binary) << "P6\n2 2\n255\n\n";
+  const auto unsupported = dir / "5channel.tif";
+  const std::vector<uint8_t> data(2 * 2 * 5, 128);
+  WriteImageOIIO(2, 2, 5, unsupported, data.data());
 
   Bitmap bitmap(3, 4, /*as_rgb=*/true);
-  EXPECT_FALSE(bitmap.Read(filename));
-  EXPECT_EQ(bitmap.Width(), 3);
-  EXPECT_EQ(bitmap.Height(), 4);
-  EXPECT_EQ(bitmap.Channels(), 3);
+  for (const auto& path : {truncated, unsupported}) {
+    EXPECT_FALSE(bitmap.Read(path)) << path;
+    EXPECT_EQ(bitmap.Width(), 3);
+    EXPECT_EQ(bitmap.Height(), 4);
+    EXPECT_EQ(bitmap.Channels(), 3);
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(
