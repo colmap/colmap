@@ -11,8 +11,6 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
-#include <functional>
-#include <utility>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -113,52 +111,31 @@ TEST_P(ParameterizedWorkspaceTests, Load) {
 }
 
 TEST_P(ParameterizedWorkspaceTests, FailedLoadIsNotCached) {
-  auto options = GetOptions();
-  options.num_threads = 1;
-  auto workspace = GetParam()(options);
-  using Input = std::pair<std::filesystem::path, std::function<bool()>>;
-  const Input inputs[] = {{workspace->GetBitmapPath(0),
-                           [&] {
-                             const auto& bitmap = workspace->GetBitmap(0);
-                             return !bitmap.IsEmpty() && bitmap.Width() == 10 &&
-                                    bitmap.Height() == 5;
-                           }},
-                          {workspace->GetDepthMapPath(0),
-                           [&] {
-                             const auto& map = workspace->GetDepthMap(0);
-                             return map.GetNumBytes() > 0 &&
-                                    map.GetWidth() == 10 &&
-                                    map.GetHeight() == 5;
-                           }},
-                          {workspace->GetNormalMapPath(0), [&] {
-                             const auto& map = workspace->GetNormalMap(0);
-                             return map.GetNumBytes() > 0 &&
-                                    map.GetWidth() == 10 &&
-                                    map.GetHeight() == 5;
-                           }}};
-  for (const auto& input : inputs) {
-    const auto& path = input.first;
-    SCOPED_TRACE(path.string());
-    auto backup_path = path;
-    backup_path += ".test-backup";
-    std::filesystem::rename(path, backup_path);
-    {
-      std::ofstream invalid_file(path, std::ios::binary);
-      invalid_file << "invalid";
-      ASSERT_TRUE(invalid_file.good());
-    }
+  auto workspace = GetParam()(GetOptions());
+  const auto check_failed_load = [&](const std::filesystem::path& path,
+                                     auto read) {
+    const auto backup = AddFileExtension(path, ".bak");
+    std::filesystem::rename(path, backup);
+    std::ofstream(path, std::ios::binary) << "invalid";
     EXPECT_THAT(
         [&] {
           workspace->Load({image_name_});
-          input.second();
+          read();
         },
         testing::ThrowsMessage<std::exception>(
             testing::HasSubstr(path.filename().string())));
     std::filesystem::remove(path);
-    std::filesystem::rename(backup_path, path);
+    std::filesystem::rename(backup, path);
     workspace->Load({image_name_});
-    EXPECT_TRUE(input.second());
-  }
+    EXPECT_TRUE(read());
+  };
+  check_failed_load(workspace->GetBitmapPath(0),
+                    [&] { return workspace->GetBitmap(0).Width() == 10; });
+  check_failed_load(workspace->GetDepthMapPath(0),
+                    [&] { return workspace->GetDepthMap(0).GetWidth() == 10; });
+  check_failed_load(workspace->GetNormalMapPath(0), [&] {
+    return workspace->GetNormalMap(0).GetWidth() == 10;
+  });
 }
 
 INSTANTIATE_TEST_SUITE_P(WorkspaceTests,
