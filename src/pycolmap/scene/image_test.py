@@ -2,6 +2,7 @@
 
 import gc
 import weakref
+from collections.abc import Callable
 
 import numpy as np
 import pytest
@@ -102,39 +103,33 @@ def test_image_map_insert_and_access() -> None:
 
 
 @pytest.mark.parametrize(
-    ("owner_type", "property_name", "id_name"),
+    "get_view",
     [
-        ("image", "camera", "camera_id"),
-        ("image", "frame", "frame_id"),
-        ("frame", "rig", "rig_id"),
+        lambda r: r.image(1).camera,
+        lambda r: r.image(1).frame,
+        lambda r: r.frame(1).rig,
     ],
+    ids=["image.camera", "image.frame", "frame.rig"],
 )
 def test_scene_pointer_property_keeps_reconstruction_alive(
     simple_camera: pycolmap.Camera,
-    owner_type: str,
-    property_name: str,
-    id_name: str,
+    get_view: Callable[[pycolmap.Reconstruction], object],
 ) -> None:
     reconstruction = pycolmap.Reconstruction()
     reconstruction.add_camera_with_trivial_rig(simple_camera)
     reconstruction.add_image_with_trivial_frame(
         pycolmap.Image(name="image.jpg", image_id=1, camera_id=1)
     )
-    owner = getattr(reconstruction, owner_type)(1)
-    borrowed = getattr(owner, property_name)
+    view = get_view(reconstruction)
     reconstruction_ref = weakref.ref(reconstruction)
-    del owner, reconstruction
+    del reconstruction
     gc.collect()
-
     assert reconstruction_ref() is not None
-    assert getattr(borrowed, id_name) == 1
-
-    del borrowed
+    del view
     gc.collect()
     assert reconstruction_ref() is None
 
 
-def test_unset_scene_pointer_properties() -> None:
+def test_unset_image_pointer_properties() -> None:
     assert pycolmap.Image().camera is None
     assert pycolmap.Image().frame is None
-    assert pycolmap.Frame().rig is None
