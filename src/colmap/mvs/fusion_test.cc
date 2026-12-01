@@ -219,6 +219,8 @@ TEST(StereoFusion, Rotation180Invariance) {
 
     Mat<float> depth_map(width, height, 1);
     depth_map.Fill(0.0f);
+    // The earlier seed has a zero normal and must not affect the next point.
+    depth_map.Set(row, col - 1, 0, 2 * test_depth);
     depth_map.Set(row, col, 0, test_depth);
     depth_map.Write(dir / "stereo" / "depth_maps" / "image.png.geometric.bin");
 
