@@ -3,6 +3,8 @@
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 
 #include "colmap/geometry/rigid3_matchers.h"
+#include "colmap/geometry/sim3_matchers.h"
+#include "colmap/scene/database_sqlite.h"
 #include "colmap/scene/reconstruction_matchers.h"
 #include "colmap/scene/synthetic.h"
 #include "colmap/sensor/models.h"
@@ -11,6 +13,7 @@
 
 #include <limits>
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 // Due to pose normalization operations, constant variables may not be perfectly
@@ -53,19 +56,6 @@ constexpr double kConstantPoseVarEps = 1e-9;
                 Rigid3dNear((orig_image).CamFromWorld(), \
                             kConstantPoseVarEps,         \
                             kConstantPoseVarEps));       \
-  }
-
-#define CheckConstantCamFromWorldTranslationCoord(image, orig_image) \
-  {                                                                  \
-    size_t num_constant_coords = 0;                                  \
-    for (int i = 0; i < 3; ++i) {                                    \
-      if (std::abs((image).CamFromWorld().translation()(i) -         \
-                   (orig_image).CamFromWorld().translation()(i)) <   \
-          kConstantPoseVarEps) {                                     \
-        ++num_constant_coords;                                       \
-      }                                                              \
-    }                                                                \
-    EXPECT_EQ(num_constant_coords, 1);                               \
   }
 
 #define CheckVariablePoint(point, orig_point) \
@@ -138,7 +128,6 @@ TEST(DefaultBundleAdjuster, NominalMultiCameraRig) {
   for (const image_t image_id : reconstruction.RegImageIds()) {
     config.AddImage(image_id);
   }
-  config.FixGauge(BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD);
 
   BundleAdjustmentOptions options;
   std::unique_ptr<BundleAdjuster> bundle_adjuster =
@@ -168,7 +157,6 @@ TEST(DefaultBundleAdjuster, Cancellation) {
   for (const image_t image_id : reconstruction.RegImageIds()) {
     config.AddImage(image_id);
   }
-  config.FixGauge(BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD);
 
   int num_checks = 0;
   BundleAdjustmentOptions options;
@@ -208,7 +196,6 @@ TEST(DefaultBundleAdjuster, ThreeViewSpherical) {
   config.AddImage(1);
   config.AddImage(2);
   config.AddImage(3);
-  config.FixGauge(BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD);
 
   BundleAdjustmentOptions options;
   std::unique_ptr<BundleAdjuster> bundle_adjuster =
@@ -226,10 +213,10 @@ TEST(DefaultBundleAdjuster, ThreeViewSpherical) {
     EXPECT_EQ(camera.params, orig_reconstruction.Camera(camera_id).params);
   }
 
-  CheckConstantCamFromWorld(reconstruction.Image(1),
+  CheckVariableCamFromWorld(reconstruction.Image(1),
                             orig_reconstruction.Image(1));
-  CheckConstantCamFromWorldTranslationCoord(reconstruction.Image(2),
-                                            orig_reconstruction.Image(2));
+  CheckVariableCamFromWorld(reconstruction.Image(2),
+                            orig_reconstruction.Image(2));
   CheckVariableCamFromWorld(reconstruction.Image(3),
                             orig_reconstruction.Image(3));
   for (const auto& [point3D_id, point3D] : reconstruction.Points3D()) {
@@ -254,7 +241,6 @@ TEST(DefaultBundleAdjuster, TwoViewRig) {
   for (const image_t image_id : reconstruction.RegImageIds()) {
     config.AddImage(image_id);
   }
-  config.FixGauge(BundleAdjustmentGauge::THREE_POINTS);
 
   BundleAdjustmentOptions options;
   std::unique_ptr<BundleAdjuster> bundle_adjuster =
@@ -268,12 +254,12 @@ TEST(DefaultBundleAdjuster, TwoViewRig) {
 
   // 100 points, 4 images, 2 residuals per point per image
   EXPECT_EQ(GetCeresSummary(summary.get()).num_residuals_reduced, 800);
-  // 97 x 3 point parameters (3 fixed for gauge)
+  // 100 x 3 point parameters
   // + 2 x 6 rig_from_world parameters
   // + 1 x 6 sensor_from_rig parameters
   // + 2 x 2 camera parameters
   EXPECT_EQ(GetCeresSummary(summary.get()).num_effective_parameters_reduced,
-            313);
+            322);
 
   CheckVariableCamera(reconstruction.Camera(1), orig_reconstruction.Camera(1));
   CheckVariableCamFromWorld(reconstruction.Image(1),
@@ -283,13 +269,9 @@ TEST(DefaultBundleAdjuster, TwoViewRig) {
   CheckVariableCamFromWorld(reconstruction.Image(2),
                             orig_reconstruction.Image(2));
 
-  size_t num_variable_points = 0;
   for (const auto& [point3D_id, point3D] : reconstruction.Points3D()) {
-    if (point3D != orig_reconstruction.Point3D(point3D_id)) {
-      ++num_variable_points;
-    }
+    CheckVariablePoint(point3D, orig_reconstruction.Point3D(point3D_id));
   }
-  EXPECT_EQ(num_variable_points, 97);
 }
 
 TEST(DefaultBundleAdjuster, ManyViewRig) {
@@ -309,7 +291,6 @@ TEST(DefaultBundleAdjuster, ManyViewRig) {
   for (const image_t image_id : reconstruction.RegImageIds()) {
     config.AddImage(image_id);
   }
-  config.FixGauge(BundleAdjustmentGauge::THREE_POINTS);
 
   BundleAdjustmentOptions options;
   std::unique_ptr<BundleAdjuster> bundle_adjuster =
@@ -323,12 +304,12 @@ TEST(DefaultBundleAdjuster, ManyViewRig) {
 
   // 100 points, 30 images, 2 residuals per point per image
   EXPECT_EQ(GetCeresSummary(summary.get()).num_residuals_reduced, 6000);
-  // 97 x 3 point parameters (3 fixed for gauge)
+  // 100 x 3 point parameters
   // + 10 x 6 rig_from_world parameters
   // + 4 x 6 sensor_from_rig parameters
   // + 6 x 2 camera parameters
   EXPECT_EQ(GetCeresSummary(summary.get()).num_effective_parameters_reduced,
-            387);
+            396);
 
   for (const auto& [camera_id, camera] : reconstruction.Cameras()) {
     CheckVariableCamera(camera, orig_reconstruction.Camera(camera_id));
@@ -339,13 +320,9 @@ TEST(DefaultBundleAdjuster, ManyViewRig) {
                               orig_reconstruction.Image(image_id));
   }
 
-  size_t num_variable_points = 0;
   for (const auto& [point3D_id, point3D] : reconstruction.Points3D()) {
-    if (point3D != orig_reconstruction.Point3D(point3D_id)) {
-      ++num_variable_points;
-    }
+    CheckVariablePoint(point3D, orig_reconstruction.Point3D(point3D_id));
   }
-  EXPECT_EQ(num_variable_points, 97);
 }
 
 TEST(DefaultBundleAdjuster, ManyViewRigConstantSensorFromRig) {
@@ -366,7 +343,6 @@ TEST(DefaultBundleAdjuster, ManyViewRigConstantSensorFromRig) {
     config.AddImage(image_id);
   }
   config.SetConstantSensorFromRigPose(reconstruction.Camera(2).SensorId());
-  config.FixGauge(BundleAdjustmentGauge::THREE_POINTS);
 
   BundleAdjustmentOptions options;
   std::unique_ptr<BundleAdjuster> bundle_adjuster =
@@ -380,12 +356,12 @@ TEST(DefaultBundleAdjuster, ManyViewRigConstantSensorFromRig) {
 
   // 100 points, 30 images, 2 residuals per point per image
   EXPECT_EQ(GetCeresSummary(summary.get()).num_residuals_reduced, 6000);
-  // 97 x 3 point parameters (3 fixed for gauge)
+  // 100 x 3 point parameters
   // + 10 x 6 rig_from_world parameters
   // + 3 x 6 sensor_from_rig parameters
   // + 6 x 2 camera parameters
   EXPECT_EQ(GetCeresSummary(summary.get()).num_effective_parameters_reduced,
-            381);
+            390);
 
   for (const auto& [camera_id, camera] : reconstruction.Cameras()) {
     CheckVariableCamera(camera, orig_reconstruction.Camera(camera_id));
@@ -396,13 +372,9 @@ TEST(DefaultBundleAdjuster, ManyViewRigConstantSensorFromRig) {
                               orig_reconstruction.Image(image_id));
   }
 
-  size_t num_variable_points = 0;
   for (const auto& [point3D_id, point3D] : reconstruction.Points3D()) {
-    if (point3D != orig_reconstruction.Point3D(point3D_id)) {
-      ++num_variable_points;
-    }
+    CheckVariablePoint(point3D, orig_reconstruction.Point3D(point3D_id));
   }
-  EXPECT_EQ(num_variable_points, 97);
 }
 
 TEST(DefaultBundleAdjuster, ManyViewRigConstantRigFromWorld) {
@@ -424,7 +396,6 @@ TEST(DefaultBundleAdjuster, ManyViewRigConstantRigFromWorld) {
   }
   const frame_t constant_frame_id = 1;
   config.SetConstantRigFromWorldPose(constant_frame_id);
-  config.FixGauge(BundleAdjustmentGauge::THREE_POINTS);
 
   BundleAdjustmentOptions options;
   std::unique_ptr<BundleAdjuster> bundle_adjuster =
@@ -438,12 +409,12 @@ TEST(DefaultBundleAdjuster, ManyViewRigConstantRigFromWorld) {
 
   // 100 points, 30 images, 2 residuals per point per image
   EXPECT_EQ(GetCeresSummary(summary.get()).num_residuals_reduced, 6000);
-  // 97 x 3 point parameters (3 fixed for gauge)
+  // 100 x 3 point parameters
   // + 9 x 6 rig_from_world parameters
   // + 4 x 6 sensor_from_rig parameters
   // + 6 x 2 camera parameters
   EXPECT_EQ(GetCeresSummary(summary.get()).num_effective_parameters_reduced,
-            381);
+            390);
 
   for (const auto& [camera_id, camera] : reconstruction.Cameras()) {
     CheckVariableCamera(camera, orig_reconstruction.Camera(camera_id));
@@ -460,13 +431,68 @@ TEST(DefaultBundleAdjuster, ManyViewRigConstantRigFromWorld) {
     }
   }
 
-  size_t num_variable_points = 0;
   for (const auto& [point3D_id, point3D] : reconstruction.Points3D()) {
-    if (point3D != orig_reconstruction.Point3D(point3D_id)) {
-      ++num_variable_points;
+    CheckVariablePoint(point3D, orig_reconstruction.Point3D(point3D_id));
+  }
+}
+
+TEST(DefaultBundleAdjuster, NoReferenceSensorConstantSensorFromRig) {
+  Reconstruction reconstruction;
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 2;
+  synthetic_dataset_options.num_cameras_per_rig = 2;
+  synthetic_dataset_options.num_frames_per_rig = 1;
+  synthetic_dataset_options.num_points3D = 100;
+  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+
+  // Delete observations from the two reference images.
+  THROW_CHECK(reconstruction.Image(1).IsRefInFrame());
+  THROW_CHECK(reconstruction.Image(3).IsRefInFrame());
+  for (const image_t ref_image_id : {1, 3}) {
+    for (point2D_t i = 0; i < reconstruction.Image(ref_image_id).NumPoints2D();
+         ++i) {
+      if (reconstruction.Image(ref_image_id).Point2D(i).HasPoint3D()) {
+        reconstruction.DeleteObservation(ref_image_id, i);
+      }
     }
   }
-  EXPECT_EQ(num_variable_points, 97);
+
+  // Only add two non-reference images.
+  BundleAdjustmentOptions options;
+  BundleAdjustmentConfig config;
+  config.AddImage(2);
+  config.AddImage(4);
+
+  auto ExpectValidSolve = [&options, &config, &reconstruction](
+                              const int num_effective_parameters_reduced) {
+    const auto summary =
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction)
+            ->Solve();
+    ASSERT_NE(summary->termination_type,
+              BundleAdjustmentTerminationType::FAILURE);
+    EXPECT_EQ(GetCeresSummary(summary.get()).num_effective_parameters_reduced,
+              num_effective_parameters_reduced);
+  };
+
+  // Without reference sensors, sensor_from_rig is held constant even when
+  // refine_sensor_from_rig is true: 100 x 3 points + 2 x 6 rig_from_world +
+  // 2 x 2 camera params = 316.
+  options.refine_rig_from_world = true;
+  options.refine_sensor_from_rig = true;
+  ExpectValidSolve(316);
+
+  options.refine_rig_from_world = false;
+  ExpectValidSolve(304);
+
+  options.refine_rig_from_world = true;
+  options.refine_sensor_from_rig = false;
+  ExpectValidSolve(316);
+
+  config.SetConstantRigFromWorldPose(1);
+  ExpectValidSolve(310);
+
+  config.SetConstantRigFromWorldPose(2);
+  ExpectValidSolve(304);
 }
 
 TEST(DefaultBundleAdjuster, ConstantRigFromWorldRotation) {
@@ -486,7 +512,6 @@ TEST(DefaultBundleAdjuster, ConstantRigFromWorldRotation) {
   config.AddImage(1);
   config.AddImage(2);
   config.AddImage(3);
-  config.FixGauge(BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD);
 
   BundleAdjustmentOptions options;
   options.constant_rig_from_world_rotation = true;
@@ -502,36 +527,23 @@ TEST(DefaultBundleAdjuster, ConstantRigFromWorldRotation) {
   // 100 points, 3 images, 2 residuals per point per image
   EXPECT_EQ(GetCeresSummary(summary.get()).num_residuals_reduced, 600);
   // 100 x 3 point parameters
-  // + 2 translation parameters (second image, one coord fixed for gauge)
-  // + 3 translation parameters (third image)
+  // + 3 x 3 translation parameters
   // + 3 x 2 camera parameters
   EXPECT_EQ(GetCeresSummary(summary.get()).num_effective_parameters_reduced,
-            311);
+            315);
 
-  // Check rotations are constant for all images
+  // Check rotations are constant and translations are variable for all images.
   for (const image_t image_id : reconstruction.RegImageIds()) {
     const auto& image = reconstruction.Image(image_id);
     const auto& orig_image = orig_reconstruction.Image(image_id);
-    // Rotation should be nearly unchanged (use angular distance)
     EXPECT_LE(image.CamFromWorld().rotation().angularDistance(
                   orig_image.CamFromWorld().rotation()),
               kConstantPoseVarEps);
+    EXPECT_GT((image.CamFromWorld().translation() -
+               orig_image.CamFromWorld().translation())
+                  .norm(),
+              kConstantPoseVarEps);
   }
-
-  // Check translations are variable (except for gauge-fixed parts)
-  // At least one image should have changed translation
-  bool has_variable_translation = false;
-  for (const image_t image_id : reconstruction.RegImageIds()) {
-    const auto& image = reconstruction.Image(image_id);
-    const auto& orig_image = orig_reconstruction.Image(image_id);
-    if ((image.CamFromWorld().translation() -
-         orig_image.CamFromWorld().translation())
-            .norm() > kConstantPoseVarEps) {
-      has_variable_translation = true;
-      break;
-    }
-  }
-  EXPECT_TRUE(has_variable_translation);
 
   for (const auto& [point3D_id, point3D] : reconstruction.Points3D()) {
     CheckVariablePoint(point3D, orig_reconstruction.Point3D(point3D_id));
@@ -627,7 +639,6 @@ TEST(DefaultBundleAdjuster, ConstantFocalLength) {
   BundleAdjustmentConfig config;
   config.AddImage(1);
   config.AddImage(2);
-  config.FixGauge(BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD);
 
   BundleAdjustmentOptions options;
   options.refine_focal_length = false;
@@ -640,18 +651,18 @@ TEST(DefaultBundleAdjuster, ConstantFocalLength) {
   EXPECT_EQ(config.NumResiduals(reconstruction),
             GetCeresProblem(*bundle_adjuster).NumResiduals());
 
-  // 100 points, 3 images, 2 residuals per point per image
+  // 100 points, 2 images, 2 residuals per point per image
   EXPECT_EQ(GetCeresSummary(summary.get()).num_residuals_reduced, 400);
   // 100 x 3 point parameters
-  // + 5 rig_from_world parameters (pose of second image)
+  // + 2 x 6 rig_from_world parameters
   // + 2 camera parameters
   EXPECT_EQ(GetCeresSummary(summary.get()).num_effective_parameters_reduced,
-            307);
+            314);
 
-  CheckConstantCamFromWorld(reconstruction.Image(1),
+  CheckVariableCamFromWorld(reconstruction.Image(1),
                             orig_reconstruction.Image(1));
-  CheckConstantCamFromWorldTranslationCoord(reconstruction.Image(2),
-                                            orig_reconstruction.Image(2));
+  CheckVariableCamFromWorld(reconstruction.Image(2),
+                            orig_reconstruction.Image(2));
 
   const size_t focal_length_idx = SimpleRadialCameraModel::focal_length_idxs[0];
   const size_t extra_param_idx = SimpleRadialCameraModel::extra_params_idxs[0];
@@ -691,7 +702,6 @@ TEST(DefaultBundleAdjuster, ConstantExtraParam) {
   BundleAdjustmentConfig config;
   config.AddImage(1);
   config.AddImage(2);
-  config.FixGauge(BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD);
 
   BundleAdjustmentOptions options;
   options.refine_extra_params = false;
@@ -704,18 +714,18 @@ TEST(DefaultBundleAdjuster, ConstantExtraParam) {
   EXPECT_EQ(config.NumResiduals(reconstruction),
             GetCeresProblem(*bundle_adjuster).NumResiduals());
 
-  // 100 points, 3 images, 2 residuals per point per image
+  // 100 points, 2 images, 2 residuals per point per image
   EXPECT_EQ(GetCeresSummary(summary.get()).num_residuals_reduced, 400);
   // 100 x 3 point parameters
-  // + 5 rig_from_world parameters (pose of second image)
+  // + 2 x 6 rig_from_world parameters
   // + 2 camera parameters
   EXPECT_EQ(GetCeresSummary(summary.get()).num_effective_parameters_reduced,
-            307);
+            314);
 
-  CheckConstantCamFromWorld(reconstruction.Image(1),
+  CheckVariableCamFromWorld(reconstruction.Image(1),
                             orig_reconstruction.Image(1));
-  CheckConstantCamFromWorldTranslationCoord(reconstruction.Image(2),
-                                            orig_reconstruction.Image(2));
+  CheckVariableCamFromWorld(reconstruction.Image(2),
+                            orig_reconstruction.Image(2));
 
   const size_t focal_length_idx = SimpleRadialCameraModel::focal_length_idxs[0];
   const size_t extra_param_idx = SimpleRadialCameraModel::extra_params_idxs[0];
@@ -739,253 +749,7 @@ TEST(DefaultBundleAdjuster, ConstantExtraParam) {
   }
 }
 
-TEST(DefaultBundleAdjuster, FixGaugeWithThreePoints) {
-  Reconstruction reconstruction;
-  SyntheticDatasetOptions synthetic_dataset_options;
-  synthetic_dataset_options.num_rigs = 2;
-  synthetic_dataset_options.num_cameras_per_rig = 1;
-  synthetic_dataset_options.num_frames_per_rig = 1;
-  synthetic_dataset_options.num_points3D = 100;
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
-  const Reconstruction orig_reconstruction = reconstruction;
-
-  BundleAdjustmentConfig config;
-  config.AddImage(1);
-  config.AddImage(2);
-
-  auto ExpectValidSolve = [&config, &reconstruction](
-                              const int num_effective_parameters_reduced) {
-    const auto summary1 = CreateDefaultCeresBundleAdjuster(
-                              BundleAdjustmentOptions(), config, reconstruction)
-                              ->Solve();
-    ASSERT_NE(summary1->termination_type,
-              BundleAdjustmentTerminationType::FAILURE);
-    EXPECT_EQ(GetCeresSummary(summary1.get()).num_effective_parameters_reduced,
-              num_effective_parameters_reduced);
-  };
-
-  ExpectValidSolve(316);
-
-  config.FixGauge(BundleAdjustmentGauge::THREE_POINTS);
-  ExpectValidSolve(307);
-
-  config.AddConstantPoint(1);
-  ExpectValidSolve(307);
-
-  config.AddConstantPoint(2);
-  config.AddConstantPoint(3);
-  ExpectValidSolve(307);
-
-  config.AddConstantPoint(4);
-  ExpectValidSolve(304);
-}
-
-TEST(DefaultBundleAdjuster, FixGaugeWithTwoCamsFromWorld) {
-  Reconstruction reconstruction;
-  SyntheticDatasetOptions synthetic_dataset_options;
-  synthetic_dataset_options.num_rigs = 2;
-  synthetic_dataset_options.num_cameras_per_rig = 2;
-  synthetic_dataset_options.num_frames_per_rig = 1;
-  synthetic_dataset_options.num_points3D = 100;
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
-  const Reconstruction orig_reconstruction = reconstruction;
-
-  BundleAdjustmentOptions options;
-
-  BundleAdjustmentConfig config;
-  config.AddImage(1);
-  config.AddImage(2);
-  config.AddImage(3);
-  config.AddImage(4);
-
-  auto ExpectValidSolve = [&options, &config, &reconstruction](
-                              const int num_effective_parameters_reduced) {
-    const auto summary1 =
-        CreateDefaultCeresBundleAdjuster(options, config, reconstruction)
-            ->Solve();
-    ASSERT_NE(summary1->termination_type,
-              BundleAdjustmentTerminationType::FAILURE);
-    EXPECT_EQ(GetCeresSummary(summary1.get()).num_effective_parameters_reduced,
-              num_effective_parameters_reduced);
-  };
-
-  options.refine_rig_from_world = false;
-  ExpectValidSolve(320);
-
-  options.refine_rig_from_world = true;
-  ExpectValidSolve(332);
-
-  options.refine_rig_from_world = false;
-  config.FixGauge(BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD);
-  ExpectValidSolve(320);
-
-  options.refine_rig_from_world = true;
-  ExpectValidSolve(325);
-
-  config.SetConstantRigFromWorldPose(1);
-  ExpectValidSolve(325);
-
-  config.SetConstantRigFromWorldPose(2);
-  ExpectValidSolve(320);
-}
-
-TEST(DefaultBundleAdjuster, FixGaugeWithTwoCamsFromWorldFixSensorFromRig) {
-  Reconstruction reconstruction;
-  SyntheticDatasetOptions synthetic_dataset_options;
-  synthetic_dataset_options.num_rigs = 2;
-  synthetic_dataset_options.num_cameras_per_rig = 2;
-  synthetic_dataset_options.num_frames_per_rig = 1;
-  synthetic_dataset_options.num_points3D = 100;
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
-  const Reconstruction orig_reconstruction = reconstruction;
-
-  BundleAdjustmentOptions options;
-
-  BundleAdjustmentConfig config;
-  config.AddImage(1);
-  config.AddImage(2);
-  config.AddImage(3);
-  config.AddImage(4);
-
-  auto ExpectValidSolve = [&options, &config, &reconstruction](
-                              const int num_effective_parameters_reduced) {
-    const auto summary1 =
-        CreateDefaultCeresBundleAdjuster(options, config, reconstruction)
-            ->Solve();
-    ASSERT_NE(summary1->termination_type,
-              BundleAdjustmentTerminationType::FAILURE);
-    EXPECT_EQ(GetCeresSummary(summary1.get()).num_effective_parameters_reduced,
-              num_effective_parameters_reduced);
-  };
-
-  options.refine_rig_from_world = false;
-  options.refine_sensor_from_rig = false;
-  ExpectValidSolve(308);
-
-  options.refine_rig_from_world = true;
-  ExpectValidSolve(320);
-
-  options.refine_rig_from_world = false;
-  config.FixGauge(BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD);
-  ExpectValidSolve(308);
-
-  options.refine_rig_from_world = true;
-  ExpectValidSolve(313);
-
-  config.SetConstantRigFromWorldPose(1);
-  ExpectValidSolve(313);
-
-  config.SetConstantRigFromWorldPose(2);
-  ExpectValidSolve(308);
-}
-
-TEST(DefaultBundleAdjuster, FixGaugeWithTwoCamsFromWorldNoReferenceSensor) {
-  Reconstruction reconstruction;
-  SyntheticDatasetOptions synthetic_dataset_options;
-  synthetic_dataset_options.num_rigs = 2;
-  synthetic_dataset_options.num_cameras_per_rig = 2;
-  synthetic_dataset_options.num_frames_per_rig = 1;
-  synthetic_dataset_options.num_points3D = 100;
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
-  const Reconstruction orig_reconstruction = reconstruction;
-
-  // Delete observations from the two reference images.
-  THROW_CHECK(reconstruction.Image(1).IsRefInFrame());
-  THROW_CHECK(reconstruction.Image(3).IsRefInFrame());
-  for (point2D_t i = 0; i < reconstruction.Image(1).NumPoints2D(); ++i) {
-    if (reconstruction.Image(1).Point2D(i).HasPoint3D()) {
-      reconstruction.DeleteObservation(1, i);
-    }
-  }
-  for (point2D_t i = 0; i < reconstruction.Image(3).NumPoints2D(); ++i) {
-    if (reconstruction.Image(3).Point2D(i).HasPoint3D()) {
-      reconstruction.DeleteObservation(3, i);
-    }
-  }
-
-  // Only add two non-reference images.
-  BundleAdjustmentOptions options;
-  BundleAdjustmentConfig config;
-  config.AddImage(2);
-  config.AddImage(4);
-
-  auto ExpectValidSolve = [&options, &config, &reconstruction](
-                              const int num_effective_parameters_reduced) {
-    const auto summary1 =
-        CreateDefaultCeresBundleAdjuster(options, config, reconstruction)
-            ->Solve();
-    THROW_CHECK_NE(summary1->termination_type,
-                   BundleAdjustmentTerminationType::FAILURE);
-    THROW_CHECK_EQ(
-        GetCeresSummary(summary1.get()).num_effective_parameters_reduced,
-        num_effective_parameters_reduced);
-  };
-
-  // refine_sensor_from_rig should have no effect when there are no reference
-  // sensors
-  options.refine_rig_from_world = true;
-  options.refine_sensor_from_rig = true;
-  ExpectValidSolve(316);
-
-  options.refine_rig_from_world = false;
-  ExpectValidSolve(304);
-
-  options.refine_rig_from_world = true;
-  ExpectValidSolve(316);
-
-  options.refine_rig_from_world = false;
-  config.FixGauge(BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD);
-  ExpectValidSolve(304);
-
-  options.refine_sensor_from_rig = false;
-  ExpectValidSolve(304);
-
-  options.refine_rig_from_world = true;
-  ExpectValidSolve(309);
-
-  config.SetConstantRigFromWorldPose(1);
-  ExpectValidSolve(309);
-  options.refine_rig_from_world = false;
-  ExpectValidSolve(304);
-
-  config.SetConstantRigFromWorldPose(2);
-  options.refine_rig_from_world = true;
-  ExpectValidSolve(304);
-  options.refine_rig_from_world = false;
-  ExpectValidSolve(304);
-}
-
-TEST(DefaultBundleAdjuster, FixGaugeWithTwoCamsFromWorldFallback) {
-  Reconstruction reconstruction;
-  SyntheticDatasetOptions synthetic_dataset_options;
-  synthetic_dataset_options.num_rigs = 1;
-  synthetic_dataset_options.num_cameras_per_rig = 2;
-  synthetic_dataset_options.num_frames_per_rig = 1;
-  synthetic_dataset_options.num_points3D = 100;
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
-  const Reconstruction orig_reconstruction = reconstruction;
-
-  BundleAdjustmentOptions options;
-
-  BundleAdjustmentConfig config;
-  config.AddImage(1);
-  config.AddImage(2);
-
-  // The current implementation needs two reference cameras in different frames
-  // to fix the gauge. If there are none, it falls back to fixing the gauge with
-  // three points.
-  config.FixGauge(BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD);
-  const auto summary =
-      CreateDefaultCeresBundleAdjuster(options, config, reconstruction)
-          ->Solve();
-  ASSERT_NE(summary->termination_type,
-            BundleAdjustmentTerminationType::FAILURE);
-  EXPECT_EQ(GetCeresSummary(summary.get()).num_effective_parameters, 316);
-  EXPECT_EQ(GetCeresSummary(summary.get()).num_effective_parameters_reduced,
-            307);
-}
-
-TEST(DefaultBundleAdjuster, FreeGaugeMatchesFixedGauge) {
+TEST(DefaultBundleAdjuster, FreeGaugeMatchesConstantPose) {
   Reconstruction gt_reconstruction;
   SyntheticDatasetOptions synthetic_dataset_options;
   synthetic_dataset_options.num_rigs = 1;
@@ -1002,13 +766,14 @@ TEST(DefaultBundleAdjuster, FreeGaugeMatchesFixedGauge) {
   synthetic_noise_options.rig_from_world_translation_stddev = 0.1;
   SynthesizeNoise(synthetic_noise_options, &noisy_reconstruction);
 
-  const auto solve = [](BundleAdjustmentGauge gauge,
-                        Reconstruction& reconstruction) {
+  const auto solve = [](bool fix_first_pose, Reconstruction& reconstruction) {
     BundleAdjustmentConfig config;
     for (const image_t image_id : reconstruction.RegImageIds()) {
       config.AddImage(image_id);
     }
-    config.FixGauge(gauge);
+    if (fix_first_pose) {
+      config.SetConstantRigFromWorldPose(1);
+    }
     const auto summary = CreateDefaultCeresBundleAdjuster(
                              BundleAdjustmentOptions(), config, reconstruction)
                              ->Solve();
@@ -1019,10 +784,9 @@ TEST(DefaultBundleAdjuster, FreeGaugeMatchesFixedGauge) {
 
   Reconstruction fixed_reconstruction = noisy_reconstruction;
   const double fixed_cost =
-      solve(BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD, fixed_reconstruction);
+      solve(/*fix_first_pose=*/true, fixed_reconstruction);
   Reconstruction free_reconstruction = noisy_reconstruction;
-  const double free_cost =
-      solve(BundleAdjustmentGauge::UNSPECIFIED, free_reconstruction);
+  const double free_cost = solve(/*fix_first_pose=*/false, free_reconstruction);
 
   // The gauge does not change the optimum, only its representative.
   EXPECT_NEAR(free_cost, fixed_cost, 1e-6 * fixed_cost);
@@ -1179,7 +943,7 @@ TEST(PosePriorBundleAdjuster, AlignmentRobustToOutliers) {
                                  /*num_obs_tolerance=*/0.02));
 }
 
-TEST(PosePriorBundleAdjuster, InsufficientPriorsLeaveGaugeFree) {
+TEST(PosePriorBundleAdjuster, InsufficientPriorsIgnored) {
   Reconstruction gt_reconstruction;
   SyntheticDatasetOptions synthetic_options;
   synthetic_options.num_rigs = 1;
@@ -1231,8 +995,6 @@ TEST(PosePriorBundleAdjuster, InsufficientPriorsLeaveGaugeFree) {
                                            priors,
                                            reconstruction);
 
-    EXPECT_EQ(adjuster->Config().FixedGauge(),
-              BundleAdjustmentGauge::UNSPECIFIED);
     EXPECT_EQ(adjuster->Problem()->NumResidualBlocks(), expected_num_residuals);
     ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
     EXPECT_THAT(plain_reconstruction,
@@ -1406,6 +1168,201 @@ TEST(CeresPosePriorBundleAdjustmentOptions, CheckGemanMcClure) {
     options.prior_position_loss_scale = bad_scale;
     EXPECT_FALSE(options.Check());
   }
+}
+
+TEST(PosePriorBundleAdjuster, ConstantPosesSkipAlignment) {
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_options;
+  synthetic_options.num_rigs = 1;
+  synthetic_options.num_cameras_per_rig = 2;
+  synthetic_options.num_frames_per_rig = 4;
+  synthetic_options.num_points3D = 50;
+  synthetic_options.prior_position = true;
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+  const std::vector<PosePrior> pose_priors = database->ReadAllPosePriors();
+
+  // Start in a frame far from the priors so an unwanted Sim3d alignment is
+  // clearly detectable.
+  Reconstruction shifted_reconstruction = gt_reconstruction;
+  shifted_reconstruction.Transform(Sim3d(
+      2.5,
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.4, Eigen::Vector3d::UnitZ())),
+      Eigen::Vector3d(10.0, -5.0, 2.0)));
+
+  BundleAdjustmentConfig base_config;
+  for (const image_t image_id : shifted_reconstruction.RegImageIds()) {
+    base_config.AddImage(image_id);
+  }
+
+  struct TestCase {
+    const char* name;
+    bool refine_rig_from_world;
+    bool constant_rig_from_world_rotation;
+    bool all_frames_constant;
+  };
+  const TestCase kCases[] = {
+      {"refine_rig_from_world=false", false, false, false},
+      {"constant_rig_from_world_rotation=true", true, true, false},
+      {"all_frames_constant", true, false, true},
+  };
+
+  for (const TestCase& tc : kCases) {
+    SCOPED_TRACE(tc.name);
+    Reconstruction reconstruction = shifted_reconstruction;
+    BundleAdjustmentOptions ba_options;
+    ba_options.refine_rig_from_world = tc.refine_rig_from_world;
+    ba_options.constant_rig_from_world_rotation =
+        tc.constant_rig_from_world_rotation;
+    ba_options.refine_sensor_from_rig = true;
+    BundleAdjustmentConfig ba_config = base_config;
+    if (tc.all_frames_constant) {
+      for (const frame_t frame_id : reconstruction.RegFrameIds()) {
+        ba_config.SetConstantRigFromWorldPose(frame_id);
+      }
+    }
+
+    PosePriorBundleAdjustmentOptions prior_options;
+    prior_options.alignment_ransac_options.random_seed = 0;
+    auto adjuster = CreatePosePriorBundleAdjuster(
+        ba_options, prior_options, ba_config, pose_priors, reconstruction);
+    ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+
+    for (const frame_t frame_id : reconstruction.RegFrameIds()) {
+      const Rigid3d& orig_pose =
+          shifted_reconstruction.Frame(frame_id).RigFromWorld();
+      const Rigid3d& solved_pose =
+          reconstruction.Frame(frame_id).RigFromWorld();
+      if (tc.constant_rig_from_world_rotation) {
+        EXPECT_NEAR(
+            solved_pose.rotation().angularDistance(orig_pose.rotation()),
+            0.0,
+            kConstantPoseVarEps);
+      } else {
+        EXPECT_THAT(
+            solved_pose,
+            Rigid3dNear(orig_pose, kConstantPoseVarEps, kConstantPoseVarEps));
+      }
+    }
+  }
+}
+
+TEST(PosePriorBundleAdjuster,
+     MetricNormalizationPreservesMetricFrameOutsideSolve) {
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_options;
+  synthetic_options.num_rigs = 1;
+  synthetic_options.num_cameras_per_rig = 1;
+  synthetic_options.num_frames_per_rig = 5;
+  synthetic_options.num_points3D = 60;
+  synthetic_options.prior_position = true;
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+  std::vector<PosePrior> pose_priors = database->ReadAllPosePriors();
+
+  BundleAdjustmentConfig ba_config;
+  for (const image_t image_id : gt_reconstruction.RegImageIds()) {
+    ba_config.AddImage(image_id);
+  }
+
+  // Offset and scale ground-truth metric scene away from the origin so leaving
+  // the reconstruction centered would fail non-aligned metric comparisons.
+  const Sim3d metric_from_synth(50.0,
+                                Eigen::Quaterniond::Identity(),
+                                Eigen::Vector3d(100.0, -200.0, 30.0));
+  gt_reconstruction.Transform(metric_from_synth);
+
+  for (PosePrior& prior : pose_priors) {
+    prior.position = metric_from_synth * prior.position;
+    prior.position_covariance =
+        (metric_from_synth.scale() * metric_from_synth.scale() * 1e-4) *
+        Eigen::Matrix3d::Identity();
+  }
+
+  BundleAdjustmentOptions ba_options;
+  ba_options.refine_focal_length = false;
+  ba_options.refine_extra_params = false;
+  PosePriorBundleAdjustmentOptions prior_options;
+  prior_options.prior_position_fallback_stddev =
+      metric_from_synth.scale() * 1e-2;
+  prior_options.alignment_ransac_options.random_seed = 0;
+
+  Reconstruction reconstruction = gt_reconstruction;
+  SyntheticNoiseOptions noise_options;
+  noise_options.point3D_stddev = 0.005 * metric_from_synth.scale();
+  noise_options.rig_from_world_rotation_stddev = 0.3;
+  noise_options.rig_from_world_translation_stddev =
+      0.005 * metric_from_synth.scale();
+  SynthesizeNoise(noise_options, &reconstruction);
+  reconstruction.Transform(Sim3d(
+      0.2,
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.4, Eigen::Vector3d::UnitZ())),
+      Eigen::Vector3d(-10.0, 20.0, 5.0)));
+
+  auto adjuster = CreatePosePriorCeresBundleAdjuster(
+      ba_options, prior_options, ba_config, pose_priors, reconstruction);
+  // Immediately after construction (before Solve()), `reconstruction` is
+  // already in the aligned metric frame rather than the internal normalized
+  // frame, and NormalizedFromMetric() exposes the centering transform.
+  EXPECT_THAT(gt_reconstruction,
+              ReconstructionNear(reconstruction,
+                                 /*max_rotation_error_deg=*/10.0,
+                                 /*max_proj_center_error=*/50.0,
+                                 /*max_scale_error=*/std::nullopt,
+                                 /*num_obs_tolerance=*/0.0,
+                                 /*align=*/false));
+  const Eigen::Vector3d centroid = reconstruction.ComputeCentroid(
+      /*min_percentile=*/0.1, /*max_percentile=*/0.9, /*use_images=*/true);
+  ASSERT_GT(centroid.norm(), 50.0);
+  ASSERT_TRUE(adjuster->NormalizedFromMetric().has_value());
+  EXPECT_THAT(*adjuster->NormalizedFromMetric(),
+              Sim3dNear(Sim3d(1.0, Eigen::Quaterniond::Identity(), -centroid),
+                        1e-6,
+                        1e-6,
+                        1e-6));
+
+  ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+  const Reconstruction after_first_solve = reconstruction;
+
+  // Calling Solve() multiple times re-normalizes and restores cleanly without
+  // drifting out of the metric frame.
+  ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+  EXPECT_THAT(after_first_solve,
+              ReconstructionNear(reconstruction,
+                                 /*max_rotation_error_deg=*/1e-3,
+                                 /*max_proj_center_error=*/1e-3,
+                                 /*max_scale_error=*/std::nullopt,
+                                 /*num_obs_tolerance=*/0.0,
+                                 /*align=*/false));
+  EXPECT_THAT(gt_reconstruction,
+              ReconstructionNear(reconstruction,
+                                 /*max_rotation_error_deg=*/1e-2,
+                                 /*max_proj_center_error=*/1e-2,
+                                 /*max_scale_error=*/std::nullopt,
+                                 /*num_obs_tolerance=*/0.0,
+                                 /*align=*/false));
+
+  // Non-SPD covariances fail loudly while RestoreMetricGuard restores the
+  // metric frame during stack unwinding.
+  std::vector<PosePrior> bad_priors = pose_priors;
+  bad_priors.front().position_covariance = Eigen::Matrix3d::Zero();
+  EXPECT_THAT(
+      [&]() {
+        CreatePosePriorBundleAdjuster(ba_options,
+                                      prior_options,
+                                      ba_config,
+                                      std::move(bad_priors),
+                                      reconstruction);
+      },
+      testing::ThrowsMessage<std::invalid_argument>(testing::HasSubstr(
+          "Covariance matrix is not symmetric positive definite")));
+  EXPECT_THAT(gt_reconstruction,
+              ReconstructionNear(reconstruction,
+                                 /*max_rotation_error_deg=*/1e-2,
+                                 /*max_proj_center_error=*/1e-2,
+                                 /*max_scale_error=*/std::nullopt,
+                                 /*num_obs_tolerance=*/0.0,
+                                 /*align=*/false));
 }
 
 }  // namespace
