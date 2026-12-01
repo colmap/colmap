@@ -3,6 +3,7 @@
 #include "colmap/scene/reconstruction_io.h"
 
 #include "colmap/scene/synthetic.h"
+#include "colmap/util/endian.h"
 #include "colmap/util/testing.h"
 
 #include <filesystem>
@@ -10,6 +11,7 @@
 #include <iterator>
 #include <locale>
 #include <sstream>
+#include <stdexcept>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -367,6 +369,21 @@ TEST_P(ParameterizedReaderWriterTests, RoundtripImageNamesWithWhitespace) {
   reader_writer->ReadFrames(test);
   reader_writer->ReadImages(test);
   EXPECT_EQ(orig.Images(), test.Images());
+}
+
+TEST(ReconstructionBinary, ReadImagesRejectsUnterminatedNames) {
+  std::stringstream stream;
+  WriteBinaryLittleEndian<uint64_t>(&stream, 1);  // num_reg_images
+  WriteBinaryLittleEndian<image_t>(&stream, 1);
+  for (int i = 0; i < 7; ++i) {
+    WriteBinaryLittleEndian<double>(&stream, 0);  // cam_from_world
+  }
+  WriteBinaryLittleEndian<camera_t>(&stream, 1);
+  stream << "image.png";  // Missing '\0' terminator.
+  Reconstruction reconstruction;
+  EXPECT_THAT([&] { ReadImagesBinary(reconstruction, stream); },
+              testing::ThrowsMessage<std::invalid_argument>(
+                  testing::HasSubstr("Image name must be null-terminated")));
 }
 
 INSTANTIATE_TEST_SUITE_P(
