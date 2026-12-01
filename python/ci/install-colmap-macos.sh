@@ -18,8 +18,11 @@ sudo xcode-select --reset
 ln -sf $(which gfortran-14) "$(dirname $(which gfortran-14))/gfortran"
 
 # Setup vcpkg
+VCPKG_COMMIT=$(sed -n 's/.*"baseline":[[:space:]]*"\([^"]*\)".*/\1/p' "${CURRDIR}/vcpkg-configuration.json" | head -n 1)
+test -n "${VCPKG_COMMIT}"
 git clone https://github.com/microsoft/vcpkg ${VCPKG_INSTALLATION_ROOT}
 cd ${VCPKG_INSTALLATION_ROOT}
+git checkout "${VCPKG_COMMIT}"
 ./bootstrap-vcpkg.sh
 ./vcpkg integrate install
 

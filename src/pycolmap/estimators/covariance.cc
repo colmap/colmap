@@ -84,27 +84,30 @@ void BindCovarianceEstimator(py::module& m) {
       .def("get_cam_cov_from_world",
            &BACovariance::GetCamCovFromWorld,
            "image_id"_a,
-           "Tangent space covariance in the order [rotation, translation]. If "
-           "some dimensions are kept constant, the respective rows/columns are "
-           "omitted. Returns null if image is not a variable in the problem.")
+           "Covariance in the problem's tangent coordinates, ordered "
+           "[rotation, translation]. The standard COLMAP pose manifold uses "
+           "Ceres' left quaternion half-angle increments and additive "
+           "translation. Constant dimensions are omitted. Returns null if the "
+           "image is not a variable in the problem.")
       .def("get_cam_cross_cov_from_world",
            &BACovariance::GetCamCrossCovFromWorld,
            "image_id1"_a,
            "image_id2"_a,
-           "Tangent space covariance in the order [rotation, translation]. If "
-           "some dimensions are kept constant, the respective rows/columns are "
-           "omitted. Returns null if image is not a variable in the problem.")
+           "Covariance in the problem's tangent coordinates, ordered "
+           "[rotation, translation]. The standard COLMAP pose manifold uses "
+           "Ceres' left quaternion half-angle increments and additive "
+           "translation. Constant dimensions are omitted. Returns null if an "
+           "image is not a variable in the problem.")
       .def("get_cam2_cov_from_cam1",
            &BACovariance::GetCam2CovFromCam1,
            "image_id1"_a,
            "cam1_from_world"_a,
            "image_id2"_a,
            "cam2_from_world"_a,
-           "Get relative pose covariance in the order [rotation, translation]. "
-           "This function returns null if some dimensions are kept constant "
-           "for either of the two poses. This does not mean that one cannot "
-           "get relative pose covariance for such case, but requires custom "
-           "logic to fill in zero block in the covariance matrix.")
+           "Relative pose covariance in left SE(3) tangent coordinates, "
+           "ordered [full-angle rotation, translation]. Both poses must use "
+           "EigenQuaternionManifold x EuclideanManifold<3>. Returns null if "
+           "either pose is fixed or partially fixed.")
       .def(
           "get_other_params_cov",
           [](BACovariance& self, py::array_t<double>& pyarray) {
@@ -116,7 +119,8 @@ void BindCovarianceEstimator(py::module& m) {
           "Tangent space covariance for any variable parameter block in the "
           "problem. If some dimensions are kept constant, the respective "
           "rows/columns are omitted. Returns null if parameter block not a "
-          "variable in the problem.");
+          "variable in the problem or other-parameter covariance was not "
+          "requested.");
 
   m.def(
       "estimate_ba_covariance",
@@ -130,8 +134,11 @@ void BindCovarianceEstimator(py::module& m) {
       "standard configuration of bundle adjustment problems, but be careful "
       "if you modify the underlying problem with custom residuals. The "
       "problem must have a fixed gauge (e.g., via constant poses/points) so "
-      "that the Schur complement is full-rank. Returns None if the estimation "
-      "was not successful.");
+      "that the Schur complement is full-rank. Bundle adjusters with "
+      "metric-scale priors are not supported because their residuals use an "
+      "internally normalized coordinate frame while reconstruction holds "
+      "metric parameter values. Returns None if the estimation was not "
+      "successful.");
 
   m.def(
       "estimate_ba_covariance_from_problem",
@@ -145,6 +152,8 @@ void BindCovarianceEstimator(py::module& m) {
       "standard configuration of bundle adjustment problems, but be careful "
       "if you modify the underlying problem with custom residuals. The "
       "problem must have a fixed gauge (e.g., via constant poses/points) so "
-      "that the Schur complement is full-rank. Returns None if the estimation "
+      "that the Schur complement is full-rank. Problems obtained from a "
+      "bundle adjuster whose `normalized_from_metric` is not None yield "
+      "incorrect results; this is not checked. Returns None if the estimation "
       "was not successful.");
 }

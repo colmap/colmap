@@ -126,6 +126,41 @@ TEST(COLMAPUndistorter, UndistortsZeroDistortionFisheyeCameras) {
             PinholeCameraModel::model_id);
 }
 
+TEST(COLMAPUndistorter, RegionOfInterest) {
+  const auto temp_dir = CreateTestDir();
+  const auto image_path = temp_dir / "input_images";
+  const auto output_path = temp_dir / "output";
+  CreateDirIfNotExists(image_path);
+  CreateDirIfNotExists(output_path);
+  const Reconstruction reconstruction =
+      CreateSyntheticReconstructionWithBitmaps(image_path,
+                                               1,
+                                               100,
+                                               80,
+                                               ".png",
+                                               CameraModelId::kPinhole,
+                                               {100, 100, 50, 40});
+  UndistortCameraOptions camera_options;
+  camera_options.roi_min_x = camera_options.roi_min_y = 0.25;
+  camera_options.roi_max_x = camera_options.roi_max_y = 0.75;
+  COLMAPUndistorter undistorter(COLMAPUndistorter::Options(),
+                                camera_options,
+                                reconstruction,
+                                image_path,
+                                output_path);
+  undistorter.Run();
+
+  Reconstruction output_reconstruction;
+  output_reconstruction.Read(output_path / "sparse");
+  EXPECT_EQ(output_reconstruction.Camera(1).width, 50);
+  EXPECT_EQ(output_reconstruction.Camera(1).height, 40);
+  Bitmap bitmap;
+  ASSERT_TRUE(bitmap.Read(output_path / "images" /
+                          reconstruction.Images().begin()->second.Name()));
+  EXPECT_EQ(bitmap.Width(), 50);
+  EXPECT_EQ(bitmap.Height(), 40);
+}
+
 TEST(COLMAPUndistorter, StopsPendingWork) {
   const auto temp_dir = CreateTestDir();
   const auto image_path = temp_dir / "input_images";
@@ -267,9 +302,17 @@ TEST(PMVSUndistorter, Integration) {
   CreateDirIfNotExists(image_path);
   CreateDirIfNotExists(output_path);
 
-  // Create synthetic reconstruction with dummy images.
+  // Create synthetic reconstruction with dummy images. The camera must fit the
+  // image so that both images observe common 3D points.
   const Reconstruction reconstruction =
-      CreateSyntheticReconstructionWithBitmaps(image_path);
+      CreateSyntheticReconstructionWithBitmaps(
+          image_path,
+          /*num_images=*/2,
+          /*image_width=*/100,
+          /*image_height=*/100,
+          ".png",
+          SimpleRadialCameraModel::model_id,
+          {100, 50, 50, 0.05});
 
   // Run PMVS undistorter.
   PMVSUndistorter undistorter(PMVSUndistorter::Options(),
@@ -293,6 +336,10 @@ TEST(PMVSUndistorter, Integration) {
     EXPECT_TRUE(ExistsFile(output_path / "pmvs" / "visualize" / image_name));
   }
   ExpectCommandsTerminated(output_path / "run-cmvs-colmap-geometric.sh");
+
+  // Visibility refers to the exported image indices, not the image IDs.
+  EXPECT_THAT(ReadTextFileLines(output_path / "pmvs" / "vis.dat"),
+              testing::ElementsAre("VISDATA", "2", "0 1 1", "1 1 0"));
 }
 
 TEST(CMPMVSUndistorter, Integration) {
@@ -352,6 +399,30 @@ TEST(StandaloneImageUndistorter, Integration) {
 
   // Verify undistorted images were written.
   for (const auto& [image_name, camera] : options.image_names_and_cameras) {
+    EXPECT_TRUE(ExistsFile(output_path / image_name));
+  }
+}
+
+TEST(StandaloneImageUndistorter, NestedImagePaths) {
+  const auto temp_dir = CreateTestDir();
+  const auto image_path = temp_dir / "input_images";
+  const std::string image_name = "a/b/image.png";
+  CreateDirIfNotExists((image_path / image_name).parent_path(),
+                       /*recursive=*/true);
+  ASSERT_TRUE(Bitmap(32, 24, true).Write(image_path / image_name));
+  // PINHOLE images are copied, SIMPLE_RADIAL images are warped.
+  for (const CameraModelId model_id :
+       {CameraModelId::kPinhole, CameraModelId::kSimpleRadial}) {
+    Camera camera = Camera::CreateFromModelId(1, model_id, 32, 32, 24);
+    if (model_id == CameraModelId::kSimpleRadial) {
+      camera.params[3] = 0.05;
+    }
+    const auto output_path = temp_dir / camera.ModelName();
+    StandaloneImageUndistorter::Options options;
+    options.image_names_and_cameras.emplace_back(image_name, camera);
+    StandaloneImageUndistorter undistorter(
+        options, UndistortCameraOptions(), image_path, output_path);
+    undistorter.Run();
     EXPECT_TRUE(ExistsFile(output_path / image_name));
   }
 }

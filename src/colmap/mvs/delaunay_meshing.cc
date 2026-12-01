@@ -227,8 +227,8 @@ class DelaunayMeshingInput {
 
       const K::Point_3 point_position = EigenToCGAL(point.position);
 
-      // Insert point into triangulation until there is one cell.
-      if (triangulation.number_of_vertices() < 4) {
+      // Insert points until the triangulation contains a 3D cell.
+      if (triangulation.dimension() < 3) {
         triangulation.insert(point_position);
         continue;
       }
@@ -604,6 +604,13 @@ PlyMesh DelaunayMeshing(const DelaunayMeshingOptions& options,
   const auto triangulation = input_data.CreateSubSampledDelaunayTriangulation(
       options.max_proj_dist, options.max_depth_dist);
 
+  // Ray traversal and graph construction require three-dimensional cells.
+  if (triangulation.dimension() < 3) {
+    LOG(WARNING) << "Input points do not form a 3D triangulation; returning "
+                    "an empty mesh.";
+    return {};
+  }
+
   // Helper class to efficiently trace rays through the triangulation.
   LOG(INFO) << "Initializing ray tracer...";
   const DelaunayTriangulationRayCaster ray_caster(triangulation);
@@ -748,12 +755,21 @@ PlyMesh DelaunayMeshing(const DelaunayMeshingOptions& options,
     THROW_CHECK(result_queue.Push(std::move(image_cell_graph_data)));
   };
 
+  auto IntegrateImageTask = [&, IntegreateImage](const size_t image_idx) {
+    try {
+      IntegreateImage(image_idx);
+    } catch (...) {
+      result_queue.Stop();
+      throw;
+    }
+  };
+
   // Add first batch of images to the thread job queue.
   size_t image_idx = 0;
   const size_t init_num_tasks =
       std::min(input_data.images.size(), 2 * thread_pool.NumThreads());
   for (; image_idx < init_num_tasks; ++image_idx) {
-    thread_pool.AddTask(IntegreateImage, image_idx);
+    thread_pool.AddTask(IntegrateImageTask, image_idx);
   }
 
   // Pop the integrated images from the thread job queue and integrate their
@@ -769,12 +785,15 @@ PlyMesh DelaunayMeshing(const DelaunayMeshingOptions& options,
 
     // Push the next image to the queue.
     if (image_idx < input_data.images.size()) {
-      thread_pool.AddTask(IntegreateImage, image_idx);
+      thread_pool.AddTask(IntegrateImageTask, image_idx);
       image_idx += 1;
     }
 
     // Pop the next results from the queue.
     auto result = result_queue.Pop();
+    if (!result.IsValid()) {
+      thread_pool.Wait();
+    }
     THROW_CHECK(result.IsValid());
 
     // Accumulate the weights of the image into the global graph.
