@@ -115,3 +115,7 @@ def test_frame_map_insert_and_access() -> None:
     frame_map[1] = frame
     assert len(frame_map) == 1
     assert frame_map[1].frame_id == 1
+
+
+def test_unset_rig_pointer_property() -> None:
+    assert pycolmap.Frame().rig is None

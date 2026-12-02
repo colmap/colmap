@@ -42,9 +42,6 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.AddAllOptions();
 
   *option_manager_.image_path = options_.image_path;
-  option_manager_.image_reader->image_names = options_.image_names;
-  option_manager_.mapper->image_names = {options_.image_names.begin(),
-                                         options_.image_names.end()};
   *option_manager_.database_path = options_.workspace_path / "database.db";
 
   if (options_.data_type == DataType::VIDEO) {
@@ -95,6 +92,12 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   } else if (options_.quality == Quality::EXTREME) {
     option_manager_.ModifyForExtremeQuality();
   }
+
+  // Apply the requested image scope after presets, which can reset options.
+  option_manager_.image_reader->image_names = options_.image_names;
+  option_manager_.global_mapper->image_names = options_.image_names;
+  option_manager_.mapper->image_names = {options_.image_names.begin(),
+                                         options_.image_names.end()};
 
   // Must come after quality, which sets the number of SIFT features.
   if (options_.max_num_features > 0) {
@@ -150,16 +153,24 @@ AutomaticReconstructionController::AutomaticReconstructionController(
       pairing_options->gpu_index = gpu_index;
       THROW_CHECK(pairing_options->Check());
     }
+    option_manager_.sequential_pairing->loop_detection = true;
   } else {
     THROW_CHECK(options_.global_descriptor_path.empty())
         << "global_descriptor_path requires global_descriptor_model";
-    // Use vocabulary tree for retrieval and loop detection (default).
-    retrieval_options.vocab_tree_path =
-        GetVocabTreeUriForFeatureType(option_manager_.feature_extraction->type);
-    loop_detection_options.vocab_tree_path =
-        GetVocabTreeUriForFeatureType(option_manager_.feature_extraction->type);
+    // Use the given vocabulary tree or otherwise the default one for the
+    // feature type, which is empty if downloads are disabled.
+    const std::filesystem::path& vocab_tree_path =
+        options_.vocab_tree_path.empty()
+            ? GetVocabTreeUriForFeatureType(
+                  option_manager_.feature_extraction->type)
+            : options_.vocab_tree_path;
+    for (RetrievalPairingOptions* pairing_options :
+         {&retrieval_options, &loop_detection_options}) {
+      pairing_options->vocab_tree_path = vocab_tree_path;
+    }
+    option_manager_.sequential_pairing->loop_detection =
+        !vocab_tree_path.empty();
   }
-  option_manager_.sequential_pairing->loop_detection = true;
 
   // Apply mapper-appropriate two-view geometry defaults.
   // Global uses stricter thresholds; Incremental/Hierarchical use standard.
@@ -277,7 +288,7 @@ void AutomaticReconstructionController::Setup() {
                                        *option_manager_.two_view_geometry,
                                        *option_manager_.database_path);
 
-    if (!options_.vocab_tree_path.empty() ||
+    if (!option_manager_.retrieval_pairing->vocab_tree_path.empty() ||
         !options_.global_descriptor_model.empty()) {
       retrieval_matcher_ =
           CreateRetrievalFeatureMatcher(*option_manager_.retrieval_pairing,
@@ -369,9 +380,7 @@ void AutomaticReconstructionController::RunFeatureMatching() {
              options_.data_type == DataType::INTERNET) {
     auto database = Database::Open(*option_manager_.database_path);
     const size_t num_images = database->NumImages();
-    if ((options_.vocab_tree_path.empty() &&
-         options_.global_descriptor_model.empty()) ||
-        num_images < 200) {
+    if (retrieval_matcher_ == nullptr || num_images < 200) {
       matcher = exhaustive_matcher_.get();
     } else {
       matcher = retrieval_matcher_.get();
