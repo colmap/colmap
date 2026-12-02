@@ -230,7 +230,6 @@ void PatchMatchController::ReadProblems() {
       DegToRad(options_.min_triangulation_angle);
 
   std::string ref_image_name;
-  FlatHashSet<int> ref_image_idxs;
 
   struct ProblemConfig {
     std::string ref_image_name;
@@ -250,8 +249,6 @@ void PatchMatchController::ReadProblems() {
       ref_image_name = config_line;
       continue;
     }
-
-    ref_image_idxs.insert(model.GetImageIdx(ref_image_name));
 
     ProblemConfig problem_config;
     problem_config.ref_image_name = ref_image_name;
@@ -448,7 +445,8 @@ void PatchMatchController::ProcessProblem(const PatchMatchOptions& options,
 
       if (!ExistsFile(image_path) ||
           (options.geom_consistency && !ExistsFile(depth_path)) ||
-          (options.geom_consistency && !ExistsFile(normal_path))) {
+          (options.geom_consistency && image_idx == problem.ref_image_idx &&
+           !ExistsFile(normal_path))) {
         if (options.allow_missing_files) {
           LOG(WARNING) << StringPrintf(
               "Skipping source image %d: %s for missing "
@@ -478,7 +476,10 @@ void PatchMatchController::ProcessProblem(const PatchMatchOptions& options,
         images.at(image_idx).SetBitmap(workspace_->GetBitmap(image_idx));
         if (options.geom_consistency) {
           depth_maps.at(image_idx) = workspace_->GetDepthMap(image_idx);
-          normal_maps.at(image_idx) = workspace_->GetNormalMap(image_idx);
+          // Only the reference normal map is used to initialize PatchMatch.
+          if (image_idx == problem.ref_image_idx) {
+            normal_maps.at(image_idx) = workspace_->GetNormalMap(image_idx);
+          }
         }
       }));
     }
