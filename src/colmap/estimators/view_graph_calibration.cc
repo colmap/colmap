@@ -197,6 +197,8 @@ void ReestimateRelativePoses(
 // matrices, i.e., 3-vectors that are linear in f_1^2 and f_2^2, respectively.
 std::optional<std::pair<double, double>> SquaredFocalLengthsFromFundamental(
     const Eigen::Matrix3d& F) {
+  // 1. Project F to rank 2 via SVD. The left null vector u2 is the epipole e
+  // in the second image, and (u0, u1) span its orthogonal complement e^perp.
   const Eigen::JacobiSVD<Eigen::Matrix3d> svd(
       F, Eigen::ComputeFullU | Eigen::ComputeFullV);
   Eigen::Vector3d singular_values = svd.singularValues();
@@ -207,7 +209,10 @@ std::optional<std::pair<double, double>> SquaredFocalLengthsFromFundamental(
   const Eigen::Vector3d basis1 = svd.matrixU().col(0);
   const Eigen::Vector3d basis2 = svd.matrixU().col(1);
 
-  // Restricts a symmetric 3x3 matrix to the complement of the epipole.
+  // 2. Restrict both sides of F * omega_1 * F^T ~ [e]_x * omega_2 * [e]_x^T
+  // to e^perp. Representing a symmetric 2x2 matrix [a, c; c, b] as the
+  // 3-vector (a, b, sqrt(2)*c) turns omega_i = x_i * D1 + D0 (with x_i = f_i^2)
+  // into two affine 3-vectors: x1 * A1 + A0 ~ x2 * B1 + B0.
   const auto restrict = [&](const Eigen::Matrix3d& M) {
     return Eigen::Vector3d(basis1.dot(M * basis1),
                            basis2.dot(M * basis2),
@@ -216,8 +221,6 @@ std::optional<std::pair<double, double>> SquaredFocalLengthsFromFundamental(
   const Eigen::Matrix3d D1 = Eigen::Vector3d(1, 1, 0).asDiagonal();
   const Eigen::Matrix3d D0 = Eigen::Vector3d(0, 0, 1).asDiagonal();
   const Eigen::Matrix3d epipole_cross = CrossProductMatrix(epipole);
-  // Restricted left side x1 * A1 + A0 and right side x2 * B1 + B0 with
-  // x_i = f_i^2.
   const Eigen::Vector3d A1 = restrict(rank2_F * D1 * rank2_F.transpose());
   const Eigen::Vector3d A0 = restrict(rank2_F * D0 * rank2_F.transpose());
   const Eigen::Vector3d B1 =
@@ -225,8 +228,10 @@ std::optional<std::pair<double, double>> SquaredFocalLengthsFromFundamental(
   const Eigen::Vector3d B0 =
       restrict(epipole_cross * D0 * epipole_cross.transpose());
 
-  // The two sides are parallel only if each lies in the plane spanned by the
-  // other side's vectors, which yields a linear equation for each x_i.
+  // 3. Solve linearly for x1 and x2. For x1 * A1 + A0 and x2 * B1 + B0 to be
+  // parallel, x1 * A1 + A0 must lie in span(B1, B0), so it must be orthogonal
+  // to normal_B = B1 x B0: (x1 * A1 + A0) . normal_B = 0, and symmetrically
+  // (x2 * B1 + B0) . normal_A = 0 for normal_A = A1 x A0.
   const Eigen::Vector3d normal_A = A1.cross(A0);
   const Eigen::Vector3d normal_B = B1.cross(B0);
   const double denom1 = normal_B.dot(A1);
@@ -257,11 +262,14 @@ FlatHashMap<camera_t, double> InitializeFocalLengths(
   constexpr size_t kMinNumVotes = 3;
   constexpr double kMaxVoteSpread = 1.2;
 
-  // Collect votes as ratios of estimated to prior focal length.
+  // 1. Collect per-camera votes as ratios (f_est / f_prior) from each pair.
   FlatHashMap<camera_t, std::vector<double>> votes;
   for (const auto& input : inputs) {
     const Camera& camera1 = cameras.at(input.camera_id1);
     const Camera& camera2 = cameras.at(input.camera_id2);
+    // Pre-calibrating F with the prior K1, K2 shifts both principal points to
+    // the origin and scales coordinates by the prior focal lengths, so
+    // Bougnoux's closed-form solver directly returns (f_est / f_prior)^2.
     const Eigen::Matrix3d K1 = camera1.CalibrationMatrix();
     const Eigen::Matrix3d K2 = camera2.CalibrationMatrix();
     Eigen::Matrix3d normalized_F = K2.transpose() * input.F * K1;
@@ -278,6 +286,8 @@ FlatHashMap<camera_t, double> InitializeFocalLengths(
     }
     const double ratio1 = std::sqrt(squared_ratios->first);
     const double ratio2 = std::sqrt(squared_ratios->second);
+    // Discard the pair if either camera's ratio is implausible, since the two
+    // estimates are coupled.
     if (ratio1 < options.min_focal_length_ratio ||
         ratio1 > options.max_focal_length_ratio ||
         ratio2 < options.min_focal_length_ratio ||
@@ -288,6 +298,8 @@ FlatHashMap<camera_t, double> InitializeFocalLengths(
     votes[input.camera_id2].push_back(ratio2);
   }
 
+  // 2. Compute a scene-wide fallback ratio from all uncalibrated cameras'
+  // votes (excluding cameras with known priors, whose ratios are ~1).
   std::vector<double> scene_ratios;
   for (const auto& [camera_id, camera_votes] : votes) {
     if (!cameras.at(camera_id).HasPriorFocalLength()) {
@@ -298,6 +310,9 @@ FlatHashMap<camera_t, double> InitializeFocalLengths(
   const double scene_ratio =
       scene_ratios.empty() ? 1.0 : Median(std::move(scene_ratios));
 
+  // 3. Initialize each camera appearing in inputs: keep known priors, use the
+  // per-camera median when enough votes agree within kMaxVoteSpread, and fall
+  // back to the prior scaled by scene_ratio otherwise.
   FlatHashMap<camera_t, double> focal_lengths;
   size_t num_consensus_cameras = 0;
   size_t num_fallback_cameras = 0;
@@ -346,6 +361,15 @@ FlatHashMap<camera_t, double> InitializeFocalLengths(
 // of the calibrated fundamental matrices to the essential manifold, first with
 // a Cauchy loss and then with a redescending Tukey loss.
 // See: "Smooth Essential-Manifold Residuals for View-Graph Calibration".
+//
+// All input pairs are expected to belong to perspective pinhole cameras:
+// recovering focal lengths from F via A = K2^T F K1 requires the calibration
+// to act projectively on the rays. This holds for pinhole models (whose
+// distortion is zero-initialized at this stage and mild distortion is absorbed
+// by the epipolar fit), but not for fisheye models (whose angular projection
+// is part of the model itself, so they would need a different formulation and
+// are skipped by the caller).
+//
 // Returns std::nullopt if the optimization failed.
 std::optional<FocalLengthCalibResult> CalibrateFocalLengths(
     const ViewGraphCalibrationOptions& options,
@@ -357,8 +381,8 @@ std::optional<FocalLengthCalibResult> CalibrateFocalLengths(
     return result;
   }
 
-  // Only pairs with enough inliers and a valid fundamental matrix are used to
-  // estimate the focal lengths.
+  // 1. Filter to pairs with enough inliers and a valid fundamental matrix for
+  // focal length estimation.
   std::vector<FocalLengthCalibInput> optimized_inputs;
   optimized_inputs.reserve(inputs.size());
   std::copy_if(inputs.begin(),
@@ -370,20 +394,20 @@ std::optional<FocalLengthCalibResult> CalibrateFocalLengths(
                         IsValidFundamentalMatrix(input.F);
                });
 
+  // 2. Initialize focal lengths from a consensus of closed-form two-view
+  // estimates, and parameterize by log(f) to enforce positivity. Ceres holds
+  // pointers to the values, so the container must be reference-stable.
   const FlatHashMap<camera_t, double> initial_focal_lengths =
       InitializeFocalLengths(options, optimized_inputs, cameras);
 
-  // Parameterize the focal lengths by their logarithm to enforce positivity.
-  // Ceres holds pointers to the values, so the container must be
-  // reference-stable.
   NodeHashMap<camera_t, double> log_focal_lengths;
   log_focal_lengths.reserve(initial_focal_lengths.size());
   for (const auto& [camera_id, focal_length] : initial_focal_lengths) {
     log_focal_lengths[camera_id] = std::log(focal_length);
   }
 
-  // The loss function is swapped between the two optimization stages, so it
-  // must outlive and not be owned by the problem.
+  // 3. Build the Ceres problem. The loss function is swapped between the two
+  // optimization stages, so it must outlive and not be owned by the problem.
   ceres::LossFunctionWrapper loss_function(
       new ceres::CauchyLoss(options.warmup_loss_function_scale),
       ceres::TAKE_OWNERSHIP);
@@ -424,6 +448,8 @@ std::optional<FocalLengthCalibResult> CalibrateFocalLengths(
     }
   }
 
+  // 4. Optimize in two stages (Cauchy warm-up followed by Tukey loss) and
+  // reject degenerate focal lengths outside the plausible prior ratio range.
   if (optimized_camera_ids.empty()) {
     LOG(INFO) << "No cameras to optimize";
   } else {
@@ -474,8 +500,8 @@ std::optional<FocalLengthCalibResult> CalibrateFocalLengths(
               << " cameras rejected in view graph calibration";
   }
 
-  // Evaluate the calibration errors of all pairs with the final focal lengths.
-  // Pairs with invalid fundamental matrix get infinite error.
+  // 5. Evaluate the calibration errors of all pairs with the final focal
+  // lengths. Pairs with invalid fundamental matrix get infinite error.
   const auto final_focal_length = [&](camera_t camera_id) {
     const auto it = result.focal_lengths.find(camera_id);
     return it != result.focal_lengths.end()
@@ -564,7 +590,7 @@ bool CalibrateViewGraph(const ViewGraphCalibrationOptions& options,
 
   // Recompute F from E for CALIBRATED pairs using current calibration. This
   // goes through the calibration matrices, so it is restricted to pinhole
-  // models for the same reason as CalibrateFocalLengths below.
+  // models for the same reason as CalibrateFocalLengths.
   for (auto& [pair_id, tvg] : pairs) {
     if (tvg.config != TwoViewGeometry::CALIBRATED ||
         !tvg.cam2_from_cam1.has_value()) {

@@ -37,9 +37,10 @@ class EssentialManifoldFocalLengthCostFunctor {
       const Eigen::Matrix3d& cam2_F_cam1,
       const Eigen::Vector2d& principal_point1,
       const Eigen::Vector2d& principal_point2) {
-    // Project to the closest rank-2 matrix, so that the null vectors are exact
-    // and the reduction is an isometry. The residual is invariant to the scale
-    // of F, which is normalized to avoid under- or overflow.
+    // 1. Project to the closest rank-2 matrix so the null vectors are exact
+    // and the 2x2 reduction below is an isometry. Normalize the largest
+    // singular value to 1 since the residual is scale-invariant, avoiding
+    // under- or overflow.
     const Eigen::JacobiSVD<Eigen::Matrix3d> svd(
         cam2_F_cam1, Eigen::ComputeFullU | Eigen::ComputeFullV);
     Eigen::Vector3d singular_values = svd.singularValues();
@@ -50,27 +51,32 @@ class EssentialManifoldFocalLengthCostFunctor {
     const Eigen::Matrix3d F = svd.matrixU() * singular_values.asDiagonal() *
                               svd.matrixV().transpose();
 
-    // With K = T * diag(f, f, 1), where T translates by the principal point,
-    // A = K2^T * F * K1 = diag(f2, f2, 1) * G * diag(f1, f1, 1) with
-    // G = T2^T * F * T1, whose null vectors are T2^-1 * u and T1^-1 * v for
-    // the null vectors u and v of F.
-    G_ = PrincipalPointTranslation(principal_point2).transpose() * F *
-         PrincipalPointTranslation(principal_point1);
+    // 2. Factor the principal points out of K = T * diag(f, f, 1), where
+    // T = PrincipalPointOffsetMatrix(pp). Then
+    //   A = K2^T * F * K1 = diag(f2, f2, 1) * G * diag(f1, f1, 1)
+    // with G = T2^T * F * T1, and the left/right null vectors of G are
+    // T2^-1 * u2 and T1^-1 * v2 (note T(pp)^-1 = T(-pp)).
+    G_ = PrincipalPointOffsetMatrix(principal_point2).transpose() * F *
+         PrincipalPointOffsetMatrix(principal_point1);
     left_null_ =
-        PrincipalPointTranslation(-principal_point2) * svd.matrixU().col(2);
+        PrincipalPointOffsetMatrix(-principal_point2) * svd.matrixU().col(2);
     right_null_ =
-        PrincipalPointTranslation(-principal_point1) * svd.matrixV().col(2);
+        PrincipalPointOffsetMatrix(-principal_point1) * svd.matrixV().col(2);
+
+    // 3. Pick one fixed unit basis vector in the xy-plane for each null-space
+    // complement (orthogonal to diag(f, f, 1)^-1 * null for all f > 0), and
+    // precompute the products with G that do not depend on the focal lengths.
     left_axis_ = CompletionAxis(left_null_);
     right_axis_ = CompletionAxis(right_null_);
     G_right_axis_ = G_ * right_axis_;
     Gt_left_axis_ = G_.transpose() * left_axis_;
     left_axis_G_right_axis_ = left_axis_.dot(G_right_axis_);
 
-    // The sign determines on which of the two components of the scaled
-    // orthogonal matrices the residual is measured. Since det(C) cannot vanish
-    // for positive focal lengths, the sign is the same for all of them, and it
-    // is evaluated at well-conditioned focal lengths on the order of the image
-    // size.
+    // 4. Determine which connected component of the 2x2 scaled orthogonal
+    // matrices (det >= 0 rotations vs. det < 0 reflections) the reduced matrix
+    // lies on. Since det(C) cannot vanish for positive focal lengths, the sign
+    // is invariant for all f1, f2 > 0, and we evaluate it at well-conditioned
+    // focal lengths on the order of the image size.
     const Eigen::Matrix2d C =
         ReducedCalibratedFundamental(std::max(principal_point1.norm(), 1.0),
                                      std::max(principal_point2.norm(), 1.0));
@@ -92,7 +98,12 @@ class EssentialManifoldFocalLengthCostFunctor {
                   T* residuals) const {
     const Eigen::Matrix<T, 2, 2> C = ReducedCalibratedFundamental(
         ceres::exp(log_focal_length1[0]), ceres::exp(log_focal_length2[0]));
-    // For rank-2 A, ||C||_F = ||A||_F.
+    // A 2x2 matrix C is a scaled orthogonal matrix iff:
+    //   sign_ = +1 (rotation):   C(0,0) ==  C(1,1) and C(0,1) == -C(1,0)
+    //   sign_ = -1 (reflection): C(0,0) == -C(1,1) and C(0,1) ==  C(1,0)
+    // Projecting C onto the orthogonal complement of this 2D subspace gives
+    // a 2-vector with squared norm dist^2(C, E_2) = ((c00 - s*c11)^2 +
+    // (c01 + s*c10)^2) / 2. For rank-2 A, ||C||_F = ||A||_F.
     const T denom = T(std::sqrt(2.0)) * C.norm();
     residuals[0] = (C(0, 0) - T(sign_) * C(1, 1)) / denom;
     residuals[1] = (C(0, 1) + T(sign_) * C(1, 0)) / denom;
@@ -109,7 +120,9 @@ class EssentialManifoldFocalLengthCostFunctor {
   }
 
  private:
-  static Eigen::Matrix3d PrincipalPointTranslation(
+  // Returns the 3x3 principal-point offset matrix T such that
+  // K = PrincipalPointOffsetMatrix(pp) * diag(f, f, 1).
+  static Eigen::Matrix3d PrincipalPointOffsetMatrix(
       const Eigen::Vector2d& principal_point) {
     Eigen::Matrix3d T = Eigen::Matrix3d::Identity();
     T.topRightCorner<2, 1>() = principal_point;
@@ -128,7 +141,8 @@ class EssentialManifoldFocalLengthCostFunctor {
   }
 
   // Computes C = Pa * A * Pb^T, where the rows of Pa and Pb are orthonormal
-  // bases of the complements of the left and right null spaces of A.
+  // bases of the complements of the left and right null spaces of
+  // A = D2 * G * D1 with D_i = diag(f_i, f_i, 1).
   template <typename T>
   Eigen::Matrix<T, 2, 2> ReducedCalibratedFundamental(
       const T& focal_length1, const T& focal_length2) const {
@@ -138,15 +152,16 @@ class EssentialManifoldFocalLengthCostFunctor {
     const auto calibrate = [](const Vector3T& x, const T& focal_length) {
       return Vector3T(focal_length * x(0), focal_length * x(1), x(2));
     };
-    // Computes the direction of diag(f, f, 1)^-1 * x for f > 0.
+    // Computes the unit direction of diag(f, f, 1)^-1 * x for f > 0.
     const auto normalized_uncalibrate = [](const Eigen::Vector3d& x,
                                            const T& focal_length) {
       return Vector3T(T(x(0)), T(x(1)), focal_length * T(x(2))).normalized();
     };
 
-    // The null vectors of A are diag(f2, f2, 1)^-1 * left_null and
-    // diag(f1, f1, 1)^-1 * right_null, and their orthonormal complements
-    // follow from the fixed completion axes without Gram-Schmidt.
+    // 1. Complete each orthonormal basis of the null-space complement:
+    // the unit null vector of A is n_hat = normalized(D^-1 * null), and the
+    // fixed unit axis_ is already orthogonal to n_hat, so axis2 = n_hat x axis
+    // is unit length and orthogonal to both without Gram-Schmidt.
     const Vector3T left_axis2 =
         normalized_uncalibrate(left_null_, focal_length2)
             .cross(left_axis_.cast<T>());
@@ -156,8 +171,9 @@ class EssentialManifoldFocalLengthCostFunctor {
     const Vector3T D2_left_axis2 = calibrate(left_axis2, focal_length2);
     const Vector3T D1_right_axis2 = calibrate(right_axis2, focal_length1);
 
-    // C_ij = (D2 * left_axis_i)^T * G * (D1 * right_axis_j), where
-    // D * axis = f * axis for the completion axes in the xy-plane.
+    // 2. Evaluate C_ij = (D2 * left_axis_i)^T * G * (D1 * right_axis_j) with
+    // left_axis_0 = left_axis_, left_axis_1 = left_axis2 (and analogously on
+    // the right). Since axis_(2) == 0, D * axis_ = f * axis_.
     Eigen::Matrix<T, 2, 2> C;
     C(0, 0) = focal_length1 * focal_length2 * T(left_axis_G_right_axis_);
     C(0, 1) = focal_length2 * Gt_left_axis_.cast<T>().dot(D1_right_axis2);
