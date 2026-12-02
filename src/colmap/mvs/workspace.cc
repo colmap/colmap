@@ -126,30 +126,23 @@ bool Workspace::HasNormalMap(const int image_idx) const {
   return ExistsFile(GetNormalMapPath(image_idx));
 }
 
-CachedWorkspace::CachedImage::CachedImage(CachedImage&& other) noexcept {
-  num_bytes = other.num_bytes;
-  bitmap = std::move(other.bitmap);
-  depth_map = std::move(other.depth_map);
-  normal_map = std::move(other.normal_map);
-}
-
-CachedWorkspace::CachedImage& CachedWorkspace::CachedImage::operator=(
-    CachedImage&& other) noexcept {
-  if (this != &other) {
-    num_bytes = other.num_bytes;
-    bitmap = std::move(other.bitmap);
-    depth_map = std::move(other.depth_map);
-    normal_map = std::move(other.normal_map);
-  }
-  return *this;
-}
-
 CachedWorkspace::CachedWorkspace(const Options& options)
     : Workspace(options),
       cache_((size_t)(1024.0 * 1024.0 * 1024.0 * options.cache_size),
              [](const int) { return std::make_shared<CachedImage>(); }) {}
 
 const Bitmap& CachedWorkspace::GetBitmap(const int image_idx) {
+  return *GetCachedImageWithBitmap(image_idx)->bitmap;
+}
+
+std::shared_ptr<const Bitmap> CachedWorkspace::GetBitmapLease(
+    const int image_idx) {
+  const auto cached_image = GetCachedImageWithBitmap(image_idx);
+  return {cached_image, cached_image->bitmap.get()};
+}
+
+std::shared_ptr<CachedWorkspace::CachedImage>
+CachedWorkspace::GetCachedImageWithBitmap(const int image_idx) {
   std::shared_ptr<CachedImage> cached_image;
   {
     std::lock_guard<std::mutex> cache_lock(cache_mutex_);
@@ -167,15 +160,24 @@ const Bitmap& CachedWorkspace::GetBitmap(const int image_idx) {
     cached_image->bitmap = std::move(bitmap);
     cached_image->num_bytes += cached_image->bitmap->NumBytes();
     std::lock_guard<std::mutex> cache_lock(cache_mutex_);
-    // Handle the case where another thread has already evicted the image.
-    if (cache_.Exists(image_idx)) {
-      cache_.UpdateNumBytes(image_idx);
-    }
+    // The image may have been evicted and replaced while it was loading.
+    cache_.UpdateNumBytes(image_idx, cached_image);
   }
-  return *cached_image->bitmap;
+  return cached_image;
 }
 
 const DepthMap& CachedWorkspace::GetDepthMap(const int image_idx) {
+  return *GetCachedImageWithDepthMap(image_idx)->depth_map;
+}
+
+std::shared_ptr<const DepthMap> CachedWorkspace::GetDepthMapLease(
+    const int image_idx) {
+  const auto cached_image = GetCachedImageWithDepthMap(image_idx);
+  return {cached_image, cached_image->depth_map.get()};
+}
+
+std::shared_ptr<CachedWorkspace::CachedImage>
+CachedWorkspace::GetCachedImageWithDepthMap(const int image_idx) {
   std::shared_ptr<CachedImage> cached_image;
   {
     std::lock_guard<std::mutex> cache_lock(cache_mutex_);
@@ -192,15 +194,24 @@ const DepthMap& CachedWorkspace::GetDepthMap(const int image_idx) {
     cached_image->depth_map = std::move(depth_map);
     cached_image->num_bytes += cached_image->depth_map->GetNumBytes();
     std::lock_guard<std::mutex> cache_lock(cache_mutex_);
-    // Handle the case where another thread has already evicted the image.
-    if (cache_.Exists(image_idx)) {
-      cache_.UpdateNumBytes(image_idx);
-    }
+    // The image may have been evicted and replaced while it was loading.
+    cache_.UpdateNumBytes(image_idx, cached_image);
   }
-  return *cached_image->depth_map;
+  return cached_image;
 }
 
 const NormalMap& CachedWorkspace::GetNormalMap(const int image_idx) {
+  return *GetCachedImageWithNormalMap(image_idx)->normal_map;
+}
+
+std::shared_ptr<const NormalMap> CachedWorkspace::GetNormalMapLease(
+    const int image_idx) {
+  const auto cached_image = GetCachedImageWithNormalMap(image_idx);
+  return {cached_image, cached_image->normal_map.get()};
+}
+
+std::shared_ptr<CachedWorkspace::CachedImage>
+CachedWorkspace::GetCachedImageWithNormalMap(const int image_idx) {
   std::shared_ptr<CachedImage> cached_image;
   {
     std::lock_guard<std::mutex> cache_lock(cache_mutex_);
@@ -217,12 +228,10 @@ const NormalMap& CachedWorkspace::GetNormalMap(const int image_idx) {
     cached_image->normal_map = std::move(normal_map);
     cached_image->num_bytes += cached_image->normal_map->GetNumBytes();
     std::lock_guard<std::mutex> cache_lock(cache_mutex_);
-    // Handle the case where another thread has already evicted the image.
-    if (cache_.Exists(image_idx)) {
-      cache_.UpdateNumBytes(image_idx);
-    }
+    // The image may have been evicted and replaced while it was loading.
+    cache_.UpdateNumBytes(image_idx, cached_image);
   }
-  return *cached_image->normal_map;
+  return cached_image;
 }
 
 void ImportPMVSWorkspace(const Workspace& workspace,

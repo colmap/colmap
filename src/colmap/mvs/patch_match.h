@@ -20,7 +20,7 @@ namespace mvs {
 
 class ConsistencyGraph;
 class PatchMatchCuda;
-class Workspace;
+class CachedWorkspace;
 
 // This is a wrapper class around the actual PatchMatchCuda implementation. This
 // class is necessary to hide Cuda code from any boost or Eigen code, since
@@ -123,7 +123,7 @@ class PatchMatchController : public BaseController {
   std::unique_ptr<ThreadPool> thread_pool_;
   std::unique_ptr<ThreadPool> io_thread_pool_;
   std::mutex workspace_mutex_;
-  std::unique_ptr<Workspace> workspace_;
+  std::unique_ptr<CachedWorkspace> workspace_;
   std::vector<PatchMatch::Problem> problems_;
   std::vector<int> gpu_indices_;
   std::vector<std::pair<float, float>> depth_ranges_;

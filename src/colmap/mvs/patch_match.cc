@@ -12,6 +12,7 @@
 #include "colmap/util/misc.h"
 #include "colmap/util/threading.h"
 
+#include <exception>
 #include <numeric>
 #include <set>
 
@@ -468,23 +469,33 @@ void PatchMatchController::ProcessProblem(const PatchMatchOptions& options,
       }
     }
 
-    // Read images in parallel using the shared I/O thread pool.
-    std::vector<std::shared_future<void>> futures;
-    futures.reserve(valid_image_idxs.size());
-    for (const auto image_idx : valid_image_idxs) {
-      futures.push_back(io_thread_pool_->AddTask([&, image_idx]() {
-        images.at(image_idx).SetBitmap(workspace_->GetBitmap(image_idx));
-        if (options.geom_consistency) {
-          depth_maps.at(image_idx) = workspace_->GetDepthMap(image_idx);
-          // Only the reference normal map is used to initialize PatchMatch.
-          if (image_idx == problem.ref_image_idx) {
-            normal_maps.at(image_idx) = workspace_->GetNormalMap(image_idx);
-          }
+    const auto read_input = [&](const int image_idx) {
+      images.at(image_idx).SetBitmap(*workspace_->GetBitmapLease(image_idx));
+      if (options.geom_consistency) {
+        depth_maps.at(image_idx) = *workspace_->GetDepthMapLease(image_idx);
+        if (image_idx == problem.ref_image_idx) {
+          normal_maps.at(image_idx) = *workspace_->GetNormalMapLease(image_idx);
         }
-      }));
+      }
+    };
+    std::exception_ptr submit_error;
+    try {
+      for (const int image_idx : valid_image_idxs) {
+        io_thread_pool_->AddTask(read_input, image_idx);
+      }
+    } catch (...) {
+      submit_error = std::current_exception();
     }
-    for (auto& future : futures) {
-      future.get();
+    // Drain accepted reads before releasing the workspace lock and buffers.
+    try {
+      io_thread_pool_->Wait();
+    } catch (...) {
+      if (!submit_error) {
+        throw;
+      }
+    }
+    if (submit_error) {
+      std::rethrow_exception(submit_error);
     }
 
     problem.src_image_idxs = src_image_idxs;
