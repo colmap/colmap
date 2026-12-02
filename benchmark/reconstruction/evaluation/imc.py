@@ -182,22 +182,23 @@ class _DatasetIMC(Dataset):
         }
 
     def prepare_scene(self, scene_info: SceneInfo) -> None:
-        # Regenerate cached GT reconstructions without images, as previously
-        # written for IMC2024 due to mismatching image names.
-        if (
-            scene_info.sparse_gt_path.exists()
-            and pycolmap.Reconstruction(scene_info.sparse_gt_path).num_images()
-            > 0
-        ):
-            return
-
         scene_path = scene_info.image_path.parent
         sfm_path = scene_path / "sfm"
 
         sparse_sfm = _read_sparse_sfm_without_points3D(sfm_path)
+        train_image_names = self._train_image_names(scene_info, sparse_sfm)
+        # Regenerate cached GT reconstructions whose image set is stale (e.g.,
+        # empty or partial IMC2024 caches written before pose-based matching).
+        if scene_info.sparse_gt_path.exists() and {
+            image.name
+            for image in pycolmap.Reconstruction(
+                scene_info.sparse_gt_path
+            ).images.values()
+        } == set(train_image_names.values()):
+            return
+
         sparse_gt = pycolmap.Reconstruction()
 
-        train_image_names = self._train_image_names(scene_info, sparse_sfm)
         train_image_ids = set(train_image_names)
         for camera in sparse_sfm.cameras.values():
             sparse_gt.add_camera(camera)
@@ -327,9 +328,10 @@ class DatasetIMC2024(_DatasetIMC):
                 ) + np.abs(sfm_directions_array - normalize(translation)).max(
                     axis=1
                 )
-                index = int(np.argmin(errors))
-                if errors[index] < 1e-6:
-                    matches.append((sfm_image_ids[index], row["image_name"]))
+                for index in np.flatnonzero(errors < 1e-6):
+                    matches.append(
+                        (sfm_image_ids[int(index)], row["image_name"])
+                    )
 
         # Some distinct original names map to the same released name, whose
         # image is then ambiguous, so only keep one-to-one matches.

@@ -87,9 +87,11 @@ def test_imc2024_matches_renamed_images_by_pose(tmp_path: Path) -> None:
         run_name="test",
     )
     (scene_info,) = dataset.list_scenes()
-    # A stale GT reconstruction without images is regenerated.
+    # A stale GT reconstruction with a partial image set is regenerated.
+    stale_gt = pycolmap.Reconstruction()
+    _add_image(stale_gt, 1, "a.png", cams_from_world[0])
     scene_info.sparse_gt_path.mkdir()
-    pycolmap.Reconstruction().write(scene_info.sparse_gt_path)
+    stale_gt.write(scene_info.sparse_gt_path)
     dataset.prepare_scene(scene_info)
 
     sparse_gt = pycolmap.Reconstruction(scene_info.sparse_gt_path)
