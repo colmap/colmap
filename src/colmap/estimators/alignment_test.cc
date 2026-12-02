@@ -10,6 +10,7 @@
 #include "colmap/scene/synthetic.h"
 #include "colmap/util/hash_containers.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 namespace colmap {
@@ -97,20 +98,46 @@ TEST(Alignment, AlignReconstructionToPosePriors) {
     pose_prior.corr_data_id = image.DataId();
     pose_prior.coordinate_system = PosePrior::CoordinateSystem::CARTESIAN;
     pose_prior.position = image.ProjectionCenter();
-    pose_prior.position_covariance = 1e-2 * Eigen::Matrix3d::Identity();
   }
 
   RANSACOptions ransac_options;
   ransac_options.max_error = 1e-2;
 
   Sim3d tgt_from_src;
-  ASSERT_TRUE(
-      AlignReconstructionToPosePriors(src_reconstruction,
-                                      tgt_pose_priors,
-                                      ransac_options,
-                                      /*prior_position_fallback_stddev=*/1.0,
-                                      &tgt_from_src));
+  ASSERT_TRUE(AlignReconstructionToPosePriors(
+      src_reconstruction, tgt_pose_priors, ransac_options, &tgt_from_src));
   ExpectEqualSim3d(gt_tgt_from_src, tgt_from_src);
+
+  std::vector<PosePrior> undefined_priors = tgt_pose_priors;
+  for (PosePrior& pose_prior : undefined_priors) {
+    pose_prior.coordinate_system = PosePrior::CoordinateSystem::UNDEFINED;
+  }
+  Sim3d undefined_tgt_from_src;
+  ASSERT_TRUE(AlignReconstructionToPosePriors(src_reconstruction,
+                                              undefined_priors,
+                                              ransac_options,
+                                              &undefined_tgt_from_src));
+  ExpectEqualSim3d(gt_tgt_from_src, undefined_tgt_from_src);
+
+  std::vector<PosePrior> wgs84_priors = tgt_pose_priors;
+  wgs84_priors[0].coordinate_system = PosePrior::CoordinateSystem::WGS84;
+  EXPECT_THAT(
+      [&]() {
+        AlignReconstructionToPosePriors(
+            src_reconstruction, wgs84_priors, ransac_options, &tgt_from_src);
+      },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("Cartesian coordinate system")));
+
+  // Without covariances, the maximum error cannot be derived automatically.
+  ransac_options.max_error = 0.0;
+  EXPECT_THAT(
+      [&]() {
+        AlignReconstructionToPosePriors(
+            src_reconstruction, tgt_pose_priors, ransac_options, &tgt_from_src);
+      },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("ransac_options.max_error > 0")));
 }
 
 TEST(Alignment, AlignReconstructionToPosePriorsWithAutomaticMaxError) {
@@ -133,12 +160,8 @@ TEST(Alignment, AlignReconstructionToPosePriorsWithAutomaticMaxError) {
   RANSACOptions ransac_options;
   ransac_options.max_error = 0.0;
   Sim3d tgt_from_src;
-  ASSERT_TRUE(
-      AlignReconstructionToPosePriors(src_reconstruction,
-                                      tgt_pose_priors,
-                                      ransac_options,
-                                      /*prior_position_fallback_stddev=*/1.0,
-                                      &tgt_from_src));
+  ASSERT_TRUE(AlignReconstructionToPosePriors(
+      src_reconstruction, tgt_pose_priors, ransac_options, &tgt_from_src));
   ExpectEqualSim3d(gt_tgt_from_src, tgt_from_src);
 }
 
