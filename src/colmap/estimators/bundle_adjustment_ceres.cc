@@ -794,6 +794,9 @@ class PosePriorBundleAdjuster : public CeresBundleAdjuster {
 
     THROW_CHECK(prior_options.Check());
 
+    // Convert WGS84 priors to ENU before filtering so that the ENU origin does
+    // not depend on which subset of images is optimized.
+    ConvertPosePriorsToENU(pose_priors);
     pose_priors = FilterPosePriorsInConfig(std::move(pose_priors), config_);
     SetPosePriorPositionCovariances(
         Eigen::Vector3d::Constant(prior_options.prior_position_fallback_stddev),

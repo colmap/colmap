@@ -231,7 +231,9 @@ struct PosePriorBundleAdjustmentOptions
   bool Check() const;
 };
 
-// Factory function to create pose prior bundle adjusters.
+// Factory function to create pose prior bundle adjusters. WGS84 position priors
+// are converted to a local Cartesian ENU frame anchored at the first finite
+// WGS84 position in `pose_priors`.
 std::unique_ptr<BundleAdjuster> CreatePosePriorBundleAdjuster(
     const BundleAdjustmentOptions& options,
     const PosePriorBundleAdjustmentOptions& prior_options,
