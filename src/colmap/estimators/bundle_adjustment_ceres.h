@@ -82,19 +82,6 @@ struct CeresBundleAdjustmentSummary : public BundleAdjustmentSummary {
       ceres::Solver::Summary ceres_summary);
 };
 
-// Deprecated: configure prior_position_loss_function_type and
-// prior_position_loss_scale on CeresBundleAdjustmentOptions instead.
-struct CeresPosePriorBundleAdjustmentOptions {
-  // Loss function for prior position loss.
-  CeresLossFunctionType prior_position_loss_function_type =
-      CeresLossFunctionType::TRIVIAL;
-
-  // Threshold on the residual for the robust loss.
-  double prior_position_loss_scale = std::sqrt(kChiSquare95ThreeDof);
-
-  bool Check() const;
-};
-
 // Ceres-specific bundle adjuster with access to the underlying problem.
 class CeresBundleAdjuster : public BundleAdjuster {
  public:
@@ -121,15 +108,6 @@ std::unique_ptr<CeresBundleAdjuster> CreateDefaultCeresBundleAdjuster(
     const BundleAdjustmentConfig& config,
     Reconstruction& reconstruction,
     const BundleAdjustmentPriors& priors = {});
-
-// Deprecated: use CreateDefaultCeresBundleAdjuster with
-// options.pose_prior.use_position and BundleAdjustmentPriors instead.
-std::unique_ptr<CeresBundleAdjuster> CreatePosePriorCeresBundleAdjuster(
-    const BundleAdjustmentOptions& options,
-    const PosePriorBundleAdjustmentOptions& prior_options,
-    const BundleAdjustmentConfig& config,
-    std::vector<PosePrior> pose_priors,
-    Reconstruction& reconstruction);
 
 void PrintSolverSummary(const ceres::Solver::Summary& summary,
                         const std::string& header);
