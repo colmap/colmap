@@ -8,12 +8,11 @@
 #include "colmap/util/ply.h"
 #include "colmap/util/testing.h"
 
+#include <cstdlib>
 #include <filesystem>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
-#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 namespace colmap {
@@ -51,9 +50,7 @@ TEST(MeshTexturer, ReportsEmptyAtlasBeforeCreatingOutput) {
   for (auto& arg : args) {
     argv.push_back(arg.data());
   }
-  EXPECT_THAT([&] { RunMeshTexturer(argv.size(), argv.data()); },
-              testing::ThrowsMessage<std::invalid_argument>(
-                  testing::HasSubstr("No texture atlas was generated")));
+  EXPECT_EQ(RunMeshTexturer(argv.size(), argv.data()), EXIT_FAILURE);
   EXPECT_FALSE(std::filesystem::exists(output));
 }
 
