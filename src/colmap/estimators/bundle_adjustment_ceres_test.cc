@@ -946,6 +946,7 @@ TEST(DefaultBundleAdjuster, PosePriorAlignmentRobustToOutliers) {
       ba_options, scene.config, reconstruction, scene.priors);
   auto summary = adjuster->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
+  EXPECT_TRUE(reconstruction.HasMetricScale());
 
   EXPECT_THAT(scene.gt_reconstruction,
               ReconstructionNear(reconstruction,
@@ -999,6 +1000,7 @@ TEST(DefaultBundleAdjuster, PosePriorDisabledOrInsufficientPriorsIgnored) {
         ba_options, scene.config, reconstruction, priors);
 
     EXPECT_FALSE(adjuster->NormalizedFromMetric().has_value());
+    EXPECT_FALSE(reconstruction.HasMetricScale());
     EXPECT_EQ(adjuster->Problem()->NumResidualBlocks(), expected_num_residuals);
     ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
     EXPECT_THAT(plain_reconstruction,
