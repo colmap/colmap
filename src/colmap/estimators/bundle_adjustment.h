@@ -17,7 +17,6 @@
 namespace colmap {
 
 struct CeresBundleAdjustmentOptions;
-struct CeresPosePriorBundleAdjustmentOptions;
 
 // Termination type for bundle adjustment, independent of solver backend.
 MAKE_ENUM_CLASS_OVERLOAD_STREAM(BundleAdjustmentTerminationType,
@@ -238,44 +237,5 @@ std::unique_ptr<BundleAdjuster> CreateDefaultBundleAdjuster(
     const BundleAdjustmentConfig& config,
     Reconstruction& reconstruction,
     const BundleAdjustmentPriors& priors = {});
-
-// Deprecated: configure position prior options directly on
-// BundleAdjustmentOptions::pose_prior and CeresBundleAdjustmentOptions instead.
-struct PosePriorBundleAdjustmentBackendOptions {
-  // Ceres-specific options (only used when backend == CERES).
-  std::shared_ptr<CeresPosePriorBundleAdjustmentOptions> ceres;
-
-  PosePriorBundleAdjustmentBackendOptions();
-  PosePriorBundleAdjustmentBackendOptions(
-      const PosePriorBundleAdjustmentBackendOptions& other);
-  PosePriorBundleAdjustmentBackendOptions& operator=(
-      const PosePriorBundleAdjustmentBackendOptions& other);
-  PosePriorBundleAdjustmentBackendOptions(
-      PosePriorBundleAdjustmentBackendOptions&& other) = default;
-  PosePriorBundleAdjustmentBackendOptions& operator=(
-      PosePriorBundleAdjustmentBackendOptions&& other) = default;
-};
-
-// Deprecated: configure position prior options directly on
-// BundleAdjustmentOptions::pose_prior and CeresBundleAdjustmentOptions instead.
-struct PosePriorBundleAdjustmentOptions
-    : public PosePriorBundleAdjustmentBackendOptions {
-  // Fallback if no prior position covariance is provided.
-  double prior_position_fallback_stddev = 1.0;
-
-  // Sim3 alignment options.
-  RANSACOptions alignment_ransac_options;
-
-  bool Check() const;
-};
-
-// Deprecated: use CreateDefaultBundleAdjuster with
-// options.pose_prior.use_position and BundleAdjustmentPriors instead.
-std::unique_ptr<BundleAdjuster> CreatePosePriorBundleAdjuster(
-    const BundleAdjustmentOptions& options,
-    const PosePriorBundleAdjustmentOptions& prior_options,
-    const BundleAdjustmentConfig& config,
-    std::vector<PosePrior> pose_priors,
-    Reconstruction& reconstruction);
 
 }  // namespace colmap
