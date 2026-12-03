@@ -421,17 +421,20 @@ void BindBundleAdjuster(py::module& m) {
           "internal normalized solver frame when metric priors are active, or "
           "None otherwise.");
 
+  // The adjusters reference the reconstruction, so they must keep it alive.
   m.def("create_default_bundle_adjuster",
         CreateDefaultBundleAdjuster,
         "options"_a,
         "config"_a,
-        "reconstruction"_a);
+        "reconstruction"_a,
+        py::keep_alive<0, 3>());
 
   m.def("create_default_ceres_bundle_adjuster",
         CreateDefaultCeresBundleAdjuster,
         "options"_a,
         "config"_a,
-        "reconstruction"_a);
+        "reconstruction"_a,
+        py::keep_alive<0, 3>());
 
   m.def("create_pose_prior_bundle_adjuster",
         CreatePosePriorBundleAdjuster,
@@ -439,7 +442,8 @@ void BindBundleAdjuster(py::module& m) {
         "prior_options"_a,
         "config"_a,
         "pose_priors"_a,
-        "reconstruction"_a);
+        "reconstruction"_a,
+        py::keep_alive<0, 5>());
 
   m.def("create_pose_prior_ceres_bundle_adjuster",
         CreatePosePriorCeresBundleAdjuster,
@@ -447,5 +451,6 @@ void BindBundleAdjuster(py::module& m) {
         "prior_options"_a,
         "config"_a,
         "pose_priors"_a,
-        "reconstruction"_a);
+        "reconstruction"_a,
+        py::keep_alive<0, 5>());
 }
