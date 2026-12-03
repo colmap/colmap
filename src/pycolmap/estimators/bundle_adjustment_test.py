@@ -245,31 +245,6 @@ def test_ba_options_prior_fields() -> None:
     assert options.ceres.check()
 
 
-def test_pose_prior_ba_options_default_init() -> None:
-    options = pycolmap.PosePriorBundleAdjustmentOptions()
-    assert options is not None
-
-
-def test_pose_prior_ba_options_prior_position_fallback_stddev_readwrite() -> (
-    None
-):
-    options = pycolmap.PosePriorBundleAdjustmentOptions()
-    assert isinstance(options.prior_position_fallback_stddev, float)
-    options.prior_position_fallback_stddev = 5.0
-    assert options.prior_position_fallback_stddev == 5.0
-
-
-def test_ceres_pose_prior_ba_options_default_init() -> None:
-    options = pycolmap.CeresPosePriorBundleAdjustmentOptions()
-    assert options is not None
-
-
-def test_ceres_pose_prior_ba_options_check() -> None:
-    options = pycolmap.CeresPosePriorBundleAdjustmentOptions()
-    result = options.check()
-    assert isinstance(result, bool)
-
-
 def test_create_default_bundle_adjuster(
     synthetic_reconstruction: pycolmap.Reconstruction,
 ) -> None:
@@ -297,7 +272,6 @@ def test_bundle_adjusters_keep_reconstruction_alive(
     synthetic_reconstruction: pycolmap.Reconstruction,
 ) -> None:
     options = pycolmap.BundleAdjustmentOptions()
-    prior_options = pycolmap.PosePriorBundleAdjustmentOptions()
     config = pycolmap.BundleAdjustmentConfig()
     for create_adjuster in (
         lambda rec: pycolmap.create_default_bundle_adjuster(
@@ -305,12 +279,6 @@ def test_bundle_adjusters_keep_reconstruction_alive(
         ),
         lambda rec: pycolmap.create_default_ceres_bundle_adjuster(
             options, config, rec
-        ),
-        lambda rec: pycolmap.create_pose_prior_bundle_adjuster(
-            options, prior_options, config, [], rec
-        ),
-        lambda rec: pycolmap.create_pose_prior_ceres_bundle_adjuster(
-            options, prior_options, config, [], rec
         ),
     ):
         reconstruction = pycolmap.Reconstruction(synthetic_reconstruction)
