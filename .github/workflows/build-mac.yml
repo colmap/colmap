@@ -75,6 +75,7 @@ jobs:
             qt \
             glew \
             cgal \
+            protobuf \
             sqlite3 \
             ccache \
             libomp

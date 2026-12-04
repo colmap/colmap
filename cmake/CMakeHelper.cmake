@@ -91,7 +91,7 @@ endmacro(COLMAP_ADD_SOURCE_DIR)
 # Supports TYPE argument: STATIC (default) or INTERFACE (header-only libraries).
 # For INTERFACE libraries, use INTERFACE_LINK_LIBS instead of PRIVATE/PUBLIC_LINK_LIBS.
 macro(COLMAP_ADD_LIBRARY)
-    set(options)
+    set(options EXPORT_PRIVATE)
     set(oneValueArgs TYPE)
     set(multiValueArgs NAME SRCS PRIVATE_LINK_LIBS PUBLIC_LINK_LIBS INTERFACE_LINK_LIBS)
     cmake_parse_arguments(COLMAP_ADD_LIBRARY "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
@@ -117,7 +117,64 @@ macro(COLMAP_ADD_LIBRARY)
             PUBLIC ${COLMAP_ADD_LIBRARY_PUBLIC_LINK_LIBS})
         target_compile_definitions(${COLMAP_ADD_LIBRARY_NAME} PUBLIC ${COLMAP_COMPILE_DEFINITIONS})
     endif()
+    if(COLMAP_ADD_LIBRARY_EXPORT_PRIVATE)
+        install(TARGETS ${COLMAP_ADD_LIBRARY_NAME}
+            EXPORT colmap-targets
+            LIBRARY DESTINATION thirdparty/)
+    endif()
 endmacro(COLMAP_ADD_LIBRARY)
+
+# Generates C++ sources from .proto files and compiles them into a static
+# library with compiler warnings and clang-tidy disabled on the generated code.
+function(COLMAP_ADD_PROTO_LIBRARY)
+    set(options)
+    set(oneValueArgs NAME PROTO_ROOT)
+    set(multiValueArgs PROTOS PUBLIC_LINK_LIBS)
+    cmake_parse_arguments(COLMAP_PROTO "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+
+    set(_generated_srcs)
+    set(_generated_hdrs)
+    foreach(_proto IN LISTS COLMAP_PROTO_PROTOS)
+        get_filename_component(_proto_abs "${_proto}" ABSOLUTE)
+        file(RELATIVE_PATH _proto_rel "${COLMAP_PROTO_PROTO_ROOT}" "${_proto_abs}")
+        string(REGEX REPLACE "\\.proto$" "" _proto_stem "${_proto_rel}")
+        set(_out_cc "${CMAKE_CURRENT_BINARY_DIR}/${_proto_stem}.pb.cc")
+        set(_out_h "${CMAKE_CURRENT_BINARY_DIR}/${_proto_stem}.pb.h")
+        get_filename_component(_out_dir "${_out_cc}" DIRECTORY)
+
+        add_custom_command(
+            OUTPUT "${_out_cc}" "${_out_h}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_out_dir}"
+            COMMAND $<TARGET_FILE:protobuf::protoc>
+                --cpp_out=${CMAKE_CURRENT_BINARY_DIR}
+                -I${COLMAP_PROTO_PROTO_ROOT}
+                "${_proto_abs}"
+            DEPENDS "${_proto_abs}" protobuf::protoc ${COLMAP_PROTO_PUBLIC_LINK_LIBS}
+            COMMENT "Generating C++ protobuf sources for ${_proto_rel}"
+            VERBATIM)
+        list(APPEND _generated_srcs "${_out_cc}")
+        list(APPEND _generated_hdrs "${_out_h}")
+    endforeach()
+
+    add_library(${COLMAP_PROTO_NAME} STATIC ${_generated_srcs} ${_generated_hdrs})
+    set_target_properties(${COLMAP_PROTO_NAME} PROPERTIES
+        FOLDER ${COLMAP_TARGETS_ROOT_FOLDER}/${FOLDER_NAME}
+        CXX_CLANG_TIDY "")
+    # Generated protobuf code may trigger warnings under -Wall -Werror.
+    target_compile_options(${COLMAP_PROTO_NAME} PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/W0>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-w>)
+    # Mark the generated include dir as SYSTEM so consumers compiling with
+    # -Wall -Werror do not fail on generated .pb.h headers.
+    target_include_directories(${COLMAP_PROTO_NAME} SYSTEM PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>)
+    target_link_libraries(${COLMAP_PROTO_NAME} PUBLIC
+        protobuf::libprotobuf
+        ${COLMAP_PROTO_PUBLIC_LINK_LIBS})
+    install(TARGETS ${COLMAP_PROTO_NAME}
+        EXPORT colmap-targets
+        LIBRARY DESTINATION thirdparty/)
+endfunction()
 
 # Replacement for the normal add_executable() command. The syntax remains the
 # same in that the first argument is the target name, and the following
