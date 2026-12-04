@@ -2,15 +2,12 @@
 
 #include <cuda_runtime.h>
 
-#include "shared_indices.h"
-
 namespace caspar {
 
 void PinholePoseAlphaNumeratorDenominator(
-    double *PinholePose_p_kp1, unsigned int PinholePose_p_kp1_num_alloc,
-    double *PinholePose_r_k, unsigned int PinholePose_r_k_num_alloc,
-    double *PinholePose_w, unsigned int PinholePose_w_num_alloc,
-    double *const PinholePose_total_ag, double *const PinholePose_total_ac,
-    size_t problem_size);
+    double* PinholePose_p_kp1, unsigned int PinholePose_p_kp1_num_alloc, double* PinholePose_r_k,
+    unsigned int PinholePose_r_k_num_alloc, double* PinholePose_w,
+    unsigned int PinholePose_w_num_alloc, double* const PinholePose_total_ag,
+    double* const PinholePose_total_ac, size_t problem_size);
 
-} // namespace caspar
+}  // namespace caspar

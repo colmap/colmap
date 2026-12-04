@@ -1,3 +1,6 @@
+#include <stdexcept>
+#include <string>
+
 #include <cooperative_groups.h>
 #include <cooperative_groups/details/partitioning.h>
 #include <cooperative_groups/memcpy_async.h>
@@ -11,28 +14,41 @@ namespace cg = cooperative_groups;
 
 namespace caspar {
 
-__global__ void __launch_bounds__(1024, 1)
-    PinholeFixedPoseFixedPointJtjnjtrDirectKernel(
-        double *calib_njtr, unsigned int calib_njtr_num_alloc,
-        SharedIndex *calib_njtr_indices, double *calib_jac,
-        unsigned int calib_jac_num_alloc, double *const out_calib_njtr,
-        unsigned int out_calib_njtr_num_alloc, size_t problem_size) {}
+__global__ void __launch_bounds__(1024, 1) PinholeFixedPoseFixedPointJtjnjtrDirectKernel(
+    double* calib_njtr, unsigned int calib_njtr_num_alloc, SharedIndex* calib_njtr_indices,
+    double* calib_jac, unsigned int calib_jac_num_alloc, double* const out_calib_njtr,
+    unsigned int out_calib_njtr_num_alloc, size_t problem_size) {}
 
-void PinholeFixedPoseFixedPointJtjnjtrDirect(
-    double *calib_njtr, unsigned int calib_njtr_num_alloc,
-    SharedIndex *calib_njtr_indices, double *calib_jac,
-    unsigned int calib_jac_num_alloc, double *const out_calib_njtr,
-    unsigned int out_calib_njtr_num_alloc, size_t problem_size) {
-
+void PinholeFixedPoseFixedPointJtjnjtrDirect(double* calib_njtr, unsigned int calib_njtr_num_alloc,
+                                             SharedIndex* calib_njtr_indices, double* calib_jac,
+                                             unsigned int calib_jac_num_alloc,
+                                             double* const out_calib_njtr,
+                                             unsigned int out_calib_njtr_num_alloc,
+                                             size_t problem_size) {
   if (problem_size == 0) {
     return;
   }
 
   const int n_blocks = (problem_size + 1024 - 1) / 1024;
-  PinholeFixedPoseFixedPointJtjnjtrDirectKernel<<<n_blocks, 1024>>>(
-      calib_njtr, calib_njtr_num_alloc, calib_njtr_indices, calib_jac,
-      calib_jac_num_alloc, out_calib_njtr, out_calib_njtr_num_alloc,
-      problem_size);
+  // Kernels using more than 48 KB of shared memory per block must opt in.
+  static const cudaError_t attribute_error =
+      cudaFuncSetAttribute(PinholeFixedPoseFixedPointJtjnjtrDirectKernel,
+                           cudaFuncAttributeMaxDynamicSharedMemorySize, 24576);
+  if (attribute_error != cudaSuccess) {
+    throw std::runtime_error(std::string("PinholeFixedPoseFixedPointJtjnjtrDirectKernel: ") +
+                             cudaGetErrorString(attribute_error));
+  }
+  PinholeFixedPoseFixedPointJtjnjtrDirectKernel<<<n_blocks, 1024, 24576>>>(
+      calib_njtr, calib_njtr_num_alloc, calib_njtr_indices, calib_jac, calib_jac_num_alloc,
+      out_calib_njtr, out_calib_njtr_num_alloc, problem_size);
+  // A launch that fails (e.g. from exceeding shared memory or register limits) otherwise leaves its
+  // outputs untouched without any error.
+  const cudaError_t launch_error = cudaGetLastError();
+  if (launch_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("PinholeFixedPoseFixedPointJtjnjtrDirectKernel launch failed: ") +
+        cudaGetErrorString(launch_error));
+  }
 }
 
-} // namespace caspar
+}  // namespace caspar
