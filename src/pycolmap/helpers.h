@@ -480,7 +480,6 @@ struct PyInterrupt {
  private:
   std::mutex mutex_;
   bool found = false;
-  colmap::Timer timer_;
   clock::time_point start;
   double gap_;
 };
