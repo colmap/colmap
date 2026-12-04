@@ -802,6 +802,8 @@ TEST(IncrementalPipelineOptions, DefaultPriorPositionLossScale) {
 TEST(IncrementalPipelineOptions, PriorOptionsForwardedToGlobalBA) {
   IncrementalPipelineOptions options;
   options.use_prior_position = true;
+  options.prior_position_stddev = Eigen::Vector3d(0.5, 1.5, 2.5);
+  options.overwrite_prior_position_covariance = true;
   options.use_robust_loss_on_prior_position = true;
   options.prior_position_loss_scale = 3.5;
   options.random_seed = 17;
@@ -809,6 +811,9 @@ TEST(IncrementalPipelineOptions, PriorOptionsForwardedToGlobalBA) {
 
   const BundleAdjustmentOptions global_ba = options.GlobalBundleAdjustment();
   EXPECT_TRUE(global_ba.pose_prior.use_position);
+  EXPECT_EQ(global_ba.pose_prior.position_stddev,
+            Eigen::Vector3d(0.5, 1.5, 2.5));
+  EXPECT_TRUE(global_ba.pose_prior.overwrite_position_covariance);
   EXPECT_EQ(global_ba.pose_prior.position_alignment_ransac.random_seed, 17);
   EXPECT_EQ(global_ba.ceres->prior_position_loss_function_type,
             CeresLossFunctionType::CAUCHY);
@@ -816,6 +821,18 @@ TEST(IncrementalPipelineOptions, PriorOptionsForwardedToGlobalBA) {
 
   const BundleAdjustmentOptions local_ba = options.LocalBundleAdjustment();
   EXPECT_FALSE(local_ba.pose_prior.use_position);
+
+  // The prior options are validated by the global bundle adjustment options.
+  IncrementalPipelineOptions invalid_stddev = options;
+  invalid_stddev.prior_position_stddev.x() = 0.0;
+  EXPECT_FALSE(invalid_stddev.Check());
+  IncrementalPipelineOptions invalid_loss_scale = options;
+  invalid_loss_scale.prior_position_loss_scale = 0.0;
+  EXPECT_FALSE(invalid_loss_scale.Check());
+#ifdef CASPAR_ENABLED
+  options.ba_global_backend = BundleAdjustmentBackend::CASPAR;
+  EXPECT_FALSE(options.Check());
+#endif
 }
 
 TEST(IncrementalPipelineOptions, DefaultSolverThresholds) {
