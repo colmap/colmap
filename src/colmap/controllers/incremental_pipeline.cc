@@ -155,9 +155,6 @@ IncrementalMapper::Options IncrementalPipelineOptions::Mapper() const {
   options.fix_existing_frames = fix_existing_frames;
   options.constant_rigs = constant_rigs;
   options.constant_cameras = constant_cameras;
-  options.use_prior_position = use_prior_position;
-  options.use_robust_loss_on_prior_position = use_robust_loss_on_prior_position;
-  options.prior_position_loss_scale = prior_position_loss_scale;
   options.random_seed = random_seed;
   return options;
 }
@@ -233,6 +230,8 @@ BundleAdjustmentOptions IncrementalPipelineOptions::GlobalBundleAdjustment()
   options.refine_principal_point = ba_refine_principal_point;
   options.refine_extra_params = ba_refine_extra_params;
   options.refine_sensor_from_rig = ba_refine_sensor_from_rig;
+  options.pose_prior.use_position = use_prior_position;
+  options.pose_prior.position_alignment_ransac.random_seed = random_seed;
   if (options.ceres) {
     options.ceres->solver_options.function_tolerance =
         ba_global_function_tolerance;
@@ -256,6 +255,10 @@ BundleAdjustmentOptions IncrementalPipelineOptions::GlobalBundleAdjustment()
     options.ceres->min_num_residuals_for_cpu_multi_threading =
         ba_min_num_residuals_for_cpu_multi_threading;
     options.ceres->loss_function_type = CeresLossFunctionType::TRIVIAL;
+    options.ceres->prior_position_loss_function_type =
+        use_robust_loss_on_prior_position ? CeresLossFunctionType::CAUCHY
+                                          : CeresLossFunctionType::TRIVIAL;
+    options.ceres->prior_position_loss_scale = prior_position_loss_scale;
     options.ceres->use_gpu = ba_use_gpu;
     options.ceres->gpu_index = ba_gpu_index;
     options.ceres->min_num_images_gpu_solver = ba_min_num_images_gpu_solver;
