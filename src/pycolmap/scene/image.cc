@@ -41,6 +41,12 @@ std::shared_ptr<Image> MakeImage(const std::string& name,
 }
 
 void BindSceneImage(py::module& m) {
+  const auto copy = [](const Image& self) {
+    Image image(self);
+    image.ResetCameraPtr();
+    image.ResetFramePtr();
+    return image;
+  };
   py::classh<Image> PyImage(m, "Image");
   PyImage.def(py::init<>())
       .def(py::init(&MakeImage<Point2D>),
@@ -71,9 +77,12 @@ void BindSceneImage(py::module& m) {
           "data_id", &Image::DataId, "Unique identifier of the data.")
       .def_property(
           "camera",
-          [](Image& self) -> py::typing::Optional<Camera> {
-            if (self.HasCameraPtr()) {
-              return py::cast(self.CameraPtr());
+          [](py::object self) -> py::typing::Optional<Camera> {
+            const Image& image = self.cast<const Image&>();
+            if (image.HasCameraPtr()) {
+              return py::cast(image.CameraPtr(),
+                              py::return_value_policy::reference_internal,
+                              self);
             } else {
               return py::none();
             }
@@ -82,9 +91,12 @@ void BindSceneImage(py::module& m) {
           "The associated camera object.")
       .def_property(
           "frame",
-          [](Image& self) -> py::typing::Optional<Frame> {
-            if (self.HasFramePtr()) {
-              return py::cast(self.FramePtr());
+          [](py::object self) -> py::typing::Optional<Frame> {
+            const Image& image = self.cast<const Image&>();
+            if (image.HasFramePtr()) {
+              return py::cast(image.FramePtr(),
+                              py::return_value_policy::reference_internal,
+                              self);
             } else {
               return py::none();
             }
@@ -192,14 +204,13 @@ void BindSceneImage(py::module& m) {
             return points2D;
           },
           "Get the 2D points that observe a 3D point.")
-      .def(
-          "__copy__",
-          [](const Image& self) { return Image(self); },
-          py::keep_alive<0, 1>())
+      .def("__copy__",
+           copy,
+           "Copy the image without its associated camera and frame pointers.")
       .def(
           "__deepcopy__",
-          [](const Image& self, const py::dict&) { return Image(self); },
-          py::keep_alive<0, 1>());
+          [copy](const Image& self, const py::dict&) { return copy(self); },
+          "Copy the image without its associated camera and frame pointers.");
   MakeDataclass(PyImage);
 
   py::bind_map<ImageMap>(m, "ImageMap");

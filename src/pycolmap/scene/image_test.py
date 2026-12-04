@@ -103,48 +103,75 @@ def test_image_map_insert_and_access() -> None:
     assert image_map[1].name == "test.jpg"
 
 
-@pytest.mark.parametrize("kind", ["image", "frame"])
-@pytest.mark.parametrize("copy_fn", [copy.copy, copy.deepcopy])
-def test_scene_copy_keeps_reconstruction_alive(
-    kind: str,
-    copy_fn: Callable[
-        [pycolmap.Image | pycolmap.Frame], pycolmap.Image | pycolmap.Frame
+@pytest.mark.parametrize(
+    "get_view",
+    [
+        lambda r: r.image(1).camera,
+        lambda r: r.image(1).frame,
+        lambda r: r.frame(1).rig,
     ],
+    ids=["image.camera", "image.frame", "frame.rig"],
+)
+def test_scene_pointer_property_keeps_reconstruction_alive(
     simple_camera: pycolmap.Camera,
+    get_view: Callable[[pycolmap.Reconstruction], object],
 ) -> None:
     reconstruction = pycolmap.Reconstruction()
     reconstruction.add_camera_with_trivial_rig(simple_camera)
     reconstruction.add_image_with_trivial_frame(
-        pycolmap.Image(name="frame.jpg", camera_id=1, image_id=1)
+        pycolmap.Image(name="image.jpg", image_id=1, camera_id=1)
     )
-    pose = pycolmap.Rigid3d(translation=np.array([1.0, 2.0, 3.0]))
-    reconstruction.frame(1).rig_from_world = pose
-    original = (
-        reconstruction.image(1) if kind == "image" else reconstruction.frame(1)
-    )
-    duplicate = copy_fn(original)
-    assert duplicate is not original
-    owner_ref = weakref.ref(reconstruction)
-    del original, reconstruction
+    view = get_view(reconstruction)
+    reconstruction_ref = weakref.ref(reconstruction)
+    del reconstruction
     gc.collect()
-    assert owner_ref() is not None
+    assert reconstruction_ref() is not None
+    del view
+    gc.collect()
+    assert reconstruction_ref() is None
 
-    if isinstance(duplicate, pycolmap.Image):
-        assert duplicate.has_pose
-        np.testing.assert_allclose(
-            duplicate.cam_from_world().matrix(), pose.matrix()
+
+def test_unset_image_pointer_properties() -> None:
+    assert pycolmap.Image().camera is None
+    assert pycolmap.Image().frame is None
+
+
+def test_scene_copies_detach_borrowed_pointers() -> None:
+    camera = pycolmap.Camera.create_from_model_id(
+        1, pycolmap.CameraModelId.PINHOLE, 500.0, 1024, 768
+    )
+    rig = pycolmap.Rig(rig_id=1)
+    rig.add_ref_sensor(pycolmap.sensor_t(pycolmap.SensorType.CAMERA, 1))
+    frame = pycolmap.Frame(frame_id=1, rig_id=1, rig=rig)
+    image = pycolmap.Image(name="image.jpg", image_id=1, camera_id=1)
+    image.points2D = [pycolmap.Point2D(xy=[1.0, 2.0])]
+    frame.add_data_id(image.data_id)
+    frame.rig_from_world = pycolmap.Rigid3d(translation=[1.0, 2.0, 3.0])
+    image.camera = camera
+    image.frame_id = frame.frame_id
+    image.frame = frame
+
+    copies = [
+        (copy_fn(image), copy_fn(frame))
+        for copy_fn in (copy.copy, copy.deepcopy)
+    ]
+    for image_copy, frame_copy in copies:
+        assert image_copy.camera is None
+        assert image_copy.frame is None
+        assert frame_copy.rig is None
+        assert image_copy.image_id == image.image_id
+        assert image_copy.camera_id == image.camera_id
+        assert image_copy.frame_id == image.frame_id
+        assert image_copy.name == image.name
+        np.testing.assert_array_equal(image_copy.points2D[0].xy, [1.0, 2.0])
+        assert frame_copy.frame_id == frame.frame_id
+        assert frame_copy.rig_id == frame.rig_id
+        assert frame_copy.data_ids == frame.data_ids
+        np.testing.assert_array_equal(
+            frame_copy.rig_from_world.translation, [1.0, 2.0, 3.0]
         )
-        projection = duplicate.project_point(np.array([0.0, 0.0, 1.0]))
-        assert projection is not None
-        np.testing.assert_allclose(projection, [637.0, 634.0])
-    else:
-        assert duplicate.has_pose()
-        np.testing.assert_allclose(
-            duplicate.sensor_from_world(
-                pycolmap.sensor_t(pycolmap.SensorType.CAMERA, 1)
-            ).matrix(),
-            pose.matrix(),
-        )
-    del duplicate
+
+    owner_refs = [weakref.ref(owner) for owner in (image, frame, camera, rig)]
+    del image, frame, camera, rig
     gc.collect()
-    assert owner_ref() is None
+    assert all(owner_ref() is None for owner_ref in owner_refs)

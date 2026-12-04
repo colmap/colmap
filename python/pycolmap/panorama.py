@@ -276,6 +276,11 @@ class PanoProcessor:
                         "RGBA" if has_alpha else "RGB"
                     )
                 pano_image = np.asarray(pano_pil_image)
+                # OpenCV remap does not support int32 images. float64 holds
+                # every int32 value exactly.
+                is_int32 = pano_image.dtype == np.int32
+                if is_int32:
+                    pano_image = pano_image.astype(np.float64)
         except PIL.Image.UnidentifiedImageError:
             logging.info(f"Skipping file {pano_path} as it cannot be read.")
             return
@@ -317,6 +322,10 @@ class PanoProcessor:
                 cv2.INTER_LINEAR,
                 borderMode=cv2.BORDER_WRAP,
             )
+            if is_int32:
+                # Clip interpolation round-off near the int32 limits.
+                info = np.iinfo(np.int32)
+                image = np.rint(image).clip(info.min, info.max).astype(np.int32)
             # We define a mask such that each pixel of the panorama has its
             # features extracted only in a single virtual camera.
             closest_camera = np.argmax(
@@ -674,13 +683,28 @@ def run_perspective(
     image_dir.mkdir(exist_ok=True, parents=True)
     mask_dir.mkdir(exist_ok=True, parents=True)
 
-    # Search for input images.
-    pano_image_dir = input_image_path
-    pano_image_names = sorted(
-        p.relative_to(pano_image_dir).as_posix()
-        for p in pano_image_dir.rglob("*")
-        if not p.is_dir()
-    )
+    # Don't traverse generated output when output is inside or equal to input.
+    pano_image_dir = input_image_path.resolve()
+    excluded_dirs = {
+        output_path.resolve(),
+        image_dir.resolve(),
+        mask_dir.resolve(),
+        rec_path.resolve(),
+        (output_path / "sparse_equirectangular").resolve(),
+    }
+    pano_image_names: list[str] = []
+    for root, dirs, files in os.walk(pano_image_dir):
+        directory = Path(root)
+        dirs[:] = [
+            name
+            for name in dirs
+            if (directory / name).resolve() not in excluded_dirs
+        ]
+        pano_image_names.extend(
+            (directory / name).relative_to(pano_image_dir).as_posix()
+            for name in files
+        )
+    pano_image_names.sort()
     logging.info(f"Found {len(pano_image_names)} images in {pano_image_dir}.")
 
     processor = render_perspective_images(

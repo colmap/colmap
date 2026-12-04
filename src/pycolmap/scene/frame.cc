@@ -20,6 +20,11 @@ using namespace pybind11::literals;
 namespace py = pybind11;
 
 void BindFrame(py::module& m) {
+  const auto copy = [](const Frame& self) {
+    Frame frame(self);
+    frame.ResetRigPtr();
+    return frame;
+  };
   py::classh<Frame> PyFrame(m, "Frame");
   PyFrame.def(py::init<>())
       .def_property("frame_id",
@@ -70,9 +75,12 @@ void BindFrame(py::module& m) {
           "The associated image data.")
       .def_property(
           "rig",
-          [](Frame& self) -> py::typing::Optional<Rig> {
-            if (self.HasRigPtr()) {
-              return py::cast(self.RigPtr());
+          [](py::object self) -> py::typing::Optional<Rig> {
+            const Frame& frame = self.cast<const Frame&>();
+            if (frame.HasRigPtr()) {
+              return py::cast(frame.RigPtr(),
+                              py::return_value_policy::reference_internal,
+                              self);
             } else {
               return py::none();
             }
@@ -101,14 +109,13 @@ void BindFrame(py::module& m) {
            "cam_from_world"_a,
            "Set the world to frame from the given camera from world "
            "transformation.")
-      .def(
-          "__copy__",
-          [](const Frame& self) { return Frame(self); },
-          py::keep_alive<0, 1>())
+      .def("__copy__",
+           copy,
+           "Copy the frame without its associated rig pointer.")
       .def(
           "__deepcopy__",
-          [](const Frame& self, const py::dict&) { return Frame(self); },
-          py::keep_alive<0, 1>());
+          [copy](const Frame& self, const py::dict&) { return copy(self); },
+          "Copy the frame without its associated rig pointer.");
   MakeDataclass(PyFrame);
 
   py::bind_map<FrameMap>(m, "FrameMap");
