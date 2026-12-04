@@ -304,8 +304,10 @@ bool RunIncrementalMapperImpl(
   if (exists_input_reconstruction) {
     const auto& reconstruction = reconstruction_manager->Get(0);
 
-    // Transform the final reconstruction back to the original coordinate frame.
-    if (mapper_options->fix_existing_frames) {
+    // Transform the final reconstruction back to the original coordinate frame
+    // unless active priors constrained it into a metric coordinate frame.
+    if (mapper_options->fix_existing_frames &&
+        !reconstruction->HasMetricScale()) {
       if (fixed_image_ids.size() < 3) {
         LOG(WARNING) << "Too few images to transform the reconstruction.";
       } else {
