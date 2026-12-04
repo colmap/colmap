@@ -21,6 +21,29 @@
 #include <gtest/gtest.h>
 
 namespace colmap {
+
+#ifdef COLMAP_CUDA_ENABLED
+struct FeatureMatcherControllerTestPeer {
+  struct Worker {
+    std::string gpu_index;
+    const SharedFeatureMatcher* group;
+    bool creator;
+  };
+
+  static std::vector<Worker> Workers(
+      const FeatureMatcherController& controller) {
+    std::vector<Worker> workers;
+    workers.reserve(controller.matchers_.size());
+    for (const auto& worker : controller.matchers_) {
+      workers.push_back({worker->matching_options_.gpu_index,
+                         worker->shared_matcher_.get(),
+                         worker->is_shared_creator_});
+    }
+    return workers;
+  }
+};
+#endif
+
 namespace {
 
 struct TestData {
@@ -164,6 +187,33 @@ void MatchPairsWithoutVerification(
   matcher.Match(pairs);
   data.database->ClearTwoViewGeometries();
 }
+
+#ifdef COLMAP_CUDA_ENABLED
+TEST(FeatureMatcherController, FlexGlueSharesDeviceAliases) {
+  FeatureMatchingOptions options(FeatureMatcherType::FLEXGLUE);
+  options.use_gpu = true;
+  options.gpu_index = "0,1,-1";
+  options.num_threads = 2;
+  options.flexglue->image_path = ".";
+  options.flexglue->descriptor_model_path = "unused.onnx";
+  options.flexglue->matcher_model_path = "unused.onnx";
+  options.flexglue->num_workers_per_gpu = 1;
+
+  // Construction groups workers without starting them or opening models.
+  FeatureMatcherController controller(
+      options, TwoViewGeometryOptions(), nullptr);
+  const auto workers = FeatureMatcherControllerTestPeer::Workers(controller);
+  ASSERT_EQ(workers.size(), 3);
+  ASSERT_NE(workers[0].group, nullptr);
+  ASSERT_NE(workers[1].group, nullptr);
+  EXPECT_EQ(workers[0].group, workers[2].group);
+  EXPECT_NE(workers[0].group, workers[1].group);
+  EXPECT_EQ(workers[2].gpu_index, "-1");
+  EXPECT_TRUE(workers[0].creator);
+  EXPECT_TRUE(workers[1].creator);
+  EXPECT_FALSE(workers[2].creator);
+}
+#endif  // COLMAP_CUDA_ENABLED
 
 TEST(FeatureMatcherController, MatchEmptyPairs) {
   auto data = CreateTestData(3);
