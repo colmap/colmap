@@ -670,10 +670,78 @@ TEST(ThreadPool, WaitPropagatesMultipleExceptions) {
 
 TEST(ThreadPool, StopPropagatesException) {
   ThreadPool pool(1);
-  pool.AddTask([]() { throw std::runtime_error("Error"); });
-  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  const auto task = pool.AddTask([]() { throw std::runtime_error("Error"); });
+  EXPECT_THROW(task.get(), std::runtime_error);
   EXPECT_THROW(pool.Stop(), AggregateException);
+  EXPECT_THROW(pool.AddTask([]() {}), std::runtime_error);
   EXPECT_NO_THROW(pool.Stop());
+}
+
+TEST(ThreadPool, StopPropagatesRunningTaskException) {
+  ThreadPool pool(1);
+  std::promise<void> started;
+  std::promise<std::shared_future<void>> pending_task;
+  auto pending_task_ready = pending_task.get_future();
+  const auto running = pool.AddTask([&]() {
+    started.set_value();
+    // Stop cancels the queued task before the running task can fail.
+    pending_task_ready.get().wait();
+    throw std::runtime_error("Error during stop");
+  });
+  started.get_future().wait();
+  const auto pending = pool.AddTask([]() {});
+  pending_task.set_value(pending);
+
+  try {
+    pool.Stop();
+    ADD_FAILURE() << "Expected AggregateException";
+  } catch (const AggregateException& e) {
+    ASSERT_EQ(e.exceptions().size(), 1);
+    try {
+      std::rethrow_exception(e.exceptions().front());
+    } catch (const std::runtime_error& error) {
+      EXPECT_STREQ(error.what(), "Error during stop");
+    }
+  }
+  EXPECT_THROW(running.get(), std::runtime_error);
+  try {
+    pending.get();
+    ADD_FAILURE() << "Expected broken promise for canceled task";
+  } catch (const std::future_error& error) {
+    EXPECT_EQ(error.code(),
+              std::make_error_code(std::future_errc::broken_promise));
+  }
+  EXPECT_NO_THROW(pool.Stop());
+  EXPECT_NO_THROW(pool.Wait());
+}
+
+TEST(ThreadPool, StopCancelsPendingTasksWithoutException) {
+  ThreadPool pool(1);
+  std::promise<void> started;
+  std::promise<std::shared_future<void>> pending_task;
+  auto pending_task_ready = pending_task.get_future();
+  const auto running = pool.AddTask([&]() {
+    started.set_value();
+    pending_task_ready.get().wait();
+    return 42;
+  });
+  started.get_future().wait();
+  bool pending_task_ran = false;
+  const auto pending = pool.AddTask([&]() { pending_task_ran = true; });
+  pending_task.set_value(pending);
+
+  EXPECT_NO_THROW(pool.Stop());
+  EXPECT_EQ(running.get(), 42);
+  EXPECT_FALSE(pending_task_ran);
+  try {
+    pending.get();
+    ADD_FAILURE() << "Expected broken promise for canceled task";
+  } catch (const std::future_error& error) {
+    EXPECT_EQ(error.code(),
+              std::make_error_code(std::future_errc::broken_promise));
+  }
+  EXPECT_NO_THROW(pool.Stop());
+  EXPECT_NO_THROW(pool.Wait());
 }
 
 TEST(ThreadPool, FutureAndWaitPropagatesException) {
