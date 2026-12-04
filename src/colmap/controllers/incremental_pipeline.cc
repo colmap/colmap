@@ -5,7 +5,6 @@
 #include "colmap/estimators/alignment.h"
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
-#include "colmap/geometry/pose_prior.h"
 #include "colmap/scene/database.h"
 #include "colmap/util/file.h"
 #include "colmap/util/hash_containers.h"
@@ -113,32 +112,18 @@ bool HasUnknownSensorFromRig(const Reconstruction& reconstruction) {
   return false;
 }
 
-void AlignReconstructionToPriorsOrRigScale(
+// Restores the original rig scales unless the bundle adjustment aligned the
+// reconstruction to metric priors.
+void AlignReconstructionToOrigRigScalesUnlessMetric(
     const IncrementalPipelineOptions& options,
     const DatabaseCache& database_cache,
     Reconstruction* reconstruction) {
-  if (options.use_prior_position) {
-    PosePriorBundleAdjustmentOptions prior_options;
-    prior_options.alignment_ransac_options.random_seed = options.random_seed;
-
-    std::vector<PosePrior> pose_priors = database_cache.PosePriors();
-    SetPosePriorPositionCovariances(
-        Eigen::Vector3d::Constant(prior_options.prior_position_fallback_stddev),
-        /*overwrite=*/false,
-        pose_priors);
-
-    Sim3d metric_from_reconstruction;
-    if (AlignReconstructionToPosePriors(*reconstruction,
-                                        pose_priors,
-                                        prior_options.alignment_ransac_options,
-                                        &metric_from_reconstruction)) {
-      reconstruction->Transform(metric_from_reconstruction);
-      return;
-    }
-    LOG(WARNING) << "Final alignment w.r.t. prior positions failed; restoring "
-                    "the original rig scale instead";
+  if (reconstruction->HasMetricScale()) {
+    return;
   }
-
+  LOG_IF(WARNING, options.use_prior_position)
+      << "The position priors did not constrain the reconstruction; "
+         "restoring the original rig scale instead";
   AlignReconstructionToOrigRigScales(database_cache.Rigs(), reconstruction);
 }
 
@@ -520,7 +505,11 @@ IncrementalPipeline::Status IncrementalPipeline::InitializeReconstruction(
   if (CheckIfStopped() || CheckReachedMaxRuntime()) {
     return Status::INTERRUPTED;
   }
-  reconstruction.Normalize();
+  // Keep the metric frame between BAs when metric priors constrain scale,
+  // consistent with IterativeGlobalRefinement.
+  if (!reconstruction.HasMetricScale()) {
+    reconstruction.Normalize();
+  }
   mapper.FilterPoints(mapper_options);
   mapper.FilterFrames(mapper_options);
 
@@ -773,7 +762,7 @@ IncrementalPipeline::Status IncrementalPipeline::Reconstruct(
         reconstruction->UpdatePoint3DErrors();
         LOG(INFO) << "Keeping reconstruction due to interrupt";
         mapper.EndReconstruction(/*discard=*/false);
-        AlignReconstructionToPriorsOrRigScale(
+        AlignReconstructionToOrigRigScalesUnlessMetric(
             *options_, *database_cache_, reconstruction.get());
         return Status::STOP;
       }
@@ -831,7 +820,7 @@ IncrementalPipeline::Status IncrementalPipeline::Reconstruct(
           reconstruction->UpdatePoint3DErrors();
           LOG(INFO) << "Keeping successful reconstruction";
           mapper.EndReconstruction(/*discard=*/false);
-          AlignReconstructionToPriorsOrRigScale(
+          AlignReconstructionToOrigRigScalesUnlessMetric(
               *options_, *database_cache_, reconstruction.get());
         }
 

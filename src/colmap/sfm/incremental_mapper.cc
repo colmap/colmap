@@ -1246,7 +1246,7 @@ void IncrementalMapper::IterativeGlobalRefinement(
     if (ba_options.check_if_stopped && ba_options.check_if_stopped()) {
       break;
     }
-    if (normalize_reconstruction && !ba_options.pose_prior.use_position) {
+    if (normalize_reconstruction && !reconstruction_->HasMetricScale()) {
       // Normalize scene for numerical stability and
       // to avoid large scale changes in the viewer.
       reconstruction_->Normalize();
