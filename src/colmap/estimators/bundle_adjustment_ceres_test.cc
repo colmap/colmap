@@ -2,6 +2,7 @@
 
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 
+#include "colmap/estimators/cost_functions/manifold.h"
 #include "colmap/geometry/gps.h"
 #include "colmap/geometry/rigid3_matchers.h"
 #include "colmap/geometry/sim3_matchers.h"
@@ -1192,6 +1193,95 @@ TEST(DefaultBundleAdjuster, PosePriorConstantPosesSkipAlignment) {
       }
     }
   }
+}
+
+TEST(DefaultBundleAdjuster, PosePriorOnRigCameraWithoutVisualObservations) {
+  PosePriorScene scene = SynthesizePosePriorScene(/*num_cameras_per_rig=*/2,
+                                                  /*num_frames_per_rig=*/5,
+                                                  /*num_points3D=*/60);
+
+  // Strip all 3D point observations from the non-reference camera while
+  // keeping position priors only on that camera, verifying that priors on a
+  // camera with zero visual tracks are still retained and parameterized.
+  FlatHashSet<image_t> non_ref_image_ids;
+  for (const image_t image_id : scene.gt_reconstruction.RegImageIds()) {
+    Image& image = scene.gt_reconstruction.Image(image_id);
+    if (!image.IsRefInFrame()) {
+      non_ref_image_ids.insert(image_id);
+      for (point2D_t j = 0; j < image.NumPoints2D(); ++j) {
+        if (image.Point2D(j).HasPoint3D()) {
+          scene.gt_reconstruction.DeleteObservation(image_id, j);
+        }
+      }
+    }
+  }
+  ASSERT_EQ(non_ref_image_ids.size(), 5);
+  Reconstruction reconstruction = scene.gt_reconstruction;
+  SyntheticNoiseOptions noise_options;
+  noise_options.point3D_stddev = 0.01;
+  noise_options.rig_from_world_rotation_stddev = 0.1;
+  noise_options.rig_from_world_translation_stddev = 0.005;
+  SynthesizeNoise(noise_options, &reconstruction);
+
+  BundleAdjustmentPriors priors;
+  for (PosePrior& prior : scene.priors.pose_priors) {
+    if (non_ref_image_ids.contains(prior.corr_data_id.id)) {
+      prior.position_covariance = 1e-4 * Eigen::Matrix3d::Identity();
+      priors.pose_priors.push_back(prior);
+    }
+  }
+  ASSERT_EQ(priors.pose_priors.size(), 5);
+
+  reconstruction.Transform(Sim3d(
+      2.5,
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.3, Eigen::Vector3d::UnitZ())),
+      Eigen::Vector3d(10.0, -5.0, 2.0)));
+
+  BundleAdjustmentOptions ba_options;
+  ba_options.refine_sensor_from_rig = false;
+  Reconstruction plain_reconstruction = reconstruction;
+  const int plain_num_residuals =
+      CreateDefaultCeresBundleAdjuster(
+          ba_options, scene.config, plain_reconstruction)
+          ->Problem()
+          ->NumResidualBlocks();
+
+  ba_options.pose_prior.use_position = true;
+  ba_options.pose_prior.position_alignment_ransac.random_seed = 0;
+
+  // The sensor_from_rig is only constrained by the priors but is parameterized:
+  // constant if not refined and on the SE(3) manifold otherwise.
+  for (const bool refine_sensor_from_rig : {false, true}) {
+    BundleAdjustmentOptions options = ba_options;
+    options.refine_sensor_from_rig = refine_sensor_from_rig;
+    Reconstruction copy = reconstruction;
+    auto copy_adjuster =
+        CreateDefaultCeresBundleAdjuster(options, scene.config, copy, priors);
+    const ceres::Problem& problem = *copy_adjuster->Problem();
+    const double* sensor_from_rig = copy.Rigs()
+                                        .begin()
+                                        ->second.NonRefSensors()
+                                        .begin()
+                                        ->second->params.data();
+    ASSERT_TRUE(problem.HasParameterBlock(sensor_from_rig));
+    EXPECT_EQ(problem.IsParameterBlockConstant(sensor_from_rig),
+              !refine_sensor_from_rig);
+    if (refine_sensor_from_rig) {
+      EXPECT_EQ(ParameterBlockTangentSize(problem, sensor_from_rig), 6);
+    }
+  }
+
+  auto adjuster = CreateDefaultCeresBundleAdjuster(
+      ba_options, scene.config, reconstruction, priors);
+  EXPECT_EQ(adjuster->Problem()->NumResidualBlocks(), plain_num_residuals + 5);
+  ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+  EXPECT_THAT(scene.gt_reconstruction,
+              ReconstructionNear(reconstruction,
+                                 /*max_rotation_error_deg=*/0.05,
+                                 /*max_proj_center_error=*/0.05,
+                                 /*max_scale_error=*/std::nullopt,
+                                 /*num_obs_tolerance=*/0.02,
+                                 /*align=*/false));
 }
 
 TEST(DefaultBundleAdjuster, PosePriorMixedConstantPoses) {

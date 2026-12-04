@@ -566,6 +566,8 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
       AddPointToProblem(point3D_id);
     }
 
+    AddPosePositionPriorsToProblem(active_pose_priors);
+
     ParameterizeCameras(options_,
                         config_,
                         parameterized_camera_ids_,
@@ -581,8 +583,6 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
                        point3D_num_observations_,
                        reconstruction_,
                        *problem_);
-
-    AddPosePositionPriorsToProblem(active_pose_priors);
   }
 
   std::shared_ptr<BundleAdjustmentSummary> Solve() override {
@@ -847,13 +847,6 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
         options_.ceres->prior_position_loss_scale);
 
     for (const auto& pose_prior : active_pose_priors) {
-      // Only consider parameterized images for pose priors. Notice that some
-      // images may be configured to be included in the BA problem but have no
-      // reprojection constraints, etc.
-      if (parameterized_image_ids_.count(pose_prior.corr_data_id.id) == 0) {
-        continue;
-      }
-
       Image& image = reconstruction_.Image(pose_prior.corr_data_id.id);
       const bool constant_sensor_from_rig =
           image.IsRefInFrame() || !options_.refine_sensor_from_rig ||
@@ -883,15 +876,9 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
                                    prior_position_loss_function_.get(),
                                    cam_from_rig.params.data(),
                                    rig_from_world.params.data());
-        // Reprojection residuals may omit constant poses, so the prior can add
-        // their parameter blocks after the parameterization pass.
-        if (constant_sensor_from_rig) {
-          problem_->SetParameterBlockConstant(cam_from_rig.params.data());
-        }
       }
-      if (constant_rig_from_world) {
-        problem_->SetParameterBlockConstant(rig_from_world.params.data());
-      }
+      // Parameterize the poses of images without reprojection residuals.
+      parameterized_image_ids_.insert(pose_prior.corr_data_id.id);
     }
   }
 
