@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
+import gc
+import weakref
+
 import pytest
 
 import pycolmap
@@ -251,6 +254,37 @@ def test_create_default_ceres_bundle_adjuster(
     )
     assert adjuster is not None
     assert adjuster.normalized_from_metric is None
+
+
+def test_bundle_adjusters_keep_reconstruction_alive(
+    synthetic_reconstruction: pycolmap.Reconstruction,
+) -> None:
+    options = pycolmap.BundleAdjustmentOptions()
+    prior_options = pycolmap.PosePriorBundleAdjustmentOptions()
+    config = pycolmap.BundleAdjustmentConfig()
+    for create_adjuster in (
+        lambda rec: pycolmap.create_default_bundle_adjuster(
+            options, config, rec
+        ),
+        lambda rec: pycolmap.create_default_ceres_bundle_adjuster(
+            options, config, rec
+        ),
+        lambda rec: pycolmap.create_pose_prior_bundle_adjuster(
+            options, prior_options, config, [], rec
+        ),
+        lambda rec: pycolmap.create_pose_prior_ceres_bundle_adjuster(
+            options, prior_options, config, [], rec
+        ),
+    ):
+        reconstruction = pycolmap.Reconstruction(synthetic_reconstruction)
+        reconstruction_ref = weakref.ref(reconstruction)
+        adjuster = create_adjuster(reconstruction)
+        del reconstruction
+        gc.collect()
+        assert reconstruction_ref() is not None
+        del adjuster
+        gc.collect()
+        assert reconstruction_ref() is None
 
 
 def test_pose_prior_ceres_bundle_adjuster_normalized_from_metric() -> None:
