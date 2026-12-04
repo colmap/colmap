@@ -42,9 +42,10 @@ option(BENCHMARK_ENABLED "Whether to enable runtime benchmarking support" OFF)
 option(FETCH_POSELIB "Whether to consume PoseLib using FetchContent or find_package" ON)
 option(FETCH_FAISS "Whether to consume faiss using FetchContent or find_package" ON)
 option(FETCH_ONNX "Whether to consume ONNX using FetchContent or find_package" ON)
-# Unlike the FETCH_* options above, this one is only a fallback: a system Boost
+# Unlike the FETCH_* options above, these are only fallbacks: a system install
 # that is new enough is always preferred and nothing is downloaded then.
 option(FETCH_BOOST "Whether to fall back to building a pinned Boost using FetchContent if no system Boost of the required version is found" ON)
+option(FETCH_PROTOBUF "Whether to fall back to building a pinned Protobuf using FetchContent if no system Protobuf of the required version is found" ON)
 option(BUILD_SHARED_LIBS "Whether to build shared libraries (faster linktime, slower runtime)" OFF)
 option(ALL_SOURCE_TARGET "Whether to create a target for all source files (for Visual Studio / XCode development)" OFF)
 
@@ -126,6 +127,21 @@ endif()
 ################################################################################
 # Dependency configuration
 ################################################################################
+
+# Enable C/CXX compiler caching before FetchContent dependencies (Boost,
+# Protobuf/Abseil) are configured so their targets inherit the launcher.
+if(CCACHE_ENABLED)
+    find_program(CCACHE ccache)
+    if(CCACHE)
+        message(STATUS "Enabling ccache support")
+        set(CMAKE_C_COMPILER_LAUNCHER ${CCACHE})
+        set(CMAKE_CXX_COMPILER_LAUNCHER ${CCACHE})
+    else()
+        message(STATUS "Disabling ccache support")
+    endif()
+else()
+    message(STATUS "Disabling ccache support")
+endif()
 
 set(COLMAP_FIND_QUIETLY FALSE)
 include(cmake/FindDependencies.cmake)
@@ -232,20 +248,8 @@ if(UBSAN_ENABLED)
     endif()
 endif()
 
-if(CCACHE_ENABLED)
-    find_program(CCACHE ccache)
-    if(CCACHE)
-        message(STATUS "Enabling ccache support")
-        set(CMAKE_C_COMPILER_LAUNCHER ${CCACHE})
-        set(CMAKE_CXX_COMPILER_LAUNCHER ${CCACHE})
-        if(CUDA_ENABLED)
-            set(CMAKE_CUDA_COMPILER_LAUNCHER ${CCACHE})
-        endif()
-    else()
-        message(STATUS "Disabling ccache support")
-    endif()
-else()
-    message(STATUS "Disabling ccache support")
+if(CCACHE_ENABLED AND CCACHE AND CUDA_ENABLED)
+    set(CMAKE_CUDA_COMPILER_LAUNCHER ${CCACHE})
 endif()
 
 if(PROFILING_ENABLED)
@@ -469,6 +473,13 @@ if(CASPAR_ENABLED)
     list(APPEND COLMAP_EXPORT_LIBS caspar_lib_core)
 endif()
 
+# Private internal libraries exported for $<LINK_ONLY:...> static linkage
+# without exposing their headers (e.g., generated .pb.h and vendored Protobuf)
+# through colmap::colmap's public INTERFACE_INCLUDE_DIRECTORIES.
+set(COLMAP_PRIVATE_EXPORT_LIBS
+    colmap_scene_proto
+)
+
 # Add unified interface library target to export.
 add_library(colmap INTERFACE)
 target_link_libraries(colmap INTERFACE ${COLMAP_EXPORT_LIBS})
@@ -479,7 +490,7 @@ target_include_directories(
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
 
 install(
-    TARGETS colmap ${COLMAP_EXPORT_LIBS}
+    TARGETS colmap ${COLMAP_EXPORT_LIBS} ${COLMAP_PRIVATE_EXPORT_LIBS}
     EXPORT colmap-targets
     LIBRARY DESTINATION thirdparty/)
 

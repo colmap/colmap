@@ -19,6 +19,12 @@ COLMAP_ADD_LIBRARY(
         Eigen3::Eigen
 )
 
+COLMAP_ADD_PROTO_LIBRARY(
+    NAME colmap_scene_proto
+    PROTO_ROOT "${PROJECT_SOURCE_DIR}/src"
+    PROTOS proto/reconstruction.proto
+)
+
 COLMAP_ADD_LIBRARY(
     NAME colmap_scene
     SRCS
@@ -33,6 +39,7 @@ COLMAP_ADD_LIBRARY(
         reconstruction_clustering.h reconstruction_clustering.cc
         reconstruction_io.h reconstruction_io.cc
         reconstruction_io_binary.h reconstruction_io_binary.cc
+        reconstruction_io_proto.h reconstruction_io_proto.cc
         reconstruction_io_text.h reconstruction_io_text.cc
         reconstruction_io_utils.h reconstruction_io_utils.cc
         reconstruction_manager.h reconstruction_manager.cc
@@ -49,6 +56,7 @@ COLMAP_ADD_LIBRARY(
         SQLite3::SQLite3
     PRIVATE_LINK_LIBS
         colmap_optim
+        colmap_scene_proto
 )
 
 if(TESTS_ENABLED)
@@ -124,6 +132,11 @@ COLMAP_ADD_TEST(
 COLMAP_ADD_TEST(
     NAME reconstruction_io_test
     SRCS reconstruction_io_test.cc
+    LINK_LIBS colmap_scene
+)
+COLMAP_ADD_TEST(
+    NAME reconstruction_io_proto_test
+    SRCS reconstruction_io_proto_test.cc
     LINK_LIBS colmap_scene
 )
 COLMAP_ADD_TEST(

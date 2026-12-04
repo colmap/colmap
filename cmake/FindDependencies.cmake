@@ -154,6 +154,203 @@ else()
             "or set -DFETCH_BOOST=ON.")
 endif()
 
+# Protobuf Edition 2024 requires protoc / runtime >= v32.0 (C++ runtime 6.32.0).
+# Ubuntu 22.04/24.04 apt ships Protobuf 3.12/3.21 (without protobuf-config.cmake),
+# whereas vcpkg and Homebrew ship Edition 2024-capable versions. Mirror the
+# FETCH_BOOST strategy: prefer a sufficiently new system/vcpkg/Homebrew Protobuf,
+# and otherwise build a pinned Protobuf + Abseil into a COLMAP-private prefix.
+set(COLMAP_MIN_PROTOBUF_VERSION "32.0")
+
+# Protobuf's protobuf-config-version.cmake reports 2-part release versions
+# (e.g., "33.4" or "36.2"), while some packagers report 3-part C++ ABI versions
+# (e.g., "6.33.4" or "7.36.2"). Normalize both to the release number ("33.4").
+function(_colmap_normalize_protobuf_version raw_version out_var)
+    string(REGEX MATCH "^([0-9]+)\\.([0-9]+)(\\.[0-9]+)?" _match "${raw_version}")
+    if(_match)
+        set(_first "${CMAKE_MATCH_1}")
+        if(_first LESS 20 AND NOT "${CMAKE_MATCH_3}" STREQUAL "")
+            set(${out_var} "${CMAKE_MATCH_2}${CMAKE_MATCH_3}" PARENT_SCOPE)
+            return()
+        endif()
+    endif()
+    set(${out_var} "${raw_version}" PARENT_SCOPE)
+endfunction()
+
+if(NOT DEFINED COLMAP_PROTOBUF_FROM_SYSTEM)
+    # Probe installed CONFIG versions without loading protobuf-config.cmake or
+    # defining imported protobuf::* targets (which would collide with the
+    # FetchContent fallback below when system Protobuf is < 32.0). Passing an
+    # impossible version populates protobuf_CONSIDERED_VERSIONS while always
+    # rejecting before any target is created.
+    set(_colmap_saved_protobuf_dir_defined FALSE)
+    if(DEFINED protobuf_DIR)
+        set(_colmap_saved_protobuf_dir_defined TRUE)
+        set(_colmap_saved_protobuf_dir "${protobuf_DIR}")
+    endif()
+    find_package(protobuf 999.0 CONFIG QUIET)
+    set(_colmap_pb_config_dir "")
+    list(LENGTH protobuf_CONSIDERED_VERSIONS _colmap_num_pb_versions)
+    list(LENGTH protobuf_CONSIDERED_CONFIGS _colmap_num_pb_configs)
+    if(_colmap_num_pb_versions EQUAL _colmap_num_pb_configs AND _colmap_num_pb_versions GREATER 0)
+        math(EXPR _colmap_pb_last_idx "${_colmap_num_pb_versions} - 1")
+        foreach(_idx RANGE 0 ${_colmap_pb_last_idx})
+            list(GET protobuf_CONSIDERED_VERSIONS ${_idx} _candidate_version)
+            _colmap_normalize_protobuf_version("${_candidate_version}" _norm_version)
+            if("${_norm_version}" VERSION_GREATER_EQUAL "${COLMAP_MIN_PROTOBUF_VERSION}")
+                list(GET protobuf_CONSIDERED_CONFIGS ${_idx} _candidate_config)
+                get_filename_component(_colmap_pb_config_dir "${_candidate_config}" DIRECTORY)
+                break()
+            endif()
+        endforeach()
+    endif()
+    if(_colmap_saved_protobuf_dir_defined)
+        set(protobuf_DIR "${_colmap_saved_protobuf_dir}" CACHE PATH "" FORCE)
+    else()
+        unset(protobuf_DIR CACHE)
+    endif()
+
+    set(COLMAP_PROTOBUF_FROM_SYSTEM FALSE)
+    if(_colmap_pb_config_dir)
+        find_package(protobuf CONFIG QUIET
+                     PATHS "${_colmap_pb_config_dir}" NO_DEFAULT_PATH)
+        if(protobuf_FOUND)
+            if(NOT TARGET protobuf::libprotobuf OR NOT TARGET protobuf::protoc)
+                message(FATAL_ERROR
+                        "Found Protobuf ${protobuf_VERSION} at ${_colmap_pb_config_dir}, "
+                        "but protobuf::libprotobuf or protobuf::protoc is missing. "
+                        "Install the protoc compiler package or pass "
+                        "-DCMAKE_DISABLE_FIND_PACKAGE_protobuf=ON -DFETCH_PROTOBUF=ON.")
+            endif()
+            set(COLMAP_PROTOBUF_FROM_SYSTEM TRUE)
+        endif()
+    endif()
+endif()
+
+if(COLMAP_PROTOBUF_FROM_SYSTEM)
+    if(NOT TARGET protobuf::libprotobuf OR NOT DEFINED protobuf_VERSION)
+        find_package(protobuf ${COLMAP_FIND_TYPE} CONFIG)
+    endif()
+    set(_colmap_raw_protobuf_version "${protobuf_VERSION}")
+    if(NOT _colmap_raw_protobuf_version AND DEFINED Protobuf_VERSION)
+        set(_colmap_raw_protobuf_version "${Protobuf_VERSION}")
+    endif()
+    _colmap_normalize_protobuf_version("${_colmap_raw_protobuf_version}" _colmap_protobuf_release_version)
+    if("${_colmap_protobuf_release_version}" VERSION_LESS "${COLMAP_MIN_PROTOBUF_VERSION}")
+        message(FATAL_ERROR
+                "COLMAP requires Protobuf >= ${COLMAP_MIN_PROTOBUF_VERSION} "
+                "(Edition 2024), but found Protobuf ${_colmap_raw_protobuf_version}.")
+    endif()
+    message(STATUS "Using system Protobuf ${_colmap_raw_protobuf_version}")
+elseif(COLMAP_PROTOBUF_VENDORED_CMAKE_DIR)
+    # Consumer path: resolve the exact vendored absl, utf8_range, and protobuf
+    # installed alongside COLMAP rather than picking up system copies.
+    find_package(absl ${COLMAP_FIND_TYPE} CONFIG
+                 PATHS "${COLMAP_PROTOBUF_VENDORED_CMAKE_DIR}/absl" NO_DEFAULT_PATH)
+    find_package(utf8_range ${COLMAP_FIND_TYPE} CONFIG
+                 PATHS "${COLMAP_PROTOBUF_VENDORED_CMAKE_DIR}/utf8_range" NO_DEFAULT_PATH)
+    find_package(protobuf ${COLMAP_FIND_TYPE} CONFIG
+                 PATHS "${COLMAP_PROTOBUF_VENDORED_CMAKE_DIR}/protobuf" NO_DEFAULT_PATH)
+    message(STATUS
+            "Using Protobuf vendored by COLMAP at ${COLMAP_PROTOBUF_VENDORED_CMAKE_DIR}")
+elseif(FETCH_PROTOBUF)
+    include(FetchContent)
+    set(COLMAP_FETCH_ABSL_VERSION "20250512.1")
+    set(COLMAP_FETCH_PROTOBUF_VERSION "33.4")
+
+    set(COLMAP_PROTOBUF_INSTALL_SUBDIR "colmap/thirdparty/protobuf")
+    set(_colmap_pb_install_includedir "${CMAKE_INSTALL_INCLUDEDIR}")
+    set(_colmap_pb_install_libdir "${CMAKE_INSTALL_LIBDIR}")
+    set(_colmap_pb_install_bindir "${CMAKE_INSTALL_BINDIR}")
+    set(_colmap_pb_had_build_testing FALSE)
+    if(DEFINED BUILD_TESTING)
+        set(_colmap_pb_had_build_testing TRUE)
+        set(_colmap_pb_saved_build_testing "${BUILD_TESTING}")
+    endif()
+    set(_colmap_pb_had_build_shared FALSE)
+    if(DEFINED BUILD_SHARED_LIBS)
+        set(_colmap_pb_had_build_shared TRUE)
+        set(_colmap_pb_saved_build_shared "${BUILD_SHARED_LIBS}")
+    endif()
+    set(_colmap_pb_had_install_cmakedir FALSE)
+    if(DEFINED CACHE{CMAKE_INSTALL_CMAKEDIR})
+        set(_colmap_pb_had_install_cmakedir TRUE)
+        set(_colmap_pb_saved_install_cmakedir "$CACHE{CMAKE_INSTALL_CMAKEDIR}")
+    endif()
+    set(CMAKE_INSTALL_INCLUDEDIR
+        "${_colmap_pb_install_includedir}/${COLMAP_PROTOBUF_INSTALL_SUBDIR}")
+    set(CMAKE_INSTALL_LIBDIR
+        "${_colmap_pb_install_libdir}/${COLMAP_PROTOBUF_INSTALL_SUBDIR}")
+    # Keep vendored protoc out of bin/colmap (which collides with the colmap
+    # executable itself) and out of top-level bin/ (so it never shadows system
+    # protoc).
+    set(CMAKE_INSTALL_BINDIR "${CMAKE_INSTALL_LIBDIR}/bin")
+    set(COLMAP_PROTOBUF_INSTALL_CMAKE_ROOT "${CMAKE_INSTALL_LIBDIR}/cmake")
+    set(CMAKE_INSTALL_CMAKEDIR
+        "${COLMAP_PROTOBUF_INSTALL_CMAKE_ROOT}/protobuf"
+        CACHE STRING "Protobuf CMake install dir" FORCE)
+
+    # Always build vendored Abseil and Protobuf as static PIC libraries so they
+    # link cleanly into both static and shared COLMAP builds without requiring
+    # colmap/thirdparty/protobuf on the runtime RPATH.
+    set(BUILD_SHARED_LIBS OFF)
+
+    # Fetch Abseil first so Protobuf uses our pinned, privately-installed copy
+    # instead of picking up an older incompatible system libabsl-dev.
+    set(ABSL_PROPAGATE_CXX_STD ON CACHE BOOL "" FORCE)
+    set(ABSL_ENABLE_INSTALL ON CACHE BOOL "" FORCE)
+    set(ABSL_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+    set(BUILD_TESTING OFF)
+    message(STATUS "Configuring Abseil ${COLMAP_FETCH_ABSL_VERSION} for Protobuf...")
+    FetchContent_Declare(absl
+        URL https://github.com/abseil/abseil-cpp/releases/download/${COLMAP_FETCH_ABSL_VERSION}/abseil-cpp-${COLMAP_FETCH_ABSL_VERSION}.tar.gz
+        URL_HASH SHA256=9b7a064305e9fd94d124ffa6cc358592eb42b5da588fb4e07d09254aa40086db
+        SYSTEM
+    )
+    FetchContent_MakeAvailable(absl)
+
+    set(protobuf_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    set(protobuf_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(protobuf_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(protobuf_BUILD_PROTOC_BINARIES ON CACHE BOOL "" FORCE)
+    set(protobuf_MSVC_STATIC_RUNTIME OFF CACHE BOOL "" FORCE)
+    set(protobuf_WITH_ZLIB OFF CACHE BOOL "" FORCE)
+    set(protobuf_INSTALL ON CACHE BOOL "" FORCE)
+    set(protobuf_INSTALL_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(protobuf_FORCE_FETCH_DEPENDENCIES OFF CACHE BOOL "" FORCE)
+    message(STATUS "Configuring Protobuf ${COLMAP_FETCH_PROTOBUF_VERSION}...")
+    FetchContent_Declare(protobuf
+        URL https://github.com/protocolbuffers/protobuf/releases/download/v${COLMAP_FETCH_PROTOBUF_VERSION}/protobuf-${COLMAP_FETCH_PROTOBUF_VERSION}.tar.gz
+        URL_HASH SHA256=bc670a4e34992c175137ddda24e76562bb928f849d712a0e3c2fb2e19249bea1
+        SYSTEM
+    )
+    FetchContent_MakeAvailable(protobuf)
+
+    set(CMAKE_INSTALL_INCLUDEDIR "${_colmap_pb_install_includedir}")
+    set(CMAKE_INSTALL_LIBDIR "${_colmap_pb_install_libdir}")
+    set(CMAKE_INSTALL_BINDIR "${_colmap_pb_install_bindir}")
+    if(_colmap_pb_had_build_testing)
+        set(BUILD_TESTING "${_colmap_pb_saved_build_testing}")
+    else()
+        unset(BUILD_TESTING)
+    endif()
+    if(_colmap_pb_had_build_shared)
+        set(BUILD_SHARED_LIBS "${_colmap_pb_saved_build_shared}")
+    else()
+        unset(BUILD_SHARED_LIBS)
+    endif()
+    if(_colmap_pb_had_install_cmakedir)
+        set(CMAKE_INSTALL_CMAKEDIR "${_colmap_pb_saved_install_cmakedir}" CACHE STRING "" FORCE)
+    else()
+        unset(CMAKE_INSTALL_CMAKEDIR CACHE)
+    endif()
+    message(STATUS "Configuring Protobuf ${COLMAP_FETCH_PROTOBUF_VERSION}... done")
+else()
+    message(FATAL_ERROR
+            "No Protobuf >= ${COLMAP_MIN_PROTOBUF_VERSION} (Edition 2024) was "
+            "found and FETCH_PROTOBUF is OFF. Upgrade Protobuf or set "
+            "-DFETCH_PROTOBUF=ON.")
+endif()
+
 find_package(Eigen3 ${COLMAP_FIND_TYPE})
 
 find_package(OpenImageIO ${COLMAP_FIND_TYPE})

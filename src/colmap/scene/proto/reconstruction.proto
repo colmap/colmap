@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+edition = "2024";
+
+package colmap.proto;
+
+message Vector3d {
+  double x = 1;
+  double y = 2;
+  double z = 3;
+}
+
+message Quaterniond {
+  double w = 1;
+  double x = 2;
+  double y = 3;
+  double z = 4;
+}
+
+message Rigid3d {
+  Quaterniond rotation = 1;
+  Vector3d translation = 2;
+}
+
+enum SensorType {
+  SENSOR_TYPE_UNSPECIFIED = 0;
+  SENSOR_TYPE_CAMERA = 1;
+  SENSOR_TYPE_IMU = 2;
+}
+
+message SensorId {
+  SensorType type = 1;
+  uint32 id = 2;
+}
+
+message DataId {
+  SensorId sensor_id = 1;
+  uint64 id = 2;
+}
+
+enum CameraModelId {
+  CAMERA_MODEL_ID_UNSPECIFIED = 0;
+  CAMERA_MODEL_ID_SIMPLE_PINHOLE = 1;
+  CAMERA_MODEL_ID_PINHOLE = 2;
+  CAMERA_MODEL_ID_SIMPLE_RADIAL = 3;
+  CAMERA_MODEL_ID_RADIAL = 4;
+  CAMERA_MODEL_ID_OPENCV = 5;
+  CAMERA_MODEL_ID_OPENCV_FISHEYE = 6;
+  CAMERA_MODEL_ID_FULL_OPENCV = 7;
+  CAMERA_MODEL_ID_FOV = 8;
+  CAMERA_MODEL_ID_SIMPLE_RADIAL_FISHEYE = 9;
+  CAMERA_MODEL_ID_RADIAL_FISHEYE = 10;
+  CAMERA_MODEL_ID_THIN_PRISM_FISHEYE = 11;
+  CAMERA_MODEL_ID_RAD_TAN_THIN_PRISM_FISHEYE = 12;
+  CAMERA_MODEL_ID_SIMPLE_DIVISION = 13;
+  CAMERA_MODEL_ID_DIVISION = 14;
+  CAMERA_MODEL_ID_SIMPLE_FISHEYE = 15;
+  CAMERA_MODEL_ID_FISHEYE = 16;
+  CAMERA_MODEL_ID_EUCM = 17;
+  CAMERA_MODEL_ID_EQUIRECTANGULAR = 18;
+  CAMERA_MODEL_ID_SKEWED_PINHOLE = 19;
+}
+
+enum CameraSource {
+  CAMERA_SOURCE_UNKNOWN = 0;
+  CAMERA_SOURCE_USER = 1;
+  CAMERA_SOURCE_GUESS = 2;
+  CAMERA_SOURCE_EXIF = 3;
+  CAMERA_SOURCE_SINGLE_VIEW = 4;
+  CAMERA_SOURCE_VIEW_GRAPH = 5;
+}
+
+message Camera {
+  uint32 camera_id = 1;
+  CameraModelId model_id = 2;
+  uint64 width = 3;
+  uint64 height = 4;
+  repeated double params = 5;
+  CameraSource source = 6;
+}
+
+message RigSensor {
+  SensorId sensor_id = 1;
+  // Unset when sensor_from_rig is unknown.
+  Rigid3d sensor_from_rig = 2;
+}
+
+message Rig {
+  uint32 rig_id = 1;
+  SensorId ref_sensor_id = 2;
+  repeated RigSensor non_ref_sensors = 3;
+}
+
+message Frame {
+  uint32 frame_id = 1;
+  uint32 rig_id = 2;
+  // Unset for unposed frames.
+  Rigid3d rig_from_world = 3;
+  repeated DataId data_ids = 4;
+}
+
+// Monolithic message written to `reconstruction.pb`.
+message Reconstruction {
+  uint32 format_version = 1;
+  repeated Camera cameras = 2;
+  repeated Rig rigs = 3;
+  repeated Frame frames = 4;
+}
+
+// Streamed as length-delimited records in `images.pb`.
+message Point2D {
+  double x = 1;
+  double y = 2;
+  // Unset when not associated with a 3D point.
+  uint64 point3d_id = 3;
+}
+
+message Image {
+  uint32 image_id = 1;
+  uint32 camera_id = 2;
+  uint32 frame_id = 3;
+  string name = 4;
+  repeated Point2D points2d = 5;
+}
+
+// Streamed as length-delimited records in `points3D.pb`.
+message TrackElement {
+  uint32 image_id = 1;
+  uint32 point2d_idx = 2;
+}
+
+message ColorRGB {
+  uint32 r = 1;
+  uint32 g = 2;
+  uint32 b = 3;
+}
+
+message Point3D {
+  uint64 point3d_id = 1;
+  Vector3d xyz = 2;
+  ColorRGB color = 3;
+  double error = 4;
+  repeated TrackElement track = 5;
+}
