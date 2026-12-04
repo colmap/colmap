@@ -20,6 +20,11 @@ using namespace pybind11::literals;
 namespace py = pybind11;
 
 void BindFrame(py::module& m) {
+  const auto copy = [](const Frame& self) {
+    Frame frame(self);
+    frame.ResetRigPtr();
+    return frame;
+  };
   py::classh<Frame> PyFrame(m, "Frame");
   PyFrame.def(py::init<>())
       .def_property("frame_id",
@@ -103,7 +108,14 @@ void BindFrame(py::module& m) {
            "camera_id"_a,
            "cam_from_world"_a,
            "Set the world to frame from the given camera from world "
-           "transformation.");
+           "transformation.")
+      .def("__copy__",
+           copy,
+           "Copy the frame without its associated rig pointer.")
+      .def(
+          "__deepcopy__",
+          [copy](const Frame& self, const py::dict&) { return copy(self); },
+          "Copy the frame without its associated rig pointer.");
   MakeDataclass(PyFrame);
 
   py::bind_map<FrameMap>(m, "FrameMap");

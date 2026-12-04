@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
+import copy
 import gc
 import weakref
 from collections.abc import Callable
@@ -133,3 +134,44 @@ def test_scene_pointer_property_keeps_reconstruction_alive(
 def test_unset_image_pointer_properties() -> None:
     assert pycolmap.Image().camera is None
     assert pycolmap.Image().frame is None
+
+
+def test_scene_copies_detach_borrowed_pointers() -> None:
+    camera = pycolmap.Camera.create_from_model_id(
+        1, pycolmap.CameraModelId.PINHOLE, 500.0, 1024, 768
+    )
+    rig = pycolmap.Rig(rig_id=1)
+    rig.add_ref_sensor(pycolmap.sensor_t(pycolmap.SensorType.CAMERA, 1))
+    frame = pycolmap.Frame(frame_id=1, rig_id=1, rig=rig)
+    image = pycolmap.Image(name="image.jpg", image_id=1, camera_id=1)
+    image.points2D = pycolmap.Point2DList([pycolmap.Point2D(xy=[1.0, 2.0])])
+    frame.add_data_id(image.data_id)
+    frame.rig_from_world = pycolmap.Rigid3d(translation=[1.0, 2.0, 3.0])
+    image.camera = camera
+    image.frame_id = frame.frame_id
+    image.frame = frame
+
+    copies = [
+        (copy_fn(image), copy_fn(frame))
+        for copy_fn in (copy.copy, copy.deepcopy)
+    ]
+    for image_copy, frame_copy in copies:
+        assert image_copy.camera is None
+        assert image_copy.frame is None
+        assert frame_copy.rig is None
+        assert image_copy.image_id == image.image_id
+        assert image_copy.camera_id == image.camera_id
+        assert image_copy.frame_id == image.frame_id
+        assert image_copy.name == image.name
+        np.testing.assert_array_equal(image_copy.points2D[0].xy, [1.0, 2.0])
+        assert frame_copy.frame_id == frame.frame_id
+        assert frame_copy.rig_id == frame.rig_id
+        assert frame_copy.data_ids == frame.data_ids
+        pose = frame_copy.rig_from_world
+        assert pose is not None
+        np.testing.assert_array_equal(pose.translation, [1.0, 2.0, 3.0])
+
+    owner_refs = [weakref.ref(owner) for owner in (image, frame, camera, rig)]
+    del image, frame, camera, rig
+    gc.collect()
+    assert all(owner_ref() is None for owner_ref in owner_refs)
