@@ -144,7 +144,7 @@ def test_scene_copies_detach_borrowed_pointers() -> None:
     rig.add_ref_sensor(pycolmap.sensor_t(pycolmap.SensorType.CAMERA, 1))
     frame = pycolmap.Frame(frame_id=1, rig_id=1, rig=rig)
     image = pycolmap.Image(name="image.jpg", image_id=1, camera_id=1)
-    image.points2D = [pycolmap.Point2D(xy=[1.0, 2.0])]
+    image.points2D = pycolmap.Point2DList([pycolmap.Point2D(xy=[1.0, 2.0])])
     frame.add_data_id(image.data_id)
     frame.rig_from_world = pycolmap.Rigid3d(translation=[1.0, 2.0, 3.0])
     image.camera = camera
@@ -167,9 +167,9 @@ def test_scene_copies_detach_borrowed_pointers() -> None:
         assert frame_copy.frame_id == frame.frame_id
         assert frame_copy.rig_id == frame.rig_id
         assert frame_copy.data_ids == frame.data_ids
-        np.testing.assert_array_equal(
-            frame_copy.rig_from_world.translation, [1.0, 2.0, 3.0]
-        )
+        pose = frame_copy.rig_from_world
+        assert pose is not None
+        np.testing.assert_array_equal(pose.translation, [1.0, 2.0, 3.0])
 
     owner_refs = [weakref.ref(owner) for owner in (image, frame, camera, rig)]
     del image, frame, camera, rig
