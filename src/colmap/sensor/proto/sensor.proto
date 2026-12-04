@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+edition = "2024";
+
+package colmap.proto;
+
+import "colmap/geometry/proto/geometry.proto";
+
+enum SensorType {
+  SENSOR_TYPE_UNSPECIFIED = 0;
+  SENSOR_TYPE_CAMERA = 1;
+  SENSOR_TYPE_IMU = 2;
+}
+
+message SensorId {
+  SensorType type = 1;
+  uint32 id = 2;
+}
+
+message DataId {
+  SensorId sensor_id = 1;
+  uint64 id = 2;
+}
+
+enum CameraModelId {
+  CAMERA_MODEL_ID_UNSPECIFIED = 0;
+  CAMERA_MODEL_ID_SIMPLE_PINHOLE = 1;
+  CAMERA_MODEL_ID_PINHOLE = 2;
+  CAMERA_MODEL_ID_SIMPLE_RADIAL = 3;
+  CAMERA_MODEL_ID_RADIAL = 4;
+  CAMERA_MODEL_ID_OPENCV = 5;
+  CAMERA_MODEL_ID_OPENCV_FISHEYE = 6;
+  CAMERA_MODEL_ID_FULL_OPENCV = 7;
+  CAMERA_MODEL_ID_FOV = 8;
+  CAMERA_MODEL_ID_SIMPLE_RADIAL_FISHEYE = 9;
+  CAMERA_MODEL_ID_RADIAL_FISHEYE = 10;
+  CAMERA_MODEL_ID_THIN_PRISM_FISHEYE = 11;
+  CAMERA_MODEL_ID_RAD_TAN_THIN_PRISM_FISHEYE = 12;
+  CAMERA_MODEL_ID_SIMPLE_DIVISION = 13;
+  CAMERA_MODEL_ID_DIVISION = 14;
+  CAMERA_MODEL_ID_SIMPLE_FISHEYE = 15;
+  CAMERA_MODEL_ID_FISHEYE = 16;
+  CAMERA_MODEL_ID_EUCM = 17;
+  CAMERA_MODEL_ID_EQUIRECTANGULAR = 18;
+  CAMERA_MODEL_ID_SKEWED_PINHOLE = 19;
+}
+
+message RigSensor {
+  SensorId sensor_id = 1;
+  // Unset when sensor_from_rig is unknown.
+  Rigid3d sensor_from_rig = 2;
+}
+
+message Rig {
+  uint32 rig_id = 1;
+  SensorId ref_sensor_id = 2;
+  repeated RigSensor non_ref_sensors = 3;
+}
