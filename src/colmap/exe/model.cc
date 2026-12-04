@@ -611,9 +611,10 @@ int RunModelConverter(int argc, char** argv) {
   OptionManager options;
   options.AddRequiredOption("input_path", &input_path);
   options.AddRequiredOption("output_path", &output_path);
-  options.AddRequiredOption("output_type",
-                            &output_type,
-                            "{BIN, TXT, NVM, Bundler, VRML, PLY, R3D, CAM}");
+  options.AddRequiredOption(
+      "output_type",
+      &output_type,
+      "{BIN, TXT, PROTO, NVM, Bundler, VRML, PLY, R3D, CAM}");
   options.AddDefaultOption("skip_distortion", &skip_distortion);
   if (!options.Parse(argc, argv)) {
     return EXIT_FAILURE;
@@ -627,6 +628,8 @@ int RunModelConverter(int argc, char** argv) {
     reconstruction.WriteBinary(output_path);
   } else if (output_type == "txt") {
     reconstruction.WriteText(output_path);
+  } else if (output_type == "proto") {
+    reconstruction.WriteProto(output_path);
   } else if (output_type == "nvm") {
     ExportNVM(reconstruction, output_path, skip_distortion);
   } else if (output_type == "bundler") {

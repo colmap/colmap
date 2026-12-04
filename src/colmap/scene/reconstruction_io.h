@@ -4,6 +4,7 @@
 
 #include "colmap/scene/reconstruction.h"
 #include "colmap/scene/reconstruction_io_binary.h"
+#include "colmap/scene/reconstruction_io_proto.h"
 #include "colmap/scene/reconstruction_io_text.h"
 
 #include <filesystem>

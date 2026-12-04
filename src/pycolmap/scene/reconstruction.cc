@@ -42,15 +42,20 @@ void BindReconstruction(py::module& m) {
       .def("read",
            &Reconstruction::Read,
            "path"_a,
-           "Read reconstruction in COLMAP format. Prefer binary.")
+           "Read reconstruction in COLMAP format (proto, binary, or text).")
       .def("write",
            &Reconstruction::Write,
            "output_dir"_a,
            "Write reconstruction in COLMAP binary format.")
       .def("read_text", &Reconstruction::ReadText, "path"_a)
       .def("read_binary", &Reconstruction::ReadBinary, "path"_a)
+      .def("read_proto",
+           &Reconstruction::ReadProto,
+           "path"_a,
+           "read_points3D"_a = true)
       .def("write_text", &Reconstruction::WriteText, "path"_a)
       .def("write_binary", &Reconstruction::WriteBinary, "path"_a)
+      .def("write_proto", &Reconstruction::WriteProto, "path"_a)
       .def("num_rigs", &Reconstruction::NumRigs)
       .def("num_cameras", &Reconstruction::NumCameras)
       .def("num_frames", &Reconstruction::NumFrames)

@@ -213,18 +213,21 @@ class Reconstruction {
   // Updates mean reprojection errors for all 3D points.
   void UpdatePoint3DErrors();
 
-  // Read data from text or binary file. Prefer binary data if it exists.
+  // Read data from proto, binary, or text files. Prefer proto over binary and
+  // binary over text if multiple formats exist.
   void Read(const std::filesystem::path& path);
   // Write reconstruction data to disk (binary format).
   void Write(const std::filesystem::path& path) const;
 
-  // Read data from binary/text file.
+  // Read data from text/binary/proto files.
   void ReadText(const std::filesystem::path& path);
   void ReadBinary(const std::filesystem::path& path);
+  void ReadProto(const std::filesystem::path& path, bool read_points3D = true);
 
-  // Write data from binary/text file.
+  // Write data to text/binary/proto files.
   void WriteText(const std::filesystem::path& path) const;
   void WriteBinary(const std::filesystem::path& path) const;
+  void WriteProto(const std::filesystem::path& path) const;
 
   // Convert 3D points in reconstruction to PLY point cloud.
   std::vector<PlyPoint> ConvertToPLY() const;

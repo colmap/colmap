@@ -283,6 +283,52 @@ def test_reconstruction_write_read_text_roundtrip(
     assert loaded.num_images() == synthetic_reconstruction.num_images()
 
 
+def test_reconstruction_write_read_proto_roundtrip(
+    synthetic_reconstruction: pycolmap.Reconstruction, tmp_path: Path
+) -> None:
+    orig = pycolmap.Reconstruction(synthetic_reconstruction)
+    for camera in orig.cameras.values():
+        camera.source = pycolmap.CameraSource.EXIF
+    reg_frame_id = next(iter(orig.reg_frame_ids()))
+    orig.deregister_frame(reg_frame_id)
+
+    output_dir = tmp_path / "proto"
+    output_dir.mkdir()
+    orig.write_proto(output_dir)
+    assert (output_dir / "reconstruction.pb").is_file()
+    assert (output_dir / "images.pb").is_file()
+    assert (output_dir / "points3D.pb").is_file()
+
+    # Explicit read_proto and auto-detected read().
+    for loaded in (
+        pycolmap.Reconstruction(output_dir),
+        _read_proto_into_new(output_dir, read_points3D=True),
+    ):
+        assert loaded.num_cameras() == orig.num_cameras()
+        assert loaded.num_rigs() == orig.num_rigs()
+        assert loaded.num_frames() == orig.num_frames()
+        assert loaded.num_reg_frames() == orig.num_reg_frames()
+        assert loaded.num_images() == orig.num_images()
+        assert loaded.num_reg_images() == orig.num_reg_images()
+        assert loaded.num_points3D() == orig.num_points3D()
+        assert not loaded.frame(reg_frame_id).has_pose()
+        for cam_id, cam in orig.cameras.items():
+            assert loaded.camera(cam_id).source == cam.source
+
+    # Skipping 3D points on read.
+    without_points = _read_proto_into_new(output_dir, read_points3D=False)
+    assert without_points.num_points3D() == 0
+    assert without_points.num_images() == orig.num_images()
+
+
+def _read_proto_into_new(
+    path: Path, read_points3D: bool = True
+) -> pycolmap.Reconstruction:
+    recon = pycolmap.Reconstruction()
+    recon.read_proto(path, read_points3D=read_points3D)
+    return recon
+
+
 def test_reconstruction_add_camera() -> None:
     reconstruction = pycolmap.Reconstruction()
     camera = pycolmap.Camera.create_from_model_id(

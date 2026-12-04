@@ -211,23 +211,22 @@ void MainWindow::ImportReconstruction(
 
   const std::filesystem::path project_path = import_path / "project.ini";
 
-  const std::filesystem::path cameras_bin_path = import_path / "cameras.bin";
-  const std::filesystem::path images_bin_path = import_path / "images.bin";
-  const std::filesystem::path points3D_bin_path = import_path / "points3D.bin";
-  const std::filesystem::path cameras_txt_path = import_path / "cameras.txt";
-  const std::filesystem::path images_txt_path = import_path / "images.txt";
-  const std::filesystem::path points3D_txt_path = import_path / "points3D.txt";
-
   const bool is_valid_reconstruction_dir =
-      (ExistsFile(cameras_bin_path) && ExistsFile(images_bin_path) &&
-       ExistsFile(points3D_bin_path)) ||
-      (ExistsFile(cameras_txt_path) && ExistsFile(images_txt_path) &&
-       ExistsFile(points3D_txt_path));
+      (ExistsFile(import_path / "reconstruction.pb") &&
+       ExistsFile(import_path / "images.pb") &&
+       ExistsFile(import_path / "points3D.pb")) ||
+      (ExistsFile(import_path / "cameras.bin") &&
+       ExistsFile(import_path / "images.bin") &&
+       ExistsFile(import_path / "points3D.bin")) ||
+      (ExistsFile(import_path / "cameras.txt") &&
+       ExistsFile(import_path / "images.txt") &&
+       ExistsFile(import_path / "points3D.txt"));
   if (!is_valid_reconstruction_dir) {
-    QMessageBox::critical(this,
-                          "",
-                          tr("cameras, images, and points3D files do not exist "
-                             "in chosen directory."));
+    QMessageBox::critical(
+        this,
+        "",
+        tr("Reconstruction files (proto, binary, or text) do not exist "
+           "in chosen directory."));
     return;
   }
 

@@ -34,14 +34,15 @@ Sparse Reconstruction
 =====================
 
 By default, COLMAP uses a binary file format (machine-readable, fast) for
-storing sparse models. In addition, COLMAP provides the option to store the
-sparse models as text files (human-readable, slow). In both cases, the
-information is split into multiples files for the information about ``rigs``,
-``cameras``, ``frames``, ``images``, and ``points``. Any directory containing these
-files constitutes a sparse model. The binary files have the file extension
-``.bin`` and the text files the file extension ``.txt``. Note that when loading a
-model from a directory which contains both binary and text files, COLMAP prefers
-the binary format.
+storing sparse models. In addition, COLMAP provides a text format
+(human-readable, slow) and a Protocol Buffers (Protobuf) format
+(machine-readable, fast, extensible). For the binary and text formats, the
+information is split into multiple files for ``rigs``, ``cameras``, ``frames``,
+``images``, and ``points3D`` with extensions ``.bin`` or ``.txt``. For the
+Protobuf format, the reconstruction is stored in ``reconstruction.pb``,
+``images.pb``, and ``points3D.pb``. When loading a model from a directory
+containing multiple formats, COLMAP prefers Protobuf over binary and binary
+over text.
 
 Note that older versions of COLMAP had no rig support and thus the ``rigs`` and
 ``frames`` files may be missing. The reconstruction I/O routines in COLMAP are
@@ -184,6 +185,30 @@ dataset using one line per point, e.g.::
 Here, there are three reconstructed 3D points, where ``POINT2D_IDX`` defines the
 zero-based index of the keypoint in the ``images.txt`` file. The error is given in
 pixels of reprojection error and is only updated after global bundle adjustment.
+
+
+---------------
+Protobuf Format
+---------------
+
+The Protobuf format (Edition 2024, schema in
+``src/colmap/scene/proto/reconstruction.proto`` and installed under
+``share/colmap/proto/colmap/scene/proto/reconstruction.proto``) stores a sparse
+reconstruction across three binary files:
+
+- ``reconstruction.pb``: A single serialized ``colmap.proto.Reconstruction``
+  message containing the format version, cameras (including ``CameraSource``),
+  rigs, and frames (including unposed frames).
+- ``images.pb``: A varint length-delimited stream of ``colmap.proto.Image``
+  messages (including unregistered images). Length-delimited streaming avoids
+  Protobuf's 2 GiB single-message limit on large reconstructions.
+- ``points3D.pb``: A varint length-delimited stream of ``colmap.proto.Point3D``
+  messages. Readers can skip loading 3D points via
+  ``Reconstruction::ReadProto(path, /*read_points3D=*/false)`` (or
+  ``read_proto(path, read_points3D=False)`` in pycolmap).
+
+Use ``colmap model_converter --output_type PROTO`` or ``stereo_fusion
+--output_type PROTO`` to write Protobuf models from the CLI.
 
 
 ====================

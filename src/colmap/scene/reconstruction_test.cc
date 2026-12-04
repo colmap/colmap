@@ -1486,23 +1486,66 @@ TEST(Reconstruction, ReadWriteBinaryRoundtrip) {
   ExpectValidPtrs(loaded);
 }
 
-class ReconstructionReadTest : public testing::TestWithParam<bool> {};
+TEST(Reconstruction, ReadWriteProtoRoundtrip) {
+  Reconstruction reconstruction;
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 1;
+  synthetic_dataset_options.num_cameras_per_rig = 2;
+  synthetic_dataset_options.num_frames_per_rig = 3;
+  synthetic_dataset_options.num_points3D = 5;
+  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+  for (const auto& [camera_id, _] : reconstruction.Cameras()) {
+    reconstruction.Camera(camera_id).source = CameraSource::EXIF;
+  }
+
+  const auto test_dir = CreateTestDir();
+  reconstruction.WriteProto(test_dir);
+
+  Reconstruction loaded;
+  loaded.ReadProto(test_dir);
+  EXPECT_THAT(loaded, ReconstructionEq(reconstruction));
+  ExpectValidPtrs(loaded);
+
+  Reconstruction without_points;
+  without_points.ReadProto(test_dir, /*read_points3D=*/false);
+  EXPECT_TRUE(without_points.IsValid());
+  EXPECT_EQ(without_points.NumPoints3D(), 0);
+  EXPECT_EQ(without_points.NumImages(), reconstruction.NumImages());
+  ExpectValidPtrs(without_points);
+}
+
+enum class ReconstructionIOFormat { kText, kBinary, kProto };
+
+class ReconstructionReadTest
+    : public testing::TestWithParam<ReconstructionIOFormat> {};
 
 TEST_P(ReconstructionReadTest, ReplacesExistingModel) {
-  const bool binary = GetParam();
+  const ReconstructionIOFormat format = GetParam();
   const auto test_dir = CreateTestDir();
   auto write = [&](const Reconstruction& reconstruction) {
-    if (binary) {
-      reconstruction.WriteBinary(test_dir);
-    } else {
-      reconstruction.WriteText(test_dir);
+    switch (format) {
+      case ReconstructionIOFormat::kText:
+        reconstruction.WriteText(test_dir);
+        break;
+      case ReconstructionIOFormat::kBinary:
+        reconstruction.WriteBinary(test_dir);
+        break;
+      case ReconstructionIOFormat::kProto:
+        reconstruction.WriteProto(test_dir);
+        break;
     }
   };
   auto read = [&](Reconstruction& reconstruction) {
-    if (binary) {
-      reconstruction.ReadBinary(test_dir);
-    } else {
-      reconstruction.ReadText(test_dir);
+    switch (format) {
+      case ReconstructionIOFormat::kText:
+        reconstruction.ReadText(test_dir);
+        break;
+      case ReconstructionIOFormat::kBinary:
+        reconstruction.ReadBinary(test_dir);
+        break;
+      case ReconstructionIOFormat::kProto:
+        reconstruction.ReadProto(test_dir);
+        break;
     }
   };
 
@@ -1540,9 +1583,11 @@ TEST_P(ReconstructionReadTest, ReplacesExistingModel) {
   EXPECT_EQ(loaded.AddPoint3D(Eigen::Vector3d::Zero(), Track()), 1);
 }
 
-INSTANTIATE_TEST_SUITE_P(TextAndBinary,
+INSTANTIATE_TEST_SUITE_P(TextBinaryAndProto,
                          ReconstructionReadTest,
-                         testing::Bool());
+                         testing::Values(ReconstructionIOFormat::kText,
+                                         ReconstructionIOFormat::kBinary,
+                                         ReconstructionIOFormat::kProto));
 
 TEST(Reconstruction, ReadAutoDetectFormat) {
   Reconstruction reconstruction;
@@ -1552,6 +1597,18 @@ TEST(Reconstruction, ReadAutoDetectFormat) {
   synthetic_dataset_options.num_frames_per_rig = 2;
   synthetic_dataset_options.num_points3D = 3;
   SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+
+  // Write proto and verify Read auto-detects proto format.
+  {
+    const auto test_dir = CreateTestDir();
+    reconstruction.WriteProto(test_dir);
+
+    Reconstruction loaded;
+    loaded.Read(test_dir);
+
+    EXPECT_THAT(loaded, ReconstructionEq(reconstruction));
+    ExpectValidPtrs(loaded);
+  }
 
   // Write binary and verify Read auto-detects binary format
   {
@@ -1574,6 +1631,23 @@ TEST(Reconstruction, ReadAutoDetectFormat) {
     loaded.Read(test_dir);
 
     EXPECT_THAT(loaded, ReconstructionEq(reconstruction));
+    ExpectValidPtrs(loaded);
+  }
+
+  // Verify proto takes precedence over binary when both exist in the same dir.
+  {
+    const auto test_dir = CreateTestDir();
+    reconstruction.WriteBinary(test_dir);
+    Reconstruction proto_recon = reconstruction;
+    for (const auto& [camera_id, _] : proto_recon.Cameras()) {
+      proto_recon.Camera(camera_id).source = CameraSource::USER;
+    }
+    proto_recon.WriteProto(test_dir);
+
+    Reconstruction loaded;
+    loaded.Read(test_dir);
+
+    EXPECT_EQ(loaded.Cameras(), proto_recon.Cameras());
     ExpectValidPtrs(loaded);
   }
 }

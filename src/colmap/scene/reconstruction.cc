@@ -7,6 +7,7 @@
 #include "colmap/scene/database_cache.h"
 #include "colmap/scene/projection.h"
 #include "colmap/scene/reconstruction_io_binary.h"
+#include "colmap/scene/reconstruction_io_proto.h"
 #include "colmap/scene/reconstruction_io_text.h"
 #include "colmap/sensor/bitmap.h"
 #include "colmap/util/file.h"
@@ -968,8 +969,12 @@ void Reconstruction::UpdatePoint3DErrors() {
 }
 
 void Reconstruction::Read(const std::filesystem::path& path) {
-  if (ExistsFile(path / "cameras.bin") && ExistsFile(path / "images.bin") &&
-      ExistsFile(path / "points3D.bin")) {
+  if (ExistsFile(path / "reconstruction.pb") &&
+      ExistsFile(path / "images.pb") && ExistsFile(path / "points3D.pb")) {
+    ReadProto(path);
+  } else if (ExistsFile(path / "cameras.bin") &&
+             ExistsFile(path / "images.bin") &&
+             ExistsFile(path / "points3D.bin")) {
     ReadBinary(path);
   } else if (ExistsFile(path / "cameras.txt") &&
              ExistsFile(path / "images.txt") &&
@@ -977,7 +982,7 @@ void Reconstruction::Read(const std::filesystem::path& path) {
     ReadText(path);
   } else {
     LOG(FATAL_THROW)
-        << "rigs, cameras, frames, images, points3D files do not exist at "
+        << "Reconstruction files (proto, binary, or text) do not exist at "
         << path;
   }
 }
@@ -1027,6 +1032,16 @@ void Reconstruction::ReadBinary(const std::filesystem::path& path) {
   ReadPoints3DBinary(*this, path / "points3D.bin");
 }
 
+void Reconstruction::ReadProto(const std::filesystem::path& path,
+                               const bool read_points3D) {
+  Clear();
+  ReadReconstructionMetaProto(*this, path / "reconstruction.pb");
+  ReadImagesProto(*this, path / "images.pb", read_points3D);
+  if (read_points3D) {
+    ReadPoints3DProto(*this, path / "points3D.pb");
+  }
+}
+
 void Reconstruction::WriteText(const std::filesystem::path& path) const {
   THROW_CHECK_DIR_EXISTS(path);
   WriteRigsText(*this, path / "rigs.txt");
@@ -1043,6 +1058,13 @@ void Reconstruction::WriteBinary(const std::filesystem::path& path) const {
   WriteFramesBinary(*this, path / "frames.bin");
   WriteImagesBinary(*this, path / "images.bin");
   WritePoints3DBinary(*this, path / "points3D.bin");
+}
+
+void Reconstruction::WriteProto(const std::filesystem::path& path) const {
+  THROW_CHECK_DIR_EXISTS(path);
+  WriteReconstructionMetaProto(*this, path / "reconstruction.pb");
+  WriteImagesProto(*this, path / "images.pb");
+  WritePoints3DProto(*this, path / "points3D.pb");
 }
 
 std::vector<PlyPoint> Reconstruction::ConvertToPLY() const {
