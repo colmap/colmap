@@ -3,6 +3,8 @@
 #include "colmap/util/threading.h"
 
 #include "colmap/util/logging.h"
+#include "colmap/util/ply.h"
+#include "colmap/util/testing.h"
 
 #include <stdexcept>
 
@@ -102,6 +104,82 @@ TEST(Thread, WaitRethrowsException) {
   thread.Start();
   EXPECT_FALSE(thread.CheckValidSetup());
   EXPECT_THROW(thread.Wait(), std::runtime_error);
+}
+
+TEST(Thread, StartedCallbackExceptionSkipsRunAndFinishes) {
+  class TestThread : public Thread {
+   public:
+    bool run_called = false;
+    void Run() override { run_called = true; }
+  };
+
+  TestThread thread;
+  bool finished_callback_called = false;
+  thread.AddCallback(Thread::STARTED_CALLBACK,
+                     []() { throw std::runtime_error("Start failed"); });
+  thread.AddCallback(Thread::FINISHED_CALLBACK,
+                     [&]() { finished_callback_called = true; });
+  thread.Start();
+  EXPECT_FALSE(thread.CheckValidSetup());
+  EXPECT_THROW(thread.Wait(), std::runtime_error);
+  EXPECT_FALSE(thread.run_called);
+  EXPECT_TRUE(thread.IsFinished());
+  EXPECT_TRUE(finished_callback_called);
+  EXPECT_NO_THROW(thread.Wait());
+}
+
+TEST(Thread, FinishedCallbackExceptionStillRunsCleanup) {
+  class TestThread : public Thread {
+   public:
+    void Run() override {}
+  };
+
+  const auto test_dir = CreateTestDir();
+  // Like the fusion GUI, write the point cloud before the callback which
+  // notifies the UI that the thread can be joined and released.
+  auto output_path = test_dir;
+  TestThread thread;
+  int cleanup_calls = 0;
+  thread.AddCallback(Thread::FINISHED_CALLBACK,
+                     [&]() { WriteBinaryPlyPoints(output_path, {}); });
+  thread.AddCallback(Thread::FINISHED_CALLBACK, [&]() {
+    EXPECT_TRUE(thread.IsFinished());
+    ++cleanup_calls;
+  });
+
+  thread.Start();
+  EXPECT_THROW(thread.Wait(), std::invalid_argument);
+  EXPECT_EQ(cleanup_calls, 1);
+  EXPECT_NO_THROW(thread.Wait());
+
+  output_path = test_dir / "fused.ply";
+  thread.Start();
+  EXPECT_NO_THROW(thread.Wait());
+  EXPECT_EQ(cleanup_calls, 2);
+  EXPECT_TRUE(ReadPly(output_path).empty());
+}
+
+TEST(Thread, FinishedCallbackExceptionPreservesRunException) {
+  class TestThread : public Thread {
+   public:
+    void Run() override { throw std::runtime_error("Run failed"); }
+  };
+
+  TestThread thread;
+  bool cleanup_called = false;
+  thread.AddCallback(Thread::FINISHED_CALLBACK,
+                     []() { throw std::logic_error("Finish failed"); });
+  thread.AddCallback(Thread::FINISHED_CALLBACK,
+                     [&]() { cleanup_called = true; });
+  thread.Start();
+  try {
+    thread.Wait();
+    FAIL() << "Expected the original run error";
+  } catch (const std::runtime_error& error) {
+    EXPECT_STREQ(error.what(), "Run failed");
+  }
+  EXPECT_TRUE(cleanup_called);
+  EXPECT_NO_THROW(thread.Wait());
 }
 
 TEST(Thread, Pause) {
