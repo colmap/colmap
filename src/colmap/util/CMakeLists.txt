@@ -53,6 +53,10 @@ if(ONNX_ENABLED)
         PUBLIC_LINK_LIBS onnxruntime::onnxruntime
         PRIVATE_LINK_LIBS colmap_util
     )
+    if(CUDA_ENABLED)
+        # GetCudaDeviceMemory decides when to shrink the CUDA arena.
+        target_link_libraries(colmap_onnx_util PRIVATE colmap_util_cuda)
+    endif()
 endif()
 if(GUI_ENABLED)
     set(COLMAP_UTIL_QT_LIBS
