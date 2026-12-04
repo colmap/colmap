@@ -184,6 +184,17 @@ Configure and compile COLMAP::
     libraries always match. Pass ``-DFETCH_BOOST=OFF`` to require a new enough
     system Boost instead and fail at configure time if there is none.
 
+.. note::
+
+    COLMAP requires **Protobuf >= 32.0** (Edition 2024) for Protobuf
+    reconstruction serialization. Where a compatible system Protobuf (with
+    CMake config files and ``protoc``) is available, it is used directly.
+    Otherwise—such as on Ubuntu 22.04/24.04 where apt ships older Protobuf
+    releases—the build automatically downloads and compiles pinned Protobuf
+    and Abseil releases into a COLMAP-private subdirectory alongside COLMAP.
+    Pass ``-DFETCH_PROTOBUF=OFF`` to require a compatible system Protobuf
+    instead.
+
 Run COLMAP::
 
     colmap -h
@@ -291,6 +302,7 @@ Dependencies from `Homebrew <https://brew.sh/>`__::
         qt \
         glew \
         cgal \
+        protobuf \
         sqlite3
     brew link --force libomp
 

@@ -284,7 +284,8 @@ int RunStereoFuser(int argc, char** argv) {
   options.AddDefaultOption("pmvs_option_name", &pmvs_option_name);
   options.AddDefaultOption(
       "input_type", &input_type, "{photometric, geometric}");
-  options.AddDefaultOption("output_type", &output_type, "{BIN, TXT, PLY}");
+  options.AddDefaultOption(
+      "output_type", &output_type, "{BIN, TXT, PROTO, PLY}");
   options.AddRequiredOption("output_path", &output_path);
   options.AddStereoFusionOptions();
   if (!options.Parse(argc, argv)) {
@@ -322,9 +323,9 @@ Reconstruction RunStereoFuserImpl(const std::filesystem::path& output_path,
 
   StringToLower(&output_type);
   THROW_CHECK(output_type == "bin" || output_type == "ply" ||
-              output_type == "txt")
+              output_type == "proto" || output_type == "txt")
       << "Invalid `output_type` " << output_type
-      << " - supported values are 'bin', 'ply' and 'txt'.";
+      << " - supported values are 'bin', 'ply', 'proto' and 'txt'.";
 
   mvs::StereoFusion fuser(
       options, workspace_path, workspace_format, pmvs_option_name, input_type);
@@ -373,6 +374,8 @@ Reconstruction RunStereoFuserImpl(const std::filesystem::path& output_path,
     reconstruction.WriteBinary(write_path);
   } else if (output_type == "txt") {
     reconstruction.WriteText(write_path);
+  } else if (output_type == "proto") {
+    reconstruction.WriteProto(write_path);
   } else if (output_type == "ply") {
     WriteBinaryPlyPoints(write_path, fuser.GetFusedPoints());
     mvs::WritePointsVisibility(AddFileExtension(write_path, ".vis"),

@@ -107,6 +107,12 @@ pybind11_add_module(_core ${SOURCE_FILES})
 target_include_directories(_core PRIVATE ${PROJECT_SOURCE_DIR}/../src/)
 target_link_libraries(_core PRIVATE colmap::colmap glog::glog Ceres::ceres)
 target_compile_definitions(_core PRIVATE VERSION_INFO="${PROJECT_VERSION}")
+if(UNIX AND NOT APPLE)
+    # Hide statically linked archive symbols (including vendored Protobuf and
+    # Abseil) from the dynamic symbol table to avoid ODR collisions with other
+    # Python C++ extensions (e.g., google.protobuf, PyTorch, ONNX Runtime).
+    target_link_options(_core PRIVATE "-Wl,--exclude-libs,ALL")
+endif()
 
 # Set rpath to find ONNX Runtime library at runtime.
 if(ONNX_RPATH)
