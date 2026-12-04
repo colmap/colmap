@@ -4,6 +4,9 @@
 #include <cooperative_groups/reduce.h>
 #include <cuda_runtime.h>
 
+#include <stdexcept>
+#include <string>
+
 #include "kernel_simple_radial_split_fixed_pose_fixed_focal_and_extra_fixed_principal_point_score.h"
 #include "memops.cuh"
 
@@ -21,9 +24,14 @@ __global__ void __launch_bounds__(1024, 1)
         unsigned int principal_point_num_alloc, double *const out_rTr,
         size_t problem_size) {
   const int global_thread_idx = blockIdx.x * blockDim.x + threadIdx.x;
-  __shared__ uint8_t inout_shared[16384];
+  // Scratch data, then the shared indices of each shared accessor; dynamic, so
+  // that it may exceed the 48 KB static shared memory limit (see the launch
+  // below).
+  extern __shared__ __align__(16) uint8_t inout_shared[];
+  constexpr unsigned int point_indices_shared_offset = 16384;
 
-  __shared__ SharedIndex point_indices_loc[1024];
+  SharedIndex *const point_indices_loc = reinterpret_cast<SharedIndex *>(
+      inout_shared + point_indices_shared_offset);
   point_indices_loc[threadIdx.x] =
       (global_thread_idx < problem_size
            ? point_indices[global_thread_idx]
@@ -211,12 +219,31 @@ void SimpleRadialSplitFixedPoseFixedFocalAndExtraFixedPrincipalPointScore(
   }
 
   const int n_blocks = (problem_size + 1024 - 1) / 1024;
+  // Kernels using more than 48 KB of shared memory per block must opt in.
+  static const cudaError_t attribute_error = cudaFuncSetAttribute(
+      SimpleRadialSplitFixedPoseFixedFocalAndExtraFixedPrincipalPointScoreKernel,
+      cudaFuncAttributeMaxDynamicSharedMemorySize, 24576);
+  if (attribute_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("SimpleRadialSplitFixedPoseFixedFocalAndExtraFixedPrincipal"
+                    "PointScoreKernel: ") +
+        cudaGetErrorString(attribute_error));
+  }
   SimpleRadialSplitFixedPoseFixedFocalAndExtraFixedPrincipalPointScoreKernel<<<
-      n_blocks, 1024>>>(sensor_from_rig, sensor_from_rig_num_alloc, point,
-                        point_num_alloc, point_indices, pixel, pixel_num_alloc,
-                        pose, pose_num_alloc, focal_and_extra,
-                        focal_and_extra_num_alloc, principal_point,
-                        principal_point_num_alloc, out_rTr, problem_size);
+      n_blocks, 1024, 24576>>>(
+      sensor_from_rig, sensor_from_rig_num_alloc, point, point_num_alloc,
+      point_indices, pixel, pixel_num_alloc, pose, pose_num_alloc,
+      focal_and_extra, focal_and_extra_num_alloc, principal_point,
+      principal_point_num_alloc, out_rTr, problem_size);
+  // A launch that fails (e.g. from exceeding shared memory or register limits)
+  // otherwise leaves its outputs untouched without any error.
+  const cudaError_t launch_error = cudaGetLastError();
+  if (launch_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("SimpleRadialSplitFixedPoseFixedFocalAndExtraFixedPrincipal"
+                    "PointScoreKernel launch failed: ") +
+        cudaGetErrorString(launch_error));
+  }
 }
 
 } // namespace caspar

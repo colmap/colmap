@@ -4,6 +4,9 @@
 #include <cooperative_groups/reduce.h>
 #include <cuda_runtime.h>
 
+#include <stdexcept>
+#include <string>
+
 #include "kernel_pinhole_split_fixed_focal_fixed_principal_point_res_jac.h"
 #include "memops.cuh"
 
@@ -33,26 +36,38 @@ __global__ void __launch_bounds__(1024, 1)
         float *const out_point_precond_tril,
         unsigned int out_point_precond_tril_num_alloc, size_t problem_size) {
   const int global_thread_idx = blockIdx.x * blockDim.x + threadIdx.x;
-  __shared__ uint8_t inout_shared[16384];
+  // Scratch data, then the shared indices of each shared accessor; dynamic, so
+  // that it may exceed the 48 KB static shared memory limit (see the launch
+  // below).
+  extern __shared__ __align__(16) uint8_t inout_shared[];
+  constexpr unsigned int pose_indices_shared_offset = 16384;
+  constexpr unsigned int point_indices_shared_offset = 24576;
 
-  __shared__ SharedIndex pose_indices_loc[1024];
+  SharedIndex *const pose_indices_loc = reinterpret_cast<SharedIndex *>(
+      inout_shared + pose_indices_shared_offset);
   pose_indices_loc[threadIdx.x] =
       (global_thread_idx < problem_size
            ? pose_indices[global_thread_idx]
            : SharedIndex{0xffffffff, 0xffff, 0xffff});
 
-  __shared__ SharedIndex point_indices_loc[1024];
+  SharedIndex *const point_indices_loc = reinterpret_cast<SharedIndex *>(
+      inout_shared + point_indices_shared_offset);
   point_indices_loc[threadIdx.x] =
       (global_thread_idx < problem_size
            ? point_indices[global_thread_idx]
            : SharedIndex{0xffffffff, 0xffff, 0xffff});
 
-  float r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15,
-      r16, r17, r18, r19, r20, r21, r22, r23, r24, r25, r26, r27, r28, r29, r30,
-      r31, r32, r33, r34, r35, r36, r37, r38, r39, r40, r41, r42, r43, r44, r45,
-      r46, r47, r48, r49, r50, r51, r52, r53, r54, r55, r56, r57, r58, r59, r60,
-      r61, r62, r63, r64, r65, r66, r67, r68, r69, r70, r71, r72, r73, r74, r75,
-      r76, r77, r78;
+  float r0 = 0, r1 = 0, r2 = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, r8 = 0,
+        r9 = 0, r10 = 0, r11 = 0, r12 = 0, r13 = 0, r14 = 0, r15 = 0, r16 = 0,
+        r17 = 0, r18 = 0, r19 = 0, r20 = 0, r21 = 0, r22 = 0, r23 = 0, r24 = 0,
+        r25 = 0, r26 = 0, r27 = 0, r28 = 0, r29 = 0, r30 = 0, r31 = 0, r32 = 0,
+        r33 = 0, r34 = 0, r35 = 0, r36 = 0, r37 = 0, r38 = 0, r39 = 0, r40 = 0,
+        r41 = 0, r42 = 0, r43 = 0, r44 = 0, r45 = 0, r46 = 0, r47 = 0, r48 = 0,
+        r49 = 0, r50 = 0, r51 = 0, r52 = 0, r53 = 0, r54 = 0, r55 = 0, r56 = 0,
+        r57 = 0, r58 = 0, r59 = 0, r60 = 0, r61 = 0, r62 = 0, r63 = 0, r64 = 0,
+        r65 = 0, r66 = 0, r67 = 0, r68 = 0, r69 = 0, r70 = 0, r71 = 0, r72 = 0,
+        r73 = 0, r74 = 0, r75 = 0, r76 = 0, r77 = 0, r78 = 0, r79 = 0, r80 = 0,
+        r81 = 0, r82 = 0, r83 = 0, r84 = 0, r85 = 0, r86 = 0, r87 = 0;
 
   if (global_thread_idx < problem_size) {
     ReadIdx2<1024, float, float, float2>(principal_point,
@@ -61,483 +76,691 @@ __global__ void __launch_bounds__(1024, 1)
     ReadIdx2<1024, float, float, float2>(pixel, 0 * pixel_num_alloc,
                                          global_thread_idx, r2, r3);
     r4 = -1.00000000000000000e+00;
-    r2 = fmaf(r2, r4, r0);
-    r0 = 9.99999999999999955e-07;
+    r5 = fmaf(r2, r4, r0);
+    ReadIdx2<1024, float, float, float2>(focal, 0 * focal_num_alloc,
+                                         global_thread_idx, r6, r7);
     ReadIdx3<1024, float, float, float4>(sensor_from_rig,
                                          4 * sensor_from_rig_num_alloc,
-                                         global_thread_idx, r5, r6, r7);
+                                         global_thread_idx, r8, r9, r10);
   };
   LoadShared<3, float, float>(point, 0 * point_num_alloc, point_indices_loc,
                               (float *)inout_shared);
   if (global_thread_idx < problem_size) {
     ReadShared3<float>((float *)inout_shared,
-                       point_indices_loc[threadIdx.x].target, r8, r9, r10);
+                       point_indices_loc[threadIdx.x].target, r11, r12, r13);
   };
   __syncthreads();
+  if (global_thread_idx < problem_size) {
+    r14 = -2.00000000000000000e+00;
+  };
   LoadShared<4, float, float>(pose, 0 * pose_num_alloc, pose_indices_loc,
                               (float *)inout_shared);
   if (global_thread_idx < problem_size) {
     ReadShared4<float>((float *)inout_shared,
-                       pose_indices_loc[threadIdx.x].target, r11, r12, r13,
-                       r14);
+                       pose_indices_loc[threadIdx.x].target, r15, r16, r17,
+                       r18);
   };
   __syncthreads();
   if (global_thread_idx < problem_size) {
     ReadIdx4<1024, float, float, float4>(sensor_from_rig,
                                          0 * sensor_from_rig_num_alloc,
-                                         global_thread_idx, r15, r16, r17, r18);
-    r19 = fmaf(r12, r15, r13 * r18);
-    r20 = r11 * r16;
-    r19 = fmaf(r4, r20, r19);
-    r19 = fmaf(r14, r17, r19);
-    r20 = 2.00000000000000000e+00;
-    r21 = fmaf(r14, r15, r11 * r18);
-    r22 = r12 * r17;
-    r21 = fmaf(r4, r22, r21);
-    r21 = fmaf(r13, r16, r21);
-    r22 = r20 * r21;
-    r23 = r19 * r22;
-    r24 = -2.00000000000000000e+00;
-    r25 = fmaf(r12, r16, r11 * r15);
-    r25 = fmaf(r13, r17, r25);
-    r25 = fmaf(r4, r25, r14 * r18);
-    r26 = r24 * r25;
-    r27 = fmaf(r14, r16, r12 * r18);
-    r28 = r11 * r17;
-    r29 = r13 * r15;
-    r27 = r27 + r28;
-    r27 = fmaf(r4, r29, r27);
-    r30 = fmaf(r27, r26, r23);
-    r7 = fmaf(r8, r30, r7);
+                                         global_thread_idx, r19, r20, r21, r22);
+    r23 = fmaf(r16, r19, r17 * r22);
+    r24 = r15 * r20;
+    r23 = fmaf(r4, r24, r23);
+    r23 = fmaf(r18, r21, r23);
+    r24 = r23 * r23;
+    r24 = r14 * r24;
+    r25 = 1.00000000000000000e+00;
+    r26 = r17 * r19;
+    r26 = fmaf(r4, r26, r16 * r22);
+    r26 = fmaf(r18, r20, r26);
+    r26 = fmaf(r15, r21, r26);
+    r27 = r26 * r26;
+    r27 = fmaf(r14, r27, r25);
+    r28 = r24 + r27;
+    r28 = fmaf(r11, r28, r8);
+    r29 = 2.00000000000000000e+00;
+    r30 = fmaf(r18, r19, r15 * r22);
+    r31 = r16 * r21;
+    r30 = fmaf(r4, r31, r30);
+    r30 = fmaf(r17, r20, r30);
+    r31 = r29 * r30;
+    r32 = r26 * r31;
+    r33 = fmaf(r16, r20, r15 * r19);
+    r33 = fmaf(r17, r21, r33);
+    r33 = fmaf(r4, r33, r18 * r22);
+    r34 = r14 * r33;
+    r35 = fmaf(r23, r34, r32);
+    r36 = r29 * r26;
+    r37 = r23 * r31;
+    r36 = fmaf(r33, r36, r37);
   };
   LoadShared<3, float, float>(pose, 4 * pose_num_alloc, pose_indices_loc,
                               (float *)inout_shared);
   if (global_thread_idx < problem_size) {
     ReadShared3<float>((float *)inout_shared,
-                       pose_indices_loc[threadIdx.x].target, r31, r32, r33);
+                       pose_indices_loc[threadIdx.x].target, r38, r39, r40);
   };
   __syncthreads();
   if (global_thread_idx < problem_size) {
-    r34 = r15 * r17;
-    r34 = r34 * r20;
-    r35 = r16 * r18;
-    r36 = fmaf(r24, r35, r34);
-    r37 = r15 * r15;
-    r37 = r37 * r24;
-    r38 = 1.00000000000000000e+00;
-    r39 = r16 * r16;
-    r39 = fmaf(r24, r39, r38);
-    r40 = r37 + r39;
-    r41 = r16 * r17;
-    r41 = r41 * r20;
-    r42 = r15 * r18;
-    r42 = fmaf(r20, r42, r41);
-    r43 = r20 * r19;
-    r43 = r43 * r27;
-    r44 = fmaf(r25, r22, r43);
-    r45 = r24 * r27;
-    r45 = r45 * r27;
-    r46 = r38 + r45;
-    r47 = r21 * r21;
-    r47 = r47 * r24;
-    r46 = r46 + r47;
-    r7 = fmaf(r31, r36, r7);
-    r7 = fmaf(r33, r40, r7);
-    r7 = fmaf(r32, r42, r7);
-    r7 = fmaf(r9, r44, r7);
-    r7 = fmaf(r10, r46, r7);
-    r48 = copysign(1.0, r7);
-    r48 = fmaf(r0, r48, r7);
-    r0 = 1.0 / r48;
-    ReadIdx2<1024, float, float, float2>(focal, 0 * focal_num_alloc,
-                                         global_thread_idx, r7, r49);
-    r45 = r38 + r45;
-    r50 = r19 * r19;
-    r50 = r50 * r24;
-    r45 = r45 + r50;
-    r5 = fmaf(r8, r45, r5);
-    r51 = r27 * r22;
-    r52 = fmaf(r19, r26, r51);
-    r53 = r20 * r27;
-    r53 = fmaf(r25, r53, r23);
-    r35 = fmaf(r20, r35, r34);
-    r34 = r17 * r18;
-    r23 = r15 * r16;
-    r23 = r23 * r20;
-    r34 = fmaf(r24, r34, r23);
-    r54 = r17 * r17;
-    r54 = r54 * r24;
-    r39 = r54 + r39;
-    r5 = fmaf(r9, r52, r5);
-    r5 = fmaf(r10, r53, r5);
-    r5 = fmaf(r33, r35, r5);
-    r5 = fmaf(r32, r34, r5);
-    r5 = fmaf(r31, r39, r5);
-    r5 = r7 * r5;
-    r2 = fmaf(r0, r5, r2);
-    r3 = fmaf(r3, r4, r1);
-    r1 = r20 * r19;
-    r1 = fmaf(r25, r1, r51);
-    r6 = fmaf(r8, r1, r6);
-    r51 = r17 * r18;
-    r51 = fmaf(r20, r51, r23);
-    r54 = r38 + r54;
-    r54 = r54 + r37;
-    r37 = r15 * r18;
-    r37 = fmaf(r24, r37, r41);
-    r43 = fmaf(r21, r26, r43);
-    r50 = r38 + r50;
-    r50 = r50 + r47;
-    r6 = fmaf(r31, r51, r6);
-    r6 = fmaf(r32, r54, r6);
-    r6 = fmaf(r33, r37, r6);
-    r6 = fmaf(r10, r43, r6);
-    r6 = fmaf(r9, r50, r6);
-    r6 = r49 * r6;
-    r3 = fmaf(r0, r6, r3);
-    WriteIdx2<1024, float, float, float2>(out_res, 0 * out_res_num_alloc,
-                                          global_thread_idx, r2, r3);
-    r33 = r20 * r25;
-    r32 = r13 * r18;
-    r31 = 5.00000000000000000e-01;
-    r47 = r12 * r15;
-    r47 = fmaf(r31, r47, r31 * r32);
-    r32 = r11 * r16;
-    r38 = -5.00000000000000000e-01;
+    r41 = r19 * r21;
+    r41 = r41 * r29;
+    r42 = r20 * r22;
+    r43 = fmaf(r29, r42, r41);
+    r44 = r21 * r22;
+    r45 = r19 * r20;
+    r45 = r45 * r29;
+    r44 = fmaf(r14, r44, r45);
+    r46 = r20 * r20;
+    r46 = r46 * r14;
+    r47 = r25 + r46;
+    r48 = r21 * r21;
+    r48 = r14 * r48;
+    r47 = r47 + r48;
+    r28 = fmaf(r12, r35, r28);
+    r28 = fmaf(r13, r36, r28);
+    r28 = fmaf(r40, r43, r28);
+    r28 = fmaf(r39, r44, r28);
+    r28 = fmaf(r38, r47, r28);
+    r47 = r6 * r28;
+    r44 = 9.99999999999999955e-07;
+    r37 = fmaf(r26, r34, r37);
+    r37 = fmaf(r11, r37, r10);
+    r42 = fmaf(r14, r42, r41);
+    r46 = r25 + r46;
+    r41 = r19 * r19;
+    r41 = r14 * r41;
+    r46 = r46 + r41;
+    r43 = r20 * r21;
+    r43 = r43 * r29;
+    r36 = r19 * r22;
+    r36 = fmaf(r29, r36, r43);
+    r35 = r29 * r23;
+    r35 = r35 * r26;
+    r31 = fmaf(r33, r31, r35);
+    r49 = r30 * r30;
+    r49 = r49 * r14;
+    r27 = r49 + r27;
+    r37 = fmaf(r38, r42, r37);
+    r37 = fmaf(r40, r46, r37);
+    r37 = fmaf(r39, r36, r37);
+    r37 = fmaf(r12, r31, r37);
+    r37 = fmaf(r13, r27, r37);
+    r27 = copysign(1.0, r37);
+    r27 = fmaf(r44, r27, r37);
+    r27 = 1.0 / r27;
+    r5 = fmaf(r27, r47, r5);
+    r4 = fmaf(r3, r4, r1);
+    r47 = r29 * r23;
+    r47 = fmaf(r33, r47, r32);
+    r47 = fmaf(r11, r47, r9);
+    r32 = r21 * r22;
+    r32 = fmaf(r29, r32, r45);
+    r48 = r25 + r48;
+    r48 = r48 + r41;
+    r41 = r19 * r22;
+    r41 = fmaf(r14, r41, r43);
+    r34 = fmaf(r30, r34, r35);
+    r24 = r25 + r24;
+    r24 = r24 + r49;
     r47 = fmaf(r38, r32, r47);
-    r41 = r14 * r31;
-    r47 = fmaf(r17, r41, r47);
-    r32 = r11 * r18;
-    r23 = r14 * r15;
-    r23 = fmaf(r38, r23, r38 * r32);
-    r32 = r13 * r16;
-    r23 = fmaf(r38, r32, r23);
-    r55 = r12 * r17;
-    r23 = fmaf(r31, r55, r23);
-    r55 = r27 * r23;
-    r33 = fmaf(r20, r55, r47 * r33);
-    r32 = r20 * r19;
-    r56 = r11 * r15;
-    r57 = r13 * r17;
-    r57 = fmaf(r38, r57, r38 * r56);
-    r56 = r12 * r38;
-    r57 = fmaf(r18, r41, r57);
-    r57 = fmaf(r16, r56, r57);
-    r32 = r32 * r57;
-    r58 = r14 * r16;
-    r58 = fmaf(r18, r56, r38 * r58);
-    r58 = fmaf(r31, r29, r58);
-    r58 = fmaf(r38, r28, r58);
-    r59 = fmaf(r58, r22, r32);
-    r33 = r33 + r59;
-    r60 = r20 * r27;
-    r60 = r60 * r57;
-    r61 = r19 * r24;
-    r61 = fmaf(r23, r61, r60);
-    r62 = r47 * r22;
-    r61 = r61 + r62;
-    r61 = fmaf(r58, r26, r61);
-    r61 = fmaf(r9, r61, r10 * r33);
-    r33 = r27 * r47;
-    r63 = -4.00000000000000000e+00;
-    r33 = r33 * r63;
-    r64 = r19 * r58;
-    r65 = r63 * r64;
-    r66 = r33 + r65;
-    r61 = fmaf(r8, r66, r61);
-    r66 = r7 * r61;
-    r67 = r20 * r27;
-    r67 = r67 * r58;
-    r68 = r20 * r19;
-    r68 = fmaf(r47, r68, r67);
-    r69 = r20 * r25;
-    r69 = r69 * r57;
-    r70 = r23 * r22;
-    r71 = r69 + r70;
-    r72 = r68 + r71;
-    r47 = fmaf(r47, r26, r24 * r55);
-    r47 = r47 + r59;
-    r47 = fmaf(r8, r47, r9 * r72);
-    r72 = r57 * r63;
-    r73 = r21 * r72;
-    r33 = r33 + r73;
-    r47 = fmaf(r10, r33, r47);
-    r48 = r48 * r48;
-    r48 = 1.0 / r48;
-    r48 = r4 * r48;
-    r5 = r48 * r5;
-    r66 = fmaf(r47, r5, r0 * r66);
-    r33 = r47 * r48;
-    r74 = r21 * r24;
-    r75 = r57 * r26;
-    r74 = fmaf(r23, r74, r75);
-    r74 = r74 + r68;
-    r73 = r65 + r73;
-    r73 = fmaf(r9, r73, r10 * r74);
-    r74 = r20 * r25;
-    r74 = fmaf(r58, r74, r62);
-    r62 = r20 * r19;
-    r62 = fmaf(r23, r62, r60);
-    r74 = r74 + r62;
-    r73 = fmaf(r8, r74, r73);
-    r74 = r49 * r73;
-    r74 = fmaf(r0, r74, r6 * r33);
-    r33 = r24 * r27;
-    r33 = fmaf(r58, r33, r75);
-    r60 = r20 * r19;
-    r65 = r13 * r18;
-    r68 = r11 * r16;
-    r68 = fmaf(r31, r68, r38 * r65);
-    r65 = r14 * r17;
-    r68 = fmaf(r38, r65, r68);
-    r68 = fmaf(r15, r56, r68);
-    r60 = r60 * r68;
-    r65 = r11 * r18;
-    r76 = r13 * r16;
-    r76 = fmaf(r31, r76, r31 * r65);
-    r76 = fmaf(r15, r41, r76);
-    r76 = fmaf(r17, r56, r76);
-    r56 = fmaf(r76, r22, r60);
-    r33 = r33 + r56;
-    r65 = r20 * r27;
-    r65 = r65 * r76;
-    r77 = r20 * r25;
-    r77 = fmaf(r68, r77, r65);
-    r77 = r77 + r59;
-    r77 = fmaf(r9, r77, r8 * r33);
-    r33 = r21 * r63;
-    r33 = r33 * r68;
-    r59 = r27 * r72;
-    r78 = r33 + r59;
-    r77 = fmaf(r10, r78, r77);
-    r69 = r67 + r69;
-    r69 = r69 + r56;
-    r56 = r19 * r63;
-    r56 = r56 * r76;
-    r59 = r56 + r59;
-    r59 = fmaf(r8, r59, r10 * r69);
-    r69 = fmaf(r76, r26, r24 * r64);
-    r67 = r20 * r27;
-    r57 = r57 * r22;
-    r67 = fmaf(r68, r67, r57);
-    r69 = r69 + r67;
-    r59 = fmaf(r9, r69, r59);
-    r69 = r7 * r59;
-    r69 = fmaf(r0, r69, r77 * r5);
-    r78 = r77 * r48;
-    r65 = r32 + r65;
-    r32 = r21 * r24;
-    r65 = fmaf(r58, r32, r65);
-    r65 = fmaf(r68, r26, r65);
-    r32 = r20 * r25;
-    r64 = fmaf(r20, r64, r76 * r32);
-    r64 = r64 + r67;
-    r64 = fmaf(r8, r64, r10 * r65);
-    r56 = r33 + r56;
-    r64 = fmaf(r9, r56, r64);
-    r56 = r49 * r64;
-    r56 = fmaf(r0, r56, r6 * r78);
+    r47 = fmaf(r39, r48, r47);
+    r47 = fmaf(r40, r41, r47);
+    r47 = fmaf(r13, r34, r47);
+    r47 = fmaf(r12, r24, r47);
+    r24 = r7 * r47;
+    r4 = fmaf(r27, r24, r4);
+    WriteIdx2<1024, float, float, float2>(out_res, 0 * out_res_num_alloc,
+                                          global_thread_idx, r5, r4);
+    r4 = 2.00000000000000000e+00;
+    r5 = r17 * r19;
+    r24 = -1.00000000000000000e+00;
+    r5 = fmaf(r24, r5, r16 * r22);
+    r5 = fmaf(r18, r20, r5);
+    r5 = fmaf(r15, r21, r5);
+    r27 = r18 * r19;
+    r34 = -5.00000000000000000e-01;
+    r41 = r16 * r21;
+    r48 = 5.00000000000000000e-01;
+    r41 = fmaf(r48, r41, r34 * r27);
+    r27 = r15 * r22;
+    r32 = r17 * r20;
+    r41 = fmaf(r34, r27, r41);
+    r41 = fmaf(r34, r32, r41);
+    r49 = r5 * r41;
+    r25 = fmaf(r16, r20, r15 * r19);
+    r25 = fmaf(r17, r21, r25);
+    r25 = fmaf(r24, r25, r18 * r22);
+    r30 = r4 * r25;
+    r35 = r17 * r22;
+    r43 = r16 * r19;
+    r43 = fmaf(r48, r43, r48 * r35);
+    r35 = r15 * r20;
+    r43 = fmaf(r34, r35, r43);
+    r14 = r18 * r48;
+    r43 = fmaf(r21, r14, r43);
+    r35 = fmaf(r43, r30, r4 * r49);
+    r45 = fmaf(r18, r19, r27);
+    r33 = r16 * r21;
+    r45 = fmaf(r24, r33, r45);
+    r45 = r45 + r32;
+    r33 = r4 * r45;
+    r44 = r17 * r19;
+    r37 = r18 * r20;
+    r37 = fmaf(r34, r37, r48 * r44);
+    r44 = r15 * r21;
+    r37 = fmaf(r34, r44, r37);
+    r31 = r16 * r34;
+    r37 = fmaf(r22, r31, r37);
+    r44 = fmaf(r16, r19, r17 * r22);
+    r36 = r15 * r20;
+    r44 = fmaf(r24, r36, r44);
+    r44 = fmaf(r18, r21, r44);
+    r36 = r4 * r44;
+    r46 = r15 * r19;
+    r42 = r17 * r21;
+    r42 = fmaf(r34, r42, r34 * r46);
+    r42 = fmaf(r22, r14, r42);
+    r42 = fmaf(r20, r31, r42);
+    r36 = r36 * r42;
+    r33 = fmaf(r37, r33, r36);
+    r35 = r35 + r33;
+    r46 = r4 * r5;
+    r46 = r46 * r42;
+    r50 = r4 * r45;
+    r50 = r50 * r43;
+    r51 = r46 + r50;
+    r52 = -2.00000000000000000e+00;
+    r53 = r52 * r25;
+    r51 = fmaf(r37, r53, r51);
+    r54 = r44 * r52;
+    r51 = fmaf(r41, r54, r51);
+    r51 = fmaf(r12, r51, r13 * r35);
+    r35 = r44 * r37;
+    r53 = -4.00000000000000000e+00;
+    r35 = r35 * r53;
+    r55 = r5 * r43;
+    r55 = r55 * r53;
+    r56 = r35 + r55;
+    r51 = fmaf(r11, r56, r51);
+    r56 = 9.99999999999999955e-07;
+    r57 = r4 * r44;
+    r57 = r57 * r45;
+    r58 = r52 * r5;
+    r58 = fmaf(r25, r58, r57);
+    r58 = fmaf(r11, r58, r10);
+    r59 = r19 * r21;
+    r59 = r59 * r4;
+    r60 = r20 * r22;
+    r60 = fmaf(r52, r60, r59);
+    r61 = r20 * r20;
+    r61 = r61 * r52;
+    r62 = 1.00000000000000000e+00;
+    r63 = r19 * r19;
+    r63 = fmaf(r52, r63, r62);
+    r64 = r61 + r63;
+    r65 = r20 * r21;
+    r65 = r65 * r4;
+    r66 = r19 * r22;
+    r66 = fmaf(r4, r66, r65);
+    r67 = r4 * r44;
+    r67 = r67 * r5;
+    r68 = fmaf(r45, r30, r67);
+    r69 = r52 * r5;
+    r69 = r69 * r5;
+    r70 = r62 + r69;
+    r71 = r45 * r45;
+    r71 = r71 * r52;
+    r70 = r70 + r71;
+    r58 = fmaf(r38, r60, r58);
+    r58 = fmaf(r40, r64, r58);
+    r58 = fmaf(r39, r66, r58);
+    r58 = fmaf(r12, r68, r58);
+    r58 = fmaf(r13, r70, r58);
+    r70 = copysign(1.0, r58);
+    r70 = fmaf(r56, r70, r58);
+    r56 = 1.0 / r70;
+    r58 = r6 * r56;
+    r68 = r4 * r5;
+    r68 = r68 * r37;
+    r72 = r4 * r44;
+    r72 = fmaf(r43, r72, r68);
+    r73 = r4 * r45;
+    r73 = r73 * r41;
+    r74 = r42 * r30;
+    r75 = r73 + r74;
+    r76 = r72 + r75;
+    r77 = r52 * r25;
+    r77 = fmaf(r52, r49, r43 * r77);
+    r77 = r77 + r33;
+    r77 = fmaf(r11, r77, r12 * r76);
+    r76 = r45 * r53;
+    r43 = r42 * r76;
+    r55 = r55 + r43;
+    r77 = fmaf(r13, r55, r77);
+    r69 = r62 + r69;
+    r55 = r44 * r54;
+    r69 = r69 + r55;
+    r69 = fmaf(r11, r69, r8);
+    r78 = r4 * r45;
+    r78 = r78 * r5;
+    r79 = fmaf(r25, r54, r78);
+    r57 = fmaf(r5, r30, r57);
+    r80 = r20 * r22;
+    r80 = fmaf(r4, r80, r59);
+    r59 = r21 * r22;
+    r81 = r19 * r20;
+    r81 = r81 * r4;
+    r59 = fmaf(r52, r59, r81);
+    r61 = r62 + r61;
+    r82 = r21 * r21;
+    r82 = r52 * r82;
+    r61 = r61 + r82;
+    r69 = fmaf(r12, r79, r69);
+    r69 = fmaf(r13, r57, r69);
+    r69 = fmaf(r40, r80, r69);
+    r69 = fmaf(r39, r59, r69);
+    r69 = fmaf(r38, r61, r69);
+    r57 = r6 * r69;
+    r70 = r70 * r70;
+    r70 = 1.0 / r70;
+    r70 = r24 * r70;
+    r57 = r57 * r70;
+    r51 = fmaf(r77, r57, r51 * r58);
+    r79 = r77 * r70;
+    r78 = fmaf(r44, r30, r78);
+    r78 = fmaf(r11, r78, r9);
+    r83 = r21 * r22;
+    r83 = fmaf(r4, r83, r81);
+    r63 = r82 + r63;
+    r82 = r19 * r22;
+    r82 = fmaf(r52, r82, r65);
+    r65 = r45 * r52;
+    r65 = fmaf(r25, r65, r67);
+    r71 = r62 + r71;
+    r71 = r71 + r55;
+    r78 = fmaf(r38, r83, r78);
+    r78 = fmaf(r39, r63, r78);
+    r78 = fmaf(r40, r82, r78);
+    r78 = fmaf(r13, r65, r78);
+    r78 = fmaf(r12, r71, r78);
+    r78 = r7 * r78;
+    r71 = r45 * r52;
+    r65 = r52 * r25;
+    r65 = r65 * r42;
+    r71 = fmaf(r41, r71, r65);
+    r71 = r71 + r72;
+    r43 = r35 + r43;
+    r43 = fmaf(r12, r43, r13 * r71);
+    r50 = fmaf(r37, r30, r50);
+    r71 = r4 * r44;
+    r71 = fmaf(r41, r71, r46);
+    r50 = r50 + r71;
+    r43 = fmaf(r11, r50, r43);
+    r50 = r7 * r43;
+    r50 = fmaf(r56, r50, r78 * r79);
+    r79 = r52 * r5;
+    r79 = fmaf(r37, r79, r65);
+    r46 = r4 * r44;
+    r35 = r17 * r22;
+    r72 = r15 * r20;
+    r72 = fmaf(r48, r72, r34 * r35);
+    r35 = r18 * r21;
+    r72 = fmaf(r34, r35, r72);
+    r72 = fmaf(r19, r31, r72);
+    r46 = r46 * r72;
+    r35 = r4 * r45;
+    r27 = fmaf(r19, r14, r48 * r27);
+    r27 = fmaf(r48, r32, r27);
+    r27 = fmaf(r21, r31, r27);
+    r35 = fmaf(r27, r35, r46);
+    r79 = r79 + r35;
+    r31 = r4 * r5;
+    r31 = r31 * r27;
+    r32 = fmaf(r72, r30, r31);
+    r32 = r32 + r33;
+    r32 = fmaf(r12, r32, r11 * r79);
+    r79 = r5 * r42;
+    r79 = r79 * r53;
+    r33 = r72 * r76;
+    r55 = r79 + r33;
+    r32 = fmaf(r13, r55, r32);
+    r74 = r68 + r74;
+    r74 = r74 + r35;
+    r35 = r44 * r53;
+    r35 = r35 * r27;
+    r79 = r79 + r35;
+    r79 = fmaf(r11, r79, r13 * r74);
+    r74 = r52 * r25;
+    r74 = fmaf(r37, r54, r27 * r74);
+    r68 = r4 * r45;
+    r68 = r68 * r42;
+    r55 = r4 * r5;
+    r55 = fmaf(r72, r55, r68);
+    r74 = r74 + r55;
+    r79 = fmaf(r12, r74, r79);
+    r79 = fmaf(r79, r58, r32 * r57);
+    r74 = r32 * r70;
+    r31 = r36 + r31;
+    r36 = r45 * r52;
+    r31 = fmaf(r37, r36, r31);
+    r62 = r52 * r25;
+    r31 = fmaf(r72, r62, r31);
+    r62 = r4 * r44;
+    r27 = fmaf(r27, r30, r37 * r62);
+    r27 = r27 + r55;
+    r27 = fmaf(r11, r27, r13 * r31);
+    r33 = r35 + r33;
+    r27 = fmaf(r12, r33, r27);
+    r33 = r7 * r27;
+    r33 = fmaf(r56, r33, r78 * r74);
     WriteIdx4<1024, float, float, float4>(
-        out_pose_jac, 0 * out_pose_jac_num_alloc, global_thread_idx, r66, r74,
-        r69, r56);
-    r78 = r21 * r63;
-    r33 = r12 * r18;
-    r29 = fmaf(r38, r29, r31 * r33);
-    r29 = fmaf(r16, r41, r29);
-    r29 = fmaf(r31, r28, r29);
-    r78 = r78 * r29;
-    r55 = r63 * r55;
-    r63 = r78 + r55;
-    r28 = r20 * r19;
-    r28 = r28 * r29;
-    r31 = r24 * r27;
-    r31 = fmaf(r68, r31, r28);
-    r31 = r31 + r57;
-    r31 = fmaf(r23, r26, r31);
-    r31 = fmaf(r8, r31, r10 * r63);
-    r63 = r20 * r25;
-    r22 = fmaf(r68, r22, r29 * r63);
-    r22 = r22 + r62;
-    r31 = fmaf(r9, r22, r31);
-    r22 = r20 * r27;
-    r22 = r22 * r29;
-    r63 = r19 * r24;
-    r63 = fmaf(r68, r63, r22);
-    r63 = r63 + r70;
-    r63 = r63 + r75;
-    r72 = r19 * r72;
-    r55 = r55 + r72;
-    r55 = fmaf(r8, r55, r9 * r63);
-    r63 = r20 * r25;
-    r63 = fmaf(r23, r63, r28);
-    r63 = r63 + r67;
-    r55 = fmaf(r10, r63, r55);
-    r63 = r7 * r55;
-    r63 = fmaf(r0, r63, r31 * r5);
-    r22 = r60 + r22;
-    r22 = r22 + r71;
-    r71 = r21 * r24;
-    r26 = fmaf(r29, r26, r68 * r71);
-    r26 = r26 + r62;
-    r26 = fmaf(r10, r26, r8 * r22);
-    r72 = r78 + r72;
-    r26 = fmaf(r9, r72, r26);
-    r72 = r49 * r26;
-    r9 = r31 * r48;
-    r9 = fmaf(r6, r9, r0 * r72);
-    r72 = r7 * r39;
-    r72 = fmaf(r36, r5, r0 * r72);
-    r78 = r49 * r51;
-    r10 = r36 * r48;
-    r10 = fmaf(r6, r10, r0 * r78);
-    WriteIdx4<1024, float, float, float4>(out_pose_jac,
-                                          4 * out_pose_jac_num_alloc,
-                                          global_thread_idx, r63, r9, r72, r10);
-    r78 = r7 * r34;
-    r78 = fmaf(r0, r78, r42 * r5);
-    r22 = r42 * r48;
-    r8 = r49 * r54;
-    r8 = fmaf(r0, r8, r6 * r22);
-    r22 = r7 * r35;
-    r22 = fmaf(r40, r5, r0 * r22);
-    r62 = r49 * r37;
-    r29 = r40 * r48;
-    r29 = fmaf(r6, r29, r0 * r62);
-    WriteIdx4<1024, float, float, float4>(out_pose_jac,
-                                          8 * out_pose_jac_num_alloc,
-                                          global_thread_idx, r78, r8, r22, r29);
-    r62 = r4 * r3;
-    r71 = r4 * r2;
-    r71 = fmaf(r66, r71, r74 * r62);
-    r62 = r4 * r2;
-    r68 = r4 * r3;
-    r68 = fmaf(r56, r68, r69 * r62);
-    r62 = r4 * r2;
-    r60 = r4 * r3;
-    r60 = fmaf(r9, r60, r63 * r62);
-    r62 = r4 * r2;
-    r67 = r4 * r3;
-    r67 = fmaf(r10, r67, r72 * r62);
-    WriteSum4<float, float>((float *)inout_shared, r71, r68, r60, r67);
+        out_pose_jac, 0 * out_pose_jac_num_alloc, global_thread_idx, r51, r50,
+        r79, r33);
+    r74 = r16 * r22;
+    r35 = r17 * r19;
+    r35 = fmaf(r34, r35, r48 * r74);
+    r74 = r15 * r21;
+    r35 = fmaf(r48, r74, r35);
+    r35 = fmaf(r20, r14, r35);
+    r76 = r35 * r76;
+    r49 = r53 * r49;
+    r14 = r76 + r49;
+    r74 = r4 * r44;
+    r74 = r74 * r35;
+    r68 = r68 + r74;
+    r48 = r52 * r5;
+    r68 = fmaf(r72, r48, r68);
+    r34 = r52 * r25;
+    r68 = fmaf(r41, r34, r68);
+    r68 = fmaf(r11, r68, r13 * r14);
+    r14 = r4 * r45;
+    r14 = fmaf(r35, r30, r72 * r14);
+    r14 = r14 + r71;
+    r68 = fmaf(r12, r14, r68);
+    r65 = r73 + r65;
+    r73 = r4 * r5;
+    r73 = r73 * r35;
+    r65 = r65 + r73;
+    r65 = fmaf(r72, r54, r65);
+    r42 = r44 * r42;
+    r42 = r42 * r53;
+    r49 = r42 + r49;
+    r49 = fmaf(r11, r49, r12 * r65);
+    r30 = fmaf(r41, r30, r74);
+    r30 = r30 + r55;
+    r49 = fmaf(r13, r30, r49);
+    r49 = fmaf(r49, r58, r68 * r57);
+    r73 = r46 + r73;
+    r73 = r73 + r75;
+    r75 = r45 * r52;
+    r46 = r52 * r25;
+    r46 = fmaf(r35, r46, r72 * r75);
+    r46 = r46 + r71;
+    r46 = fmaf(r13, r46, r11 * r73);
+    r76 = r42 + r76;
+    r46 = fmaf(r12, r76, r46);
+    r76 = r7 * r46;
+    r42 = r68 * r70;
+    r42 = fmaf(r78, r42, r56 * r76);
+    r61 = fmaf(r60, r57, r61 * r58);
+    r76 = r7 * r83;
+    r73 = r60 * r70;
+    r73 = fmaf(r78, r73, r56 * r76);
+    WriteIdx4<1024, float, float, float4>(
+        out_pose_jac, 4 * out_pose_jac_num_alloc, global_thread_idx, r49, r42,
+        r61, r73);
+    r59 = fmaf(r59, r58, r66 * r57);
+    r76 = r66 * r70;
+    r71 = r7 * r63;
+    r71 = fmaf(r56, r71, r78 * r76);
+    r57 = fmaf(r64, r57, r80 * r58);
+    r80 = r7 * r82;
+    r76 = r64 * r70;
+    r76 = fmaf(r78, r76, r56 * r80);
+    WriteIdx4<1024, float, float, float4>(
+        out_pose_jac, 8 * out_pose_jac_num_alloc, global_thread_idx, r59, r71,
+        r57, r76);
+    r80 = r24 * r50;
+    r75 = fmaf(r3, r24, r1);
+    r75 = fmaf(r56, r78, r75);
+    r78 = r24 * r51;
+    r56 = fmaf(r2, r24, r0);
+    r56 = fmaf(r69, r58, r56);
+    r78 = fmaf(r56, r78, r75 * r80);
+    r80 = r24 * r79;
+    r58 = r24 * r33;
+    r58 = fmaf(r75, r58, r56 * r80);
+    r80 = r24 * r49;
+    r69 = r24 * r42;
+    r69 = fmaf(r75, r69, r56 * r80);
+    r80 = r24 * r61;
+    r35 = r24 * r73;
+    r35 = fmaf(r75, r35, r56 * r80);
+    WriteSum4<float, float>((float *)inout_shared, r78, r58, r69, r35);
   };
   FlushSumShared<4, float>(out_pose_njtr, 0 * out_pose_njtr_num_alloc,
                            pose_indices_loc, (float *)inout_shared);
   if (global_thread_idx < problem_size) {
-    r67 = r4 * r2;
-    r60 = r4 * r3;
-    r60 = fmaf(r8, r60, r78 * r67);
-    r67 = r4 * r3;
-    r68 = r4 * r2;
-    r68 = fmaf(r22, r68, r29 * r67);
-    WriteSum2<float, float>((float *)inout_shared, r60, r68);
+    r35 = r24 * r59;
+    r69 = r24 * r71;
+    r69 = fmaf(r75, r69, r56 * r35);
+    r35 = r24 * r76;
+    r58 = r24 * r57;
+    r58 = fmaf(r56, r58, r75 * r35);
+    WriteSum2<float, float>((float *)inout_shared, r69, r58);
   };
   FlushSumShared<2, float>(out_pose_njtr, 4 * out_pose_njtr_num_alloc,
                            pose_indices_loc, (float *)inout_shared);
   if (global_thread_idx < problem_size) {
-    r68 = fmaf(r66, r66, r74 * r74);
-    r60 = fmaf(r56, r56, r69 * r69);
-    r67 = fmaf(r9, r9, r63 * r63);
-    r71 = fmaf(r10, r10, r72 * r72);
-    WriteSum4<float, float>((float *)inout_shared, r68, r60, r67, r71);
+    r58 = fmaf(r51, r51, r50 * r50);
+    r69 = fmaf(r33, r33, r79 * r79);
+    r35 = fmaf(r42, r42, r49 * r49);
+    r56 = fmaf(r73, r73, r61 * r61);
+    WriteSum4<float, float>((float *)inout_shared, r58, r69, r35, r56);
   };
   FlushSumShared<4, float>(out_pose_precond_diag,
                            0 * out_pose_precond_diag_num_alloc,
                            pose_indices_loc, (float *)inout_shared);
   if (global_thread_idx < problem_size) {
-    r71 = fmaf(r8, r8, r78 * r78);
-    r67 = fmaf(r22, r22, r29 * r29);
-    WriteSum2<float, float>((float *)inout_shared, r71, r67);
+    r56 = fmaf(r71, r71, r59 * r59);
+    r35 = fmaf(r57, r57, r76 * r76);
+    WriteSum2<float, float>((float *)inout_shared, r56, r35);
   };
   FlushSumShared<2, float>(out_pose_precond_diag,
                            4 * out_pose_precond_diag_num_alloc,
                            pose_indices_loc, (float *)inout_shared);
   if (global_thread_idx < problem_size) {
-    r67 = fmaf(r66, r69, r74 * r56);
-    r71 = fmaf(r66, r63, r74 * r9);
-    r60 = fmaf(r74, r10, r66 * r72);
-    r68 = fmaf(r66, r78, r74 * r8);
-    WriteSum4<float, float>((float *)inout_shared, r67, r71, r60, r68);
+    r35 = fmaf(r51, r79, r50 * r33);
+    r56 = fmaf(r51, r49, r50 * r42);
+    r69 = fmaf(r50, r73, r51 * r61);
+    r58 = fmaf(r51, r59, r50 * r71);
+    WriteSum4<float, float>((float *)inout_shared, r35, r56, r69, r58);
   };
   FlushSumShared<4, float>(out_pose_precond_tril,
                            0 * out_pose_precond_tril_num_alloc,
                            pose_indices_loc, (float *)inout_shared);
   if (global_thread_idx < problem_size) {
-    r74 = fmaf(r74, r29, r66 * r22);
-    r66 = fmaf(r69, r63, r56 * r9);
-    r68 = fmaf(r56, r10, r69 * r72);
-    r60 = fmaf(r69, r78, r56 * r8);
-    WriteSum4<float, float>((float *)inout_shared, r74, r66, r68, r60);
+    r58 = fmaf(r50, r76, r51 * r57);
+    r69 = fmaf(r79, r49, r33 * r42);
+    r56 = fmaf(r33, r73, r79 * r61);
+    r35 = fmaf(r79, r59, r33 * r71);
+    WriteSum4<float, float>((float *)inout_shared, r58, r69, r56, r35);
   };
   FlushSumShared<4, float>(out_pose_precond_tril,
                            4 * out_pose_precond_tril_num_alloc,
                            pose_indices_loc, (float *)inout_shared);
   if (global_thread_idx < problem_size) {
-    r56 = fmaf(r56, r29, r69 * r22);
-    r69 = fmaf(r63, r72, r9 * r10);
-    r60 = fmaf(r9, r8, r63 * r78);
-    r63 = fmaf(r63, r22, r9 * r29);
-    WriteSum4<float, float>((float *)inout_shared, r56, r69, r60, r63);
+    r35 = fmaf(r33, r76, r79 * r57);
+    r56 = fmaf(r49, r61, r42 * r73);
+    r69 = fmaf(r42, r71, r49 * r59);
+    r58 = fmaf(r49, r57, r42 * r76);
+    WriteSum4<float, float>((float *)inout_shared, r35, r56, r69, r58);
   };
   FlushSumShared<4, float>(out_pose_precond_tril,
                            8 * out_pose_precond_tril_num_alloc,
                            pose_indices_loc, (float *)inout_shared);
   if (global_thread_idx < problem_size) {
-    r63 = fmaf(r72, r78, r10 * r8);
-    r72 = fmaf(r72, r22, r10 * r29);
-    r29 = fmaf(r8, r29, r78 * r22);
-    WriteSum3<float, float>((float *)inout_shared, r63, r72, r29);
+    r58 = fmaf(r61, r59, r73 * r71);
+    r69 = fmaf(r61, r57, r73 * r76);
+    r56 = fmaf(r71, r76, r59 * r57);
+    WriteSum3<float, float>((float *)inout_shared, r58, r69, r56);
   };
   FlushSumShared<3, float>(out_pose_precond_tril,
                            12 * out_pose_precond_tril_num_alloc,
                            pose_indices_loc, (float *)inout_shared);
   if (global_thread_idx < problem_size) {
-    r29 = r7 * r45;
-    r29 = fmaf(r0, r29, r30 * r5);
-    r72 = r49 * r1;
-    r63 = r30 * r48;
-    r63 = fmaf(r6, r63, r0 * r72);
-    r72 = r7 * r52;
-    r72 = fmaf(r0, r72, r44 * r5);
-    r8 = r49 * r50;
-    r22 = r44 * r48;
-    r22 = fmaf(r6, r22, r0 * r8);
+    r56 = fmaf(r18, r19, r15 * r22);
+    r69 = r16 * r21;
+    r58 = -1.00000000000000000e+00;
+    r56 = fmaf(r58, r69, r56);
+    r56 = fmaf(r17, r20, r56);
+    r69 = 2.00000000000000000e+00;
+    r35 = fmaf(r16, r19, r17 * r22);
+    r75 = r15 * r20;
+    r35 = fmaf(r58, r75, r35);
+    r35 = fmaf(r18, r21, r35);
+    r75 = r69 * r35;
+    r78 = r56 * r75;
+    r80 = r17 * r19;
+    r80 = fmaf(r58, r80, r16 * r22);
+    r80 = fmaf(r18, r20, r80);
+    r80 = fmaf(r15, r21, r80);
+    r72 = -2.00000000000000000e+00;
+    r30 = fmaf(r16, r20, r15 * r19);
+    r30 = fmaf(r17, r21, r30);
+    r30 = fmaf(r58, r30, r18 * r22);
+    r55 = r72 * r30;
+    r41 = fmaf(r80, r55, r78);
+    r74 = 9.99999999999999955e-07;
+    r10 = fmaf(r11, r41, r10);
+    r65 = r19 * r21;
+    r65 = r65 * r69;
+    r53 = r20 * r22;
+    r54 = fmaf(r72, r53, r65);
+    r14 = r19 * r19;
+    r14 = r72 * r14;
+    r34 = 1.00000000000000000e+00;
+    r48 = r20 * r20;
+    r48 = fmaf(r72, r48, r34);
+    r31 = r14 + r48;
+    r62 = r20 * r21;
+    r62 = r62 * r69;
+    r37 = r19 * r22;
+    r37 = fmaf(r69, r37, r62);
+    r36 = r69 * r56;
+    r67 = r80 * r75;
+    r36 = fmaf(r30, r36, r67);
+    r81 = r80 * r80;
+    r81 = r72 * r81;
+    r84 = r34 + r81;
+    r85 = r56 * r56;
+    r85 = r72 * r85;
+    r84 = r84 + r85;
+    r10 = fmaf(r38, r54, r10);
+    r10 = fmaf(r40, r31, r10);
+    r10 = fmaf(r39, r37, r10);
+    r10 = fmaf(r12, r36, r10);
+    r10 = fmaf(r13, r84, r10);
+    r37 = copysign(1.0, r10);
+    r37 = fmaf(r74, r37, r10);
+    r74 = r37 * r37;
+    r74 = 1.0 / r74;
+    r74 = r58 * r74;
+    r10 = r41 * r74;
+    r81 = r34 + r81;
+    r31 = r35 * r35;
+    r31 = r31 * r72;
+    r81 = r81 + r31;
+    r8 = fmaf(r11, r81, r8);
+    r54 = r69 * r56;
+    r54 = r54 * r80;
+    r35 = fmaf(r35, r55, r54);
+    r86 = r69 * r80;
+    r86 = fmaf(r30, r86, r78);
+    r53 = fmaf(r69, r53, r65);
+    r65 = r21 * r22;
+    r78 = r19 * r20;
+    r78 = r78 * r69;
+    r65 = fmaf(r72, r65, r78);
+    r87 = r21 * r21;
+    r87 = r72 * r87;
+    r48 = r87 + r48;
+    r8 = fmaf(r12, r35, r8);
+    r8 = fmaf(r13, r86, r8);
+    r8 = fmaf(r40, r53, r8);
+    r8 = fmaf(r39, r65, r8);
+    r8 = fmaf(r38, r48, r8);
+    r8 = r6 * r8;
+    r48 = r6 * r81;
+    r37 = 1.0 / r37;
+    r48 = fmaf(r37, r48, r8 * r10);
+    r10 = r7 * r37;
+    r75 = fmaf(r30, r75, r54);
+    r11 = fmaf(r11, r75, r9);
+    r9 = r21 * r22;
+    r9 = fmaf(r69, r9, r78);
+    r87 = r34 + r87;
+    r87 = r87 + r14;
+    r14 = r19 * r22;
+    r14 = fmaf(r72, r14, r62);
+    r55 = fmaf(r56, r55, r67);
+    r31 = r34 + r31;
+    r31 = r31 + r85;
+    r11 = fmaf(r38, r9, r11);
+    r11 = fmaf(r39, r87, r11);
+    r11 = fmaf(r40, r14, r11);
+    r11 = fmaf(r13, r55, r11);
+    r11 = fmaf(r12, r31, r11);
+    r12 = r7 * r11;
+    r12 = r12 * r74;
+    r75 = fmaf(r41, r12, r75 * r10);
+    r13 = r36 * r74;
+    r14 = r6 * r35;
+    r14 = fmaf(r37, r14, r8 * r13);
+    r31 = fmaf(r36, r12, r31 * r10);
     WriteIdx4<1024, float, float, float4>(
-        out_point_jac, 0 * out_point_jac_num_alloc, global_thread_idx, r29, r63,
-        r72, r22);
-    r8 = r7 * r53;
-    r5 = fmaf(r46, r5, r0 * r8);
-    r8 = r49 * r43;
-    r78 = r46 * r48;
-    r78 = fmaf(r6, r78, r0 * r8);
-    WriteIdx2<1024, float, float, float2>(
-        out_point_jac, 4 * out_point_jac_num_alloc, global_thread_idx, r5, r78);
-    r8 = r4 * r2;
-    r6 = r4 * r3;
-    r6 = fmaf(r63, r6, r29 * r8);
-    r8 = r4 * r3;
-    r0 = r4 * r2;
-    r0 = fmaf(r72, r0, r22 * r8);
-    r8 = r4 * r3;
-    r10 = r4 * r2;
-    r10 = fmaf(r5, r10, r78 * r8);
-    WriteSum3<float, float>((float *)inout_shared, r6, r0, r10);
+        out_point_jac, 0 * out_point_jac_num_alloc, global_thread_idx, r48, r75,
+        r14, r31);
+    r13 = r6 * r86;
+    r40 = r84 * r74;
+    r40 = fmaf(r8, r40, r37 * r13);
+    r12 = fmaf(r84, r12, r55 * r10);
+    WriteIdx2<1024, float, float, float2>(out_point_jac,
+                                          4 * out_point_jac_num_alloc,
+                                          global_thread_idx, r40, r12);
+    r55 = r58 * r48;
+    r2 = fmaf(r2, r58, r0);
+    r2 = fmaf(r37, r8, r2);
+    r8 = r58 * r75;
+    r3 = fmaf(r3, r58, r1);
+    r3 = fmaf(r11, r10, r3);
+    r8 = fmaf(r3, r8, r2 * r55);
+    r55 = r58 * r31;
+    r10 = r58 * r14;
+    r10 = fmaf(r2, r10, r3 * r55);
+    r55 = r58 * r12;
+    r11 = r58 * r40;
+    r11 = fmaf(r2, r11, r3 * r55);
+    WriteSum3<float, float>((float *)inout_shared, r8, r10, r11);
   };
   FlushSumShared<3, float>(out_point_njtr, 0 * out_point_njtr_num_alloc,
                            point_indices_loc, (float *)inout_shared);
   if (global_thread_idx < problem_size) {
-    r10 = fmaf(r63, r63, r29 * r29);
-    r0 = fmaf(r22, r22, r72 * r72);
-    r6 = fmaf(r78, r78, r5 * r5);
-    WriteSum3<float, float>((float *)inout_shared, r10, r0, r6);
+    r11 = fmaf(r75, r75, r48 * r48);
+    r10 = fmaf(r31, r31, r14 * r14);
+    r8 = fmaf(r12, r12, r40 * r40);
+    WriteSum3<float, float>((float *)inout_shared, r11, r10, r8);
   };
   FlushSumShared<3, float>(out_point_precond_diag,
                            0 * out_point_precond_diag_num_alloc,
                            point_indices_loc, (float *)inout_shared);
   if (global_thread_idx < problem_size) {
-    r6 = fmaf(r29, r72, r63 * r22);
-    r63 = fmaf(r63, r78, r29 * r5);
-    r5 = fmaf(r72, r5, r22 * r78);
-    WriteSum3<float, float>((float *)inout_shared, r6, r63, r5);
+    r8 = fmaf(r48, r14, r75 * r31);
+    r10 = fmaf(r75, r12, r48 * r40);
+    r11 = fmaf(r14, r40, r31 * r12);
+    WriteSum3<float, float>((float *)inout_shared, r8, r10, r11);
   };
   FlushSumShared<3, float>(out_point_precond_tril,
                            0 * out_point_precond_tril_num_alloc,
@@ -568,7 +791,17 @@ void PinholeSplitFixedFocalFixedPrincipalPointResJac(
   }
 
   const int n_blocks = (problem_size + 1024 - 1) / 1024;
-  PinholeSplitFixedFocalFixedPrincipalPointResJacKernel<<<n_blocks, 1024>>>(
+  // Kernels using more than 48 KB of shared memory per block must opt in.
+  static const cudaError_t attribute_error = cudaFuncSetAttribute(
+      PinholeSplitFixedFocalFixedPrincipalPointResJacKernel,
+      cudaFuncAttributeMaxDynamicSharedMemorySize, 32768);
+  if (attribute_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("PinholeSplitFixedFocalFixedPrincipalPointResJacKernel: ") +
+        cudaGetErrorString(attribute_error));
+  }
+  PinholeSplitFixedFocalFixedPrincipalPointResJacKernel<<<n_blocks, 1024,
+                                                          32768>>>(
       pose, pose_num_alloc, pose_indices, sensor_from_rig,
       sensor_from_rig_num_alloc, point, point_num_alloc, point_indices, pixel,
       pixel_num_alloc, focal, focal_num_alloc, principal_point,
@@ -579,6 +812,14 @@ void PinholeSplitFixedFocalFixedPrincipalPointResJac(
       out_point_jac_num_alloc, out_point_njtr, out_point_njtr_num_alloc,
       out_point_precond_diag, out_point_precond_diag_num_alloc,
       out_point_precond_tril, out_point_precond_tril_num_alloc, problem_size);
+  // A launch that fails (e.g. from exceeding shared memory or register limits)
+  // otherwise leaves its outputs untouched without any error.
+  const cudaError_t launch_error = cudaGetLastError();
+  if (launch_error != cudaSuccess) {
+    throw std::runtime_error(std::string("PinholeSplitFixedFocalFixedPrincipalP"
+                                         "ointResJacKernel launch failed: ") +
+                             cudaGetErrorString(launch_error));
+  }
 }
 
 } // namespace caspar

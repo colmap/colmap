@@ -4,6 +4,9 @@
 #include <cooperative_groups/reduce.h>
 #include <cuda_runtime.h>
 
+#include <stdexcept>
+#include <string>
+
 #include "kernel_PinholeFocal_retract.h"
 #include "memops.cuh"
 
@@ -44,10 +47,18 @@ void PinholeFocalRetract(double *PinholeFocal,
   }
 
   const int n_blocks = (problem_size + 1024 - 1) / 1024;
-  PinholeFocalRetractKernel<<<n_blocks, 1024>>>(
+  PinholeFocalRetractKernel<<<n_blocks, 1024, 0>>>(
       PinholeFocal, PinholeFocal_num_alloc, delta, delta_num_alloc,
       out_PinholeFocal_retracted, out_PinholeFocal_retracted_num_alloc,
       problem_size);
+  // A launch that fails (e.g. from exceeding shared memory or register limits)
+  // otherwise leaves its outputs untouched without any error.
+  const cudaError_t launch_error = cudaGetLastError();
+  if (launch_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("PinholeFocalRetractKernel launch failed: ") +
+        cudaGetErrorString(launch_error));
+  }
 }
 
 } // namespace caspar

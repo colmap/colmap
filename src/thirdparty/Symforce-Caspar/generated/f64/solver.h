@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 
 #include <cuda_runtime.h>
 
@@ -177,7 +178,7 @@ public:
   GraphSolver(GraphSolver &&) = default;
   GraphSolver &operator=(GraphSolver &&) = default;
 
-  ~GraphSolver();
+  ~GraphSolver() = default;
 
   /**
    * Set the solver parameters.
@@ -4043,9 +4044,21 @@ public:
   void SetPinholeSplitFixedFocalFixedPrincipalPointFixedPointNum(size_t num);
 
 private:
+  // Owns the device buffer and frees it on the device where it was allocated,
+  // so the defaulted move operations transfer ownership without double-freeing
+  // or leaking a move-assigned target.
+  struct CudaDeleter {
+    int device_id;
+
+    void operator()(uint8_t *ptr) const noexcept {
+      cudaSetDevice(device_id);
+      cudaFree(ptr);
+    }
+  };
+
   SolverParams<double> params_;
   int device_id_;
-  uint8_t *origin_ptr_;
+  std::unique_ptr<uint8_t, CudaDeleter> origin_ptr_;
   size_t scratch_inout_size_;
   size_t allocation_size_;
 

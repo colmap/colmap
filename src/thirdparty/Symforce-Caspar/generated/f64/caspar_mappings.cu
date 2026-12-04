@@ -78,6 +78,9 @@ cudaError_t ConstPinholeFocalStackedToCaspar(const double *stacked_data,
                                              const unsigned int cas_stride,
                                              const unsigned int cas_offset,
                                              const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstPinholeFocalStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -91,6 +94,9 @@ cudaError_t ConstPinholeFocalCasparToStacked(const double *cas_data,
                                              const unsigned int cas_stride,
                                              const unsigned int cas_offset,
                                              const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstPinholeFocalCasparToStacked_kernel<<<num_blocks, block_size>>>(
@@ -193,6 +199,9 @@ cudaError_t ConstPinholePoseStackedToCaspar(const double *stacked_data,
                                             const unsigned int cas_stride,
                                             const unsigned int cas_offset,
                                             const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstPinholePoseStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -206,6 +215,9 @@ cudaError_t ConstPinholePoseCasparToStacked(const double *cas_data,
                                             const unsigned int cas_stride,
                                             const unsigned int cas_offset,
                                             const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstPinholePoseCasparToStacked_kernel<<<num_blocks, block_size>>>(
@@ -277,6 +289,9 @@ __launch_bounds__(block_size, 1) void ConstPinholePrincipalPointCasparToStacked_
 cudaError_t ConstPinholePrincipalPointStackedToCaspar(
     const double *stacked_data, double *cas_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstPinholePrincipalPointStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -288,6 +303,9 @@ cudaError_t ConstPinholePrincipalPointStackedToCaspar(
 cudaError_t ConstPinholePrincipalPointCasparToStacked(
     const double *cas_data, double *stacked_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstPinholePrincipalPointCasparToStacked_kernel<<<num_blocks, block_size>>>(
@@ -388,6 +406,9 @@ __launch_bounds__(block_size, 1) void ConstPinholeSensorFromRigCasparToStacked_k
 cudaError_t ConstPinholeSensorFromRigStackedToCaspar(
     const double *stacked_data, double *cas_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstPinholeSensorFromRigStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -399,6 +420,9 @@ cudaError_t ConstPinholeSensorFromRigStackedToCaspar(
 cudaError_t ConstPinholeSensorFromRigCasparToStacked(
     const double *cas_data, double *stacked_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstPinholeSensorFromRigCasparToStacked_kernel<<<num_blocks, block_size>>>(
@@ -472,6 +496,9 @@ cudaError_t ConstPixelStackedToCaspar(const double *stacked_data,
                                       const unsigned int cas_stride,
                                       const unsigned int cas_offset,
                                       const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstPixelStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -485,6 +512,9 @@ cudaError_t ConstPixelCasparToStacked(const double *cas_data,
                                       const unsigned int cas_stride,
                                       const unsigned int cas_offset,
                                       const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstPixelCasparToStacked_kernel<<<num_blocks, block_size>>>(
@@ -565,6 +595,9 @@ cudaError_t ConstPointStackedToCaspar(const double *stacked_data,
                                       const unsigned int cas_stride,
                                       const unsigned int cas_offset,
                                       const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstPointStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -578,6 +611,9 @@ cudaError_t ConstPointCasparToStacked(const double *cas_data,
                                       const unsigned int cas_stride,
                                       const unsigned int cas_offset,
                                       const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstPointCasparToStacked_kernel<<<num_blocks, block_size>>>(
@@ -649,6 +685,9 @@ __launch_bounds__(block_size, 1) void ConstSimpleRadialFocalAndExtraCasparToStac
 cudaError_t ConstSimpleRadialFocalAndExtraStackedToCaspar(
     const double *stacked_data, double *cas_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstSimpleRadialFocalAndExtraStackedToCaspar_kernel<<<num_blocks,
@@ -661,6 +700,9 @@ cudaError_t ConstSimpleRadialFocalAndExtraStackedToCaspar(
 cudaError_t ConstSimpleRadialFocalAndExtraCasparToStacked(
     const double *cas_data, double *stacked_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstSimpleRadialFocalAndExtraCasparToStacked_kernel<<<num_blocks,
@@ -762,6 +804,9 @@ __launch_bounds__(block_size, 1) void ConstSimpleRadialPoseCasparToStacked_kerne
 cudaError_t ConstSimpleRadialPoseStackedToCaspar(
     const double *stacked_data, double *cas_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstSimpleRadialPoseStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -773,6 +818,9 @@ cudaError_t ConstSimpleRadialPoseStackedToCaspar(
 cudaError_t ConstSimpleRadialPoseCasparToStacked(
     const double *cas_data, double *stacked_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstSimpleRadialPoseCasparToStacked_kernel<<<num_blocks, block_size>>>(
@@ -844,6 +892,9 @@ __launch_bounds__(block_size, 1) void ConstSimpleRadialPrincipalPointCasparToSta
 cudaError_t ConstSimpleRadialPrincipalPointStackedToCaspar(
     const double *stacked_data, double *cas_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstSimpleRadialPrincipalPointStackedToCaspar_kernel<<<num_blocks,
@@ -856,6 +907,9 @@ cudaError_t ConstSimpleRadialPrincipalPointStackedToCaspar(
 cudaError_t ConstSimpleRadialPrincipalPointCasparToStacked(
     const double *cas_data, double *stacked_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstSimpleRadialPrincipalPointCasparToStacked_kernel<<<num_blocks,
@@ -957,6 +1011,9 @@ __launch_bounds__(block_size, 1) void ConstSimpleRadialSensorFromRigCasparToStac
 cudaError_t ConstSimpleRadialSensorFromRigStackedToCaspar(
     const double *stacked_data, double *cas_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstSimpleRadialSensorFromRigStackedToCaspar_kernel<<<num_blocks,
@@ -969,6 +1026,9 @@ cudaError_t ConstSimpleRadialSensorFromRigStackedToCaspar(
 cudaError_t ConstSimpleRadialSensorFromRigCasparToStacked(
     const double *cas_data, double *stacked_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   ConstSimpleRadialSensorFromRigCasparToStacked_kernel<<<num_blocks,
@@ -1054,6 +1114,9 @@ cudaError_t PinholeCalibStackedToCaspar(const double *stacked_data,
                                         const unsigned int cas_stride,
                                         const unsigned int cas_offset,
                                         const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   PinholeCalibStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -1067,6 +1130,9 @@ cudaError_t PinholeCalibCasparToStacked(const double *cas_data,
                                         const unsigned int cas_stride,
                                         const unsigned int cas_offset,
                                         const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   PinholeCalibCasparToStacked_kernel<<<num_blocks, block_size>>>(
@@ -1140,6 +1206,9 @@ cudaError_t PinholeFocalStackedToCaspar(const double *stacked_data,
                                         const unsigned int cas_stride,
                                         const unsigned int cas_offset,
                                         const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   PinholeFocalStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -1153,6 +1222,9 @@ cudaError_t PinholeFocalCasparToStacked(const double *cas_data,
                                         const unsigned int cas_stride,
                                         const unsigned int cas_offset,
                                         const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   PinholeFocalCasparToStacked_kernel<<<num_blocks, block_size>>>(
@@ -1255,6 +1327,9 @@ cudaError_t PinholePoseStackedToCaspar(const double *stacked_data,
                                        const unsigned int cas_stride,
                                        const unsigned int cas_offset,
                                        const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   PinholePoseStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -1268,6 +1343,9 @@ cudaError_t PinholePoseCasparToStacked(const double *cas_data,
                                        const unsigned int cas_stride,
                                        const unsigned int cas_offset,
                                        const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   PinholePoseCasparToStacked_kernel<<<num_blocks, block_size>>>(
@@ -1339,6 +1417,9 @@ __launch_bounds__(block_size, 1) void PinholePrincipalPointCasparToStacked_kerne
 cudaError_t PinholePrincipalPointStackedToCaspar(
     const double *stacked_data, double *cas_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   PinholePrincipalPointStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -1350,6 +1431,9 @@ cudaError_t PinholePrincipalPointStackedToCaspar(
 cudaError_t PinholePrincipalPointCasparToStacked(
     const double *cas_data, double *stacked_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   PinholePrincipalPointCasparToStacked_kernel<<<num_blocks, block_size>>>(
@@ -1427,6 +1511,9 @@ cudaError_t PointStackedToCaspar(const double *stacked_data, double *cas_data,
                                  const unsigned int cas_stride,
                                  const unsigned int cas_offset,
                                  const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   PointStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -1439,6 +1526,9 @@ cudaError_t PointCasparToStacked(const double *cas_data, double *stacked_data,
                                  const unsigned int cas_stride,
                                  const unsigned int cas_offset,
                                  const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   PointCasparToStacked_kernel<<<num_blocks, block_size>>>(
@@ -1523,6 +1613,9 @@ cudaError_t SimpleRadialCalibStackedToCaspar(const double *stacked_data,
                                              const unsigned int cas_stride,
                                              const unsigned int cas_offset,
                                              const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   SimpleRadialCalibStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -1536,6 +1629,9 @@ cudaError_t SimpleRadialCalibCasparToStacked(const double *cas_data,
                                              const unsigned int cas_stride,
                                              const unsigned int cas_offset,
                                              const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   SimpleRadialCalibCasparToStacked_kernel<<<num_blocks, block_size>>>(
@@ -1607,6 +1703,9 @@ __launch_bounds__(block_size, 1) void SimpleRadialFocalAndExtraCasparToStacked_k
 cudaError_t SimpleRadialFocalAndExtraStackedToCaspar(
     const double *stacked_data, double *cas_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   SimpleRadialFocalAndExtraStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -1618,6 +1717,9 @@ cudaError_t SimpleRadialFocalAndExtraStackedToCaspar(
 cudaError_t SimpleRadialFocalAndExtraCasparToStacked(
     const double *cas_data, double *stacked_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   SimpleRadialFocalAndExtraCasparToStacked_kernel<<<num_blocks, block_size>>>(
@@ -1720,6 +1822,9 @@ cudaError_t SimpleRadialPoseStackedToCaspar(const double *stacked_data,
                                             const unsigned int cas_stride,
                                             const unsigned int cas_offset,
                                             const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   SimpleRadialPoseStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -1733,6 +1838,9 @@ cudaError_t SimpleRadialPoseCasparToStacked(const double *cas_data,
                                             const unsigned int cas_stride,
                                             const unsigned int cas_offset,
                                             const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   SimpleRadialPoseCasparToStacked_kernel<<<num_blocks, block_size>>>(
@@ -1804,6 +1912,9 @@ __launch_bounds__(block_size, 1) void SimpleRadialPrincipalPointCasparToStacked_
 cudaError_t SimpleRadialPrincipalPointStackedToCaspar(
     const double *stacked_data, double *cas_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   SimpleRadialPrincipalPointStackedToCaspar_kernel<<<num_blocks, block_size>>>(
@@ -1815,6 +1926,9 @@ cudaError_t SimpleRadialPrincipalPointStackedToCaspar(
 cudaError_t SimpleRadialPrincipalPointCasparToStacked(
     const double *cas_data, double *stacked_data, const unsigned int cas_stride,
     const unsigned int cas_offset, const unsigned int num_objects) {
+  if (num_objects == 0) {
+    return cudaSuccess;
+  }
   const int num_blocks = (num_objects + block_size - 1) / block_size;
 
   SimpleRadialPrincipalPointCasparToStacked_kernel<<<num_blocks, block_size>>>(

@@ -4,6 +4,9 @@
 #include <cooperative_groups/reduce.h>
 #include <cuda_runtime.h>
 
+#include <stdexcept>
+#include <string>
+
 #include "kernel_SimpleRadialCalib_retract.h"
 #include "memops.cuh"
 
@@ -59,10 +62,18 @@ void SimpleRadialCalibRetract(
   }
 
   const int n_blocks = (problem_size + 1024 - 1) / 1024;
-  SimpleRadialCalibRetractKernel<<<n_blocks, 1024>>>(
+  SimpleRadialCalibRetractKernel<<<n_blocks, 1024, 0>>>(
       SimpleRadialCalib, SimpleRadialCalib_num_alloc, delta, delta_num_alloc,
       out_SimpleRadialCalib_retracted,
       out_SimpleRadialCalib_retracted_num_alloc, problem_size);
+  // A launch that fails (e.g. from exceeding shared memory or register limits)
+  // otherwise leaves its outputs untouched without any error.
+  const cudaError_t launch_error = cudaGetLastError();
+  if (launch_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("SimpleRadialCalibRetractKernel launch failed: ") +
+        cudaGetErrorString(launch_error));
+  }
 }
 
 } // namespace caspar

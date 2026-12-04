@@ -4,6 +4,9 @@
 #include <cooperative_groups/reduce.h>
 #include <cuda_runtime.h>
 
+#include <stdexcept>
+#include <string>
+
 #include "kernel_simple_radial_fixed_pose_fixed_point_jtjnjtr_direct.h"
 #include "memops.cuh"
 
@@ -16,16 +19,7 @@ __global__ void __launch_bounds__(1024, 1)
         float *calib_njtr, unsigned int calib_njtr_num_alloc,
         SharedIndex *calib_njtr_indices, float *calib_jac,
         unsigned int calib_jac_num_alloc, float *const out_calib_njtr,
-        unsigned int out_calib_njtr_num_alloc, size_t problem_size) {
-  const int global_thread_idx = blockIdx.x * blockDim.x + threadIdx.x;
-  __shared__ uint8_t inout_shared[16384];
-
-  __shared__ SharedIndex calib_njtr_indices_loc[1024];
-  calib_njtr_indices_loc[threadIdx.x] =
-      (global_thread_idx < problem_size
-           ? calib_njtr_indices[global_thread_idx]
-           : SharedIndex{0xffffffff, 0xffff, 0xffff});
-}
+        unsigned int out_calib_njtr_num_alloc, size_t problem_size) {}
 
 void SimpleRadialFixedPoseFixedPointJtjnjtrDirect(
     float *calib_njtr, unsigned int calib_njtr_num_alloc,
@@ -38,10 +32,27 @@ void SimpleRadialFixedPoseFixedPointJtjnjtrDirect(
   }
 
   const int n_blocks = (problem_size + 1024 - 1) / 1024;
-  SimpleRadialFixedPoseFixedPointJtjnjtrDirectKernel<<<n_blocks, 1024>>>(
+  // Kernels using more than 48 KB of shared memory per block must opt in.
+  static const cudaError_t attribute_error =
+      cudaFuncSetAttribute(SimpleRadialFixedPoseFixedPointJtjnjtrDirectKernel,
+                           cudaFuncAttributeMaxDynamicSharedMemorySize, 24576);
+  if (attribute_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("SimpleRadialFixedPoseFixedPointJtjnjtrDirectKernel: ") +
+        cudaGetErrorString(attribute_error));
+  }
+  SimpleRadialFixedPoseFixedPointJtjnjtrDirectKernel<<<n_blocks, 1024, 24576>>>(
       calib_njtr, calib_njtr_num_alloc, calib_njtr_indices, calib_jac,
       calib_jac_num_alloc, out_calib_njtr, out_calib_njtr_num_alloc,
       problem_size);
+  // A launch that fails (e.g. from exceeding shared memory or register limits)
+  // otherwise leaves its outputs untouched without any error.
+  const cudaError_t launch_error = cudaGetLastError();
+  if (launch_error != cudaSuccess) {
+    throw std::runtime_error(std::string("SimpleRadialFixedPoseFixedPointJtjnjt"
+                                         "rDirectKernel launch failed: ") +
+                             cudaGetErrorString(launch_error));
+  }
 }
 
 } // namespace caspar

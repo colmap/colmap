@@ -4,6 +4,9 @@
 #include <cooperative_groups/reduce.h>
 #include <cuda_runtime.h>
 
+#include <stdexcept>
+#include <string>
+
 #include "kernel_pinhole_split_fixed_pose_fixed_principal_point_res_jac.h"
 #include "memops.cuh"
 
@@ -31,14 +34,21 @@ __launch_bounds__(1024, 1) PinholeSplitFixedPoseFixedPrincipalPointResJacKernel(
     double *const out_point_precond_tril,
     unsigned int out_point_precond_tril_num_alloc, size_t problem_size) {
   const int global_thread_idx = blockIdx.x * blockDim.x + threadIdx.x;
-  __shared__ uint8_t inout_shared[16384];
+  // Scratch data, then the shared indices of each shared accessor; dynamic, so
+  // that it may exceed the 48 KB static shared memory limit (see the launch
+  // below).
+  extern __shared__ __align__(16) uint8_t inout_shared[];
+  constexpr unsigned int focal_indices_shared_offset = 16384;
+  constexpr unsigned int point_indices_shared_offset = 24576;
 
-  __shared__ SharedIndex focal_indices_loc[1024];
+  SharedIndex *const focal_indices_loc = reinterpret_cast<SharedIndex *>(
+      inout_shared + focal_indices_shared_offset);
   focal_indices_loc[threadIdx.x] =
       (global_thread_idx < problem_size
            ? focal_indices[global_thread_idx]
            : SharedIndex{0xffffffff, 0xffff, 0xffff});
-  __shared__ SharedIndex point_indices_loc[1024];
+  SharedIndex *const point_indices_loc = reinterpret_cast<SharedIndex *>(
+      inout_shared + point_indices_shared_offset);
   point_indices_loc[threadIdx.x] =
       (global_thread_idx < problem_size
            ? point_indices[global_thread_idx]
@@ -535,7 +545,17 @@ void PinholeSplitFixedPoseFixedPrincipalPointResJac(
   }
 
   const int n_blocks = (problem_size + 1024 - 1) / 1024;
-  PinholeSplitFixedPoseFixedPrincipalPointResJacKernel<<<n_blocks, 1024>>>(
+  // Kernels using more than 48 KB of shared memory per block must opt in.
+  static const cudaError_t attribute_error =
+      cudaFuncSetAttribute(PinholeSplitFixedPoseFixedPrincipalPointResJacKernel,
+                           cudaFuncAttributeMaxDynamicSharedMemorySize, 32768);
+  if (attribute_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("PinholeSplitFixedPoseFixedPrincipalPointResJacKernel: ") +
+        cudaGetErrorString(attribute_error));
+  }
+  PinholeSplitFixedPoseFixedPrincipalPointResJacKernel<<<n_blocks, 1024,
+                                                         32768>>>(
       sensor_from_rig, sensor_from_rig_num_alloc, focal, focal_num_alloc,
       focal_indices, point, point_num_alloc, point_indices, pixel,
       pixel_num_alloc, pose, pose_num_alloc, principal_point,
@@ -546,6 +566,14 @@ void PinholeSplitFixedPoseFixedPrincipalPointResJac(
       out_point_jac_num_alloc, out_point_njtr, out_point_njtr_num_alloc,
       out_point_precond_diag, out_point_precond_diag_num_alloc,
       out_point_precond_tril, out_point_precond_tril_num_alloc, problem_size);
+  // A launch that fails (e.g. from exceeding shared memory or register limits)
+  // otherwise leaves its outputs untouched without any error.
+  const cudaError_t launch_error = cudaGetLastError();
+  if (launch_error != cudaSuccess) {
+    throw std::runtime_error(std::string("PinholeSplitFixedPoseFixedPrincipalPo"
+                                         "intResJacKernel launch failed: ") +
+                             cudaGetErrorString(launch_error));
+  }
 }
 
 } // namespace caspar
