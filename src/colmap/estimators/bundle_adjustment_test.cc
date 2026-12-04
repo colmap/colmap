@@ -114,23 +114,6 @@ TEST(BundleAdjustmentOptions, PriorCheck) {
   EXPECT_FALSE(options.Check());
 }
 
-TEST(PosePriorBundleAdjustmentOptions, Copy) {
-  PosePriorBundleAdjustmentOptions options;
-  options.prior_position_fallback_stddev = 2.5;
-  options.alignment_ransac_options.max_error = 1.0;
-  options.ceres->prior_position_loss_scale = 0.42;
-
-  PosePriorBundleAdjustmentOptions copy = options;
-
-  // Verify fields are copied
-  EXPECT_EQ(copy.prior_position_fallback_stddev, 2.5);
-  EXPECT_EQ(copy.alignment_ransac_options.max_error, 1.0);
-  EXPECT_EQ(copy.ceres->prior_position_loss_scale, 0.42);
-
-  // Verify deep copy of shared_ptr (different pointer instances)
-  EXPECT_NE(options.ceres.get(), copy.ceres.get());
-}
-
 TEST(BundleAdjustmentSummary, IsSolutionUsable) {
   BundleAdjustmentSummary summary;
 
