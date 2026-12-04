@@ -5,6 +5,7 @@
 from pathlib import Path
 
 import custom_incremental_pipeline
+import numpy as np
 import pytest
 
 import pycolmap
@@ -218,3 +219,49 @@ def test_write_snapshot(
 
     snapshot = pycolmap.Reconstruction(snapshot_root / "0000123456")
     assert snapshot.num_images() == 0
+
+
+def test_with_pose_priors(tmp_path: Path) -> None:
+    pycolmap.set_random_seed(0)
+
+    database_path = tmp_path / "database.db"
+    image_path = tmp_path / "images"
+    image_path.mkdir()
+    output_path = tmp_path / "sparse"
+    output_path.mkdir()
+
+    # Scale the priors relative to the rig baseline of the database, so that
+    # restoring the original rig scales would undo the alignment to the priors.
+    prior_scale = 3.0
+    with pycolmap.Database.open(database_path) as database:
+        synthetic_dataset_options = pycolmap.SyntheticDatasetOptions()
+        synthetic_dataset_options.num_rigs = 1
+        synthetic_dataset_options.num_cameras_per_rig = 2
+        synthetic_dataset_options.num_frames_per_rig = 6
+        synthetic_dataset_options.num_points3D = 100
+        synthetic_dataset_options.prior_position = True
+        gt_reconstruction = pycolmap.synthesize_dataset(
+            synthetic_dataset_options, database
+        )
+        for prior in database.read_all_pose_priors():
+            prior.position = prior_scale * prior.position
+            database.update_pose_prior(prior)
+
+    options = create_test_options()
+    options.use_prior_position = True
+    options.random_seed = 0
+    custom_incremental_pipeline.main(
+        database_path=database_path,
+        image_path=image_path,
+        output_path=output_path,
+        options=options,
+    )
+
+    computed = pycolmap.Reconstruction(output_path / "0")
+    assert computed.num_reg_frames() == 6
+    for image_id, gt_image in gt_reconstruction.images.items():
+        np.testing.assert_allclose(
+            computed.image(image_id).projection_center(),
+            prior_scale * gt_image.projection_center(),
+            atol=2e-2,
+        )
