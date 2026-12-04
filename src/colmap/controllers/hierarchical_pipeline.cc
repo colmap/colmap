@@ -181,18 +181,16 @@ void HierarchicalPipeline::Run() {
         incremental_options->init_num_trials = options_.init_num_trials;
         incremental_options->num_threads = num_threads_per_worker;
 
-        const DatabaseCache& database_cache = *database_cache_;
-        FlatHashSet<std::string> cluster_image_names;
-        cluster_image_names.reserve(cluster.image_ids.size());
-        for (const image_t image_id : cluster.image_ids) {
-          cluster_image_names.insert(database_cache.Image(image_id).Name());
-        }
-
         // Create a filtered database cache for this cluster.
+        const DatabaseCache& database_cache = *database_cache_;
         DatabaseCache::Options cluster_cache_options;
         cluster_cache_options.min_num_matches =
             static_cast<size_t>(options_.incremental_options.min_num_matches);
-        cluster_cache_options.image_names = cluster_image_names;
+        cluster_cache_options.image_names.reserve(cluster.image_ids.size());
+        for (const image_t image_id : cluster.image_ids) {
+          cluster_cache_options.image_names.insert(
+              database_cache.Image(image_id).Name());
+        }
         auto cluster_database_cache = DatabaseCache::CreateFromCache(
             database_cache, cluster_cache_options);
 
