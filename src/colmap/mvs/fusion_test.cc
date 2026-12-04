@@ -29,6 +29,7 @@ TEST(StereoFusion, Integration) {
   synthetic_dataset_options.num_rigs = 1;
   synthetic_dataset_options.num_cameras_per_rig = 1;
   synthetic_dataset_options.num_frames_per_rig = 2;
+  synthetic_dataset_options.image_extension = ".bmp";
   synthetic_dataset_options.camera_width = 30;
   synthetic_dataset_options.camera_height = 20;
   Reconstruction reconstruction;
@@ -121,6 +122,18 @@ TEST(StereoFusion, Integration) {
   cancelled_fusion.Run();
   EXPECT_TRUE(stop_checked);
   EXPECT_TRUE(cancelled_fusion.GetFusedPoints().empty());
+
+  options.mask_path = temp_dir / "masks";
+  CreateDirIfNotExists(options.mask_path);
+  Bitmap mask(1, 1, /*as_rgb=*/false);
+  mask.Fill(BitmapColor<uint8_t>(0));
+  for (const auto& name : image_names) {
+    ASSERT_TRUE(
+        mask.Write((options.mask_path / name).replace_extension(".png")));
+  }
+  StereoFusion masked(options, temp_dir, "COLMAP", "", "geometric");
+  masked.Run();
+  EXPECT_TRUE(masked.GetFusedPoints().empty());
 }
 
 TEST(ReadPointsVisibility, RoundTrip) {
