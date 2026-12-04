@@ -208,5 +208,59 @@ TEST(IncrementalMapper, DiscardsInterruptBeforeInitialPair) {
   EXPECT_FALSE(ExistsDir(output_path / "0"));
 }
 
+TEST(IncrementalMapper, FixExistingFramesWithPositionPriorsKeepsMetricFrame) {
+  const auto test_path = CreateTestDir();
+  const auto database_path = test_path / "database.db";
+  const auto output_path = test_path / "output";
+  CreateDirIfNotExists(output_path);
+
+  auto database = Database::Open(database_path);
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_options;
+  synthetic_options.num_rigs = 1;
+  synthetic_options.num_cameras_per_rig = 1;
+  synthetic_options.num_frames_per_rig = 6;
+  synthetic_options.num_points3D = 80;
+  synthetic_options.prior_position = true;
+  SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+  database.reset();
+
+  const std::vector<frame_t> frame_ids = gt_reconstruction.RegFrameIds();
+  ASSERT_EQ(frame_ids.size(), 6);
+
+  // Continue from a reconstruction in a frame far from the priors.
+  auto reconstruction_manager = std::make_shared<ReconstructionManager>();
+  Reconstruction& initial =
+      *reconstruction_manager->Get(reconstruction_manager->Add());
+  initial = gt_reconstruction;
+  initial.DeRegisterFrame(frame_ids[4]);
+  initial.DeRegisterFrame(frame_ids[5]);
+  initial.Transform(Sim3d(
+      2.5,
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.4, Eigen::Vector3d::UnitZ())),
+      Eigen::Vector3d(50.0, -25.0, 10.0)));
+
+  auto options = std::make_shared<IncrementalPipelineOptions>();
+  options->extract_colors = false;
+  options->fix_existing_frames = true;
+  options->use_prior_position = true;
+  options->num_threads = 1;
+  options->random_seed = 0;
+
+  ASSERT_TRUE(RunIncrementalMapperImpl(
+      database_path, test_path, output_path, options, reconstruction_manager));
+
+  Reconstruction continued;
+  continued.Read(output_path);
+  EXPECT_EQ(continued.NumRegFrames(), 6);
+  EXPECT_THAT(gt_reconstruction,
+              ReconstructionNear(continued,
+                                 /*max_rotation_error_deg=*/0.5,
+                                 /*max_proj_center_error=*/0.05,
+                                 /*max_scale_error=*/std::nullopt,
+                                 /*num_obs_tolerance=*/0.05,
+                                 /*align=*/false));
+}
+
 }  // namespace
 }  // namespace colmap
