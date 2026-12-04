@@ -4,6 +4,9 @@
 #include <cooperative_groups/reduce.h>
 #include <cuda_runtime.h>
 
+#include <stdexcept>
+#include <string>
+
 #include "kernel_simple_radial_split_fixed_pose_fixed_principal_point_fixed_point_jtjnjtr_direct.h"
 #include "memops.cuh"
 
@@ -18,16 +21,7 @@ __global__ void __launch_bounds__(1024, 1)
         SharedIndex *focal_and_extra_njtr_indices, float *focal_and_extra_jac,
         unsigned int focal_and_extra_jac_num_alloc,
         float *const out_focal_and_extra_njtr,
-        unsigned int out_focal_and_extra_njtr_num_alloc, size_t problem_size) {
-  const int global_thread_idx = blockIdx.x * blockDim.x + threadIdx.x;
-  __shared__ uint8_t inout_shared[8192];
-
-  __shared__ SharedIndex focal_and_extra_njtr_indices_loc[1024];
-  focal_and_extra_njtr_indices_loc[threadIdx.x] =
-      (global_thread_idx < problem_size
-           ? focal_and_extra_njtr_indices[global_thread_idx]
-           : SharedIndex{0xffffffff, 0xffff, 0xffff});
-}
+        unsigned int out_focal_and_extra_njtr_num_alloc, size_t problem_size) {}
 
 void SimpleRadialSplitFixedPoseFixedPrincipalPointFixedPointJtjnjtrDirect(
     float *focal_and_extra_njtr, unsigned int focal_and_extra_njtr_num_alloc,
@@ -41,11 +35,31 @@ void SimpleRadialSplitFixedPoseFixedPrincipalPointFixedPointJtjnjtrDirect(
   }
 
   const int n_blocks = (problem_size + 1024 - 1) / 1024;
+  // Kernels using more than 48 KB of shared memory per block must opt in.
+  static const cudaError_t attribute_error = cudaFuncSetAttribute(
+      SimpleRadialSplitFixedPoseFixedPrincipalPointFixedPointJtjnjtrDirectKernel,
+      cudaFuncAttributeMaxDynamicSharedMemorySize, 16384);
+  if (attribute_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("SimpleRadialSplitFixedPoseFixedPrincipalPointFixedPointJtj"
+                    "njtrDirectKernel: ") +
+        cudaGetErrorString(attribute_error));
+  }
   SimpleRadialSplitFixedPoseFixedPrincipalPointFixedPointJtjnjtrDirectKernel<<<
-      n_blocks, 1024>>>(focal_and_extra_njtr, focal_and_extra_njtr_num_alloc,
-                        focal_and_extra_njtr_indices, focal_and_extra_jac,
-                        focal_and_extra_jac_num_alloc, out_focal_and_extra_njtr,
-                        out_focal_and_extra_njtr_num_alloc, problem_size);
+      n_blocks, 1024, 16384>>>(
+      focal_and_extra_njtr, focal_and_extra_njtr_num_alloc,
+      focal_and_extra_njtr_indices, focal_and_extra_jac,
+      focal_and_extra_jac_num_alloc, out_focal_and_extra_njtr,
+      out_focal_and_extra_njtr_num_alloc, problem_size);
+  // A launch that fails (e.g. from exceeding shared memory or register limits)
+  // otherwise leaves its outputs untouched without any error.
+  const cudaError_t launch_error = cudaGetLastError();
+  if (launch_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("SimpleRadialSplitFixedPoseFixedPrincipalPointFixedPointJtj"
+                    "njtrDirectKernel launch failed: ") +
+        cudaGetErrorString(launch_error));
+  }
 }
 
 } // namespace caspar

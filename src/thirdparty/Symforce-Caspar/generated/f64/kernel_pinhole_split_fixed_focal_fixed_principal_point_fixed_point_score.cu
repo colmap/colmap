@@ -4,6 +4,9 @@
 #include <cooperative_groups/reduce.h>
 #include <cuda_runtime.h>
 
+#include <stdexcept>
+#include <string>
+
 #include "kernel_pinhole_split_fixed_focal_fixed_principal_point_fixed_point_score.h"
 #include "memops.cuh"
 
@@ -21,9 +24,14 @@ __global__ void __launch_bounds__(1024, 1)
         unsigned int point_num_alloc, double *const out_rTr,
         size_t problem_size) {
   const int global_thread_idx = blockIdx.x * blockDim.x + threadIdx.x;
-  __shared__ uint8_t inout_shared[16384];
+  // Scratch data, then the shared indices of each shared accessor; dynamic, so
+  // that it may exceed the 48 KB static shared memory limit (see the launch
+  // below).
+  extern __shared__ __align__(16) uint8_t inout_shared[];
+  constexpr unsigned int pose_indices_shared_offset = 16384;
 
-  __shared__ SharedIndex pose_indices_loc[1024];
+  SharedIndex *const pose_indices_loc = reinterpret_cast<SharedIndex *>(
+      inout_shared + pose_indices_shared_offset);
   pose_indices_loc[threadIdx.x] =
       (global_thread_idx < problem_size
            ? pose_indices[global_thread_idx]
@@ -217,12 +225,30 @@ void PinholeSplitFixedFocalFixedPrincipalPointFixedPointScore(
   }
 
   const int n_blocks = (problem_size + 1024 - 1) / 1024;
-  PinholeSplitFixedFocalFixedPrincipalPointFixedPointScoreKernel<<<n_blocks,
-                                                                   1024>>>(
-      pose, pose_num_alloc, pose_indices, sensor_from_rig,
-      sensor_from_rig_num_alloc, pixel, pixel_num_alloc, focal, focal_num_alloc,
-      principal_point, principal_point_num_alloc, point, point_num_alloc,
-      out_rTr, problem_size);
+  // Kernels using more than 48 KB of shared memory per block must opt in.
+  static const cudaError_t attribute_error = cudaFuncSetAttribute(
+      PinholeSplitFixedFocalFixedPrincipalPointFixedPointScoreKernel,
+      cudaFuncAttributeMaxDynamicSharedMemorySize, 24576);
+  if (attribute_error != cudaSuccess) {
+    throw std::runtime_error(std::string("PinholeSplitFixedFocalFixedPrincipalP"
+                                         "ointFixedPointScoreKernel: ") +
+                             cudaGetErrorString(attribute_error));
+  }
+  PinholeSplitFixedFocalFixedPrincipalPointFixedPointScoreKernel<<<
+      n_blocks, 1024, 24576>>>(pose, pose_num_alloc, pose_indices,
+                               sensor_from_rig, sensor_from_rig_num_alloc,
+                               pixel, pixel_num_alloc, focal, focal_num_alloc,
+                               principal_point, principal_point_num_alloc,
+                               point, point_num_alloc, out_rTr, problem_size);
+  // A launch that fails (e.g. from exceeding shared memory or register limits)
+  // otherwise leaves its outputs untouched without any error.
+  const cudaError_t launch_error = cudaGetLastError();
+  if (launch_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("PinholeSplitFixedFocalFixedPrincipalPointFixedPointScoreKe"
+                    "rnel launch failed: ") +
+        cudaGetErrorString(launch_error));
+  }
 }
 
 } // namespace caspar

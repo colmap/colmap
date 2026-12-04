@@ -8,6 +8,7 @@
 #include <cooperative_groups/reduce.h>
 
 #include "shared_indices.h"
+#include "solver_tools.h"
 
 namespace cg = cooperative_groups;
 
@@ -148,8 +149,12 @@ __global__ void SharedIndicesKernel(const uint* const __restrict__ indices,
 
 void SharedIndices(const uint* const indices, SharedIndex* const shared_indices_out,
                    const uint problem_size) {
+  if (problem_size == 0) {
+    return;
+  }
   const int n_blocks = (problem_size + 1024 - 1) / 1024;
   SharedIndicesKernel<<<n_blocks, 1024>>>(indices, shared_indices_out, problem_size);
+  CASPAR_CUDA_CHECK(cudaGetLastError());
 }
 
 }  // namespace caspar
