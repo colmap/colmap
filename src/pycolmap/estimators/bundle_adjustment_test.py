@@ -3,6 +3,7 @@
 import gc
 import weakref
 
+import numpy as np
 import pytest
 
 import pycolmap
@@ -208,6 +209,42 @@ def test_ba_options_check() -> None:
     assert isinstance(result, bool)
 
 
+def test_ba_options_prior_fields() -> None:
+    options = pycolmap.BundleAdjustmentOptions()
+    assert isinstance(
+        options.pose_prior, pycolmap.BundleAdjustmentPosePriorOptions
+    )
+    assert not options.pose_prior.use_position
+    assert not options.pose_prior.overwrite_position_covariance
+    np.testing.assert_allclose(
+        options.pose_prior.position_stddev, [1.0, 1.0, 1.0]
+    )
+
+    options.pose_prior.use_position = True
+    options.pose_prior.overwrite_position_covariance = True
+    options.pose_prior.position_stddev = np.array([2.0, 3.0, 4.0])
+    np.testing.assert_allclose(
+        options.pose_prior.position_stddev, [2.0, 3.0, 4.0]
+    )
+    assert options.pose_prior.check()
+    assert options.check()
+
+    assert (
+        options.ceres.prior_position_loss_function_type
+        == pycolmap.LossFunctionType.TRIVIAL
+    )
+    options.ceres.prior_position_loss_function_type = (
+        pycolmap.LossFunctionType.CAUCHY
+    )
+    options.ceres.prior_position_loss_scale = 3.5
+    assert (
+        options.ceres.prior_position_loss_function_type
+        == pycolmap.LossFunctionType.CAUCHY
+    )
+    assert options.ceres.prior_position_loss_scale == 3.5
+    assert options.ceres.check()
+
+
 def test_pose_prior_ba_options_default_init() -> None:
     options = pycolmap.PosePriorBundleAdjustmentOptions()
     assert options is not None
@@ -287,7 +324,7 @@ def test_bundle_adjusters_keep_reconstruction_alive(
         assert reconstruction_ref() is None
 
 
-def test_pose_prior_ceres_bundle_adjuster_normalized_from_metric() -> None:
+def test_create_default_ceres_bundle_adjuster_with_pose_priors() -> None:
     pycolmap.set_random_seed(0)
     with pycolmap.Database.open(":memory:") as database:
         synth_options = pycolmap.SyntheticDatasetOptions()
@@ -303,12 +340,18 @@ def test_pose_prior_ceres_bundle_adjuster_normalized_from_metric() -> None:
     for image_id in reconstruction.reg_image_ids():
         config.add_image(image_id)
 
+    assert pycolmap.BundleAdjustmentPriors().pose_priors == []
+    priors = pycolmap.BundleAdjustmentPriors(pose_priors=pose_priors)
+    # The getter returns a copy, so the priors cannot be mutated in place.
+    priors.pose_priors[0].position = [123.0, 456.0, 789.0]
+    assert (priors.pose_priors[0].position == pose_priors[0].position).all()
+
     options = pycolmap.BundleAdjustmentOptions()
     options.print_summary = False
-    prior_options = pycolmap.PosePriorBundleAdjustmentOptions()
-    prior_options.alignment_ransac.random_seed = 0
-    ceres_adjuster = pycolmap.create_pose_prior_ceres_bundle_adjuster(
-        options, prior_options, config, pose_priors, reconstruction
+    options.pose_prior.use_position = True
+    options.pose_prior.position_alignment_ransac.random_seed = 0
+    ceres_adjuster = pycolmap.create_default_ceres_bundle_adjuster(
+        options, config, reconstruction, priors
     )
     assert isinstance(ceres_adjuster.normalized_from_metric, pycolmap.Sim3d)
     with pytest.raises(ValueError, match="metric-scale priors"):
