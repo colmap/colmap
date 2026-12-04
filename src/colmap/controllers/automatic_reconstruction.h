@@ -40,6 +40,15 @@ class AutomaticReconstructionController : public Thread {
     // default vocabulary tree for the feature type is used.
     std::filesystem::path vocab_tree_path;
 
+    // Global descriptor model (e.g. MegaLoc, MixVPR) that replaces the
+    // vocabulary tree for image retrieval / loop detection in feature matching.
+    // If empty, the vocabulary tree is used.
+    std::string global_descriptor_model;
+
+    // Optional path or URI of the global descriptor ONNX model. If empty, the
+    // default model is downloaded.
+    std::string global_descriptor_path;
+
     // The type of input data used to choose optimal mapper settings.
     DataType data_type = DataType::INDIVIDUAL;
 
@@ -147,7 +156,7 @@ class AutomaticReconstructionController : public Thread {
   std::unique_ptr<Thread> single_view_calibrator_;
   std::unique_ptr<Thread> exhaustive_matcher_;
   std::unique_ptr<Thread> sequential_matcher_;
-  std::unique_ptr<Thread> vocab_tree_matcher_;
+  std::unique_ptr<Thread> retrieval_matcher_;
 };
 
 }  // namespace colmap
