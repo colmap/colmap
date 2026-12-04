@@ -2,6 +2,7 @@
 
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 
+#include "colmap/geometry/gps.h"
 #include "colmap/geometry/rigid3_matchers.h"
 #include "colmap/geometry/sim3_matchers.h"
 #include "colmap/scene/database_sqlite.h"
@@ -1278,6 +1279,74 @@ TEST(PosePriorBundleAdjuster, DuplicatePriorsThrow) {
       },
       testing::ThrowsMessage<std::invalid_argument>(
           testing::HasSubstr("Duplicate pose prior")));
+}
+
+TEST(PosePriorBundleAdjuster, WGS84ConvertedToENU) {
+  PosePriorScene scene = SynthesizePosePriorScene(
+      /*num_cameras_per_rig=*/1, /*num_frames_per_rig=*/6, /*num_points3D=*/80);
+  std::vector<PosePrior>& pose_priors = scene.pose_priors;
+
+  // Express the ground truth in the ENU frame anchored at the first prior and
+  // the priors in WGS84.
+  const Eigen::Vector3d origin_shift = -pose_priors[0].position;
+  scene.gt_reconstruction.Transform(
+      Sim3d(1.0, Eigen::Quaterniond::Identity(), origin_shift));
+  std::vector<Eigen::Vector3d> enu_positions;
+  enu_positions.reserve(pose_priors.size());
+  for (const PosePrior& prior : pose_priors) {
+    enu_positions.push_back(prior.position + origin_shift);
+  }
+  const std::vector<Eigen::Vector3d> wgs84_positions =
+      GPSTransform(GPSTransform::Ellipsoid::WGS84)
+          .ENUToEllipsoid(enu_positions,
+                          /*ref_lat=*/47.3769,
+                          /*ref_lon=*/8.5417,
+                          /*ref_alt=*/408.0);
+  for (size_t i = 0; i < pose_priors.size(); ++i) {
+    pose_priors[i].position = wgs84_positions[i];
+    pose_priors[i].coordinate_system = PosePrior::CoordinateSystem::WGS84;
+    pose_priors[i].position_covariance = 1e-2 * Eigen::Matrix3d::Identity();
+  }
+
+  // The ENU origin is the first prior even if its image is not optimized.
+  scene.config.RemoveImage(pose_priors[0].corr_data_id.id);
+
+  // Perturb input reconstruction into an arbitrary unaligned frame.
+  Reconstruction reconstruction = scene.gt_reconstruction;
+  reconstruction.Transform(Sim3d(
+      0.25,
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.6, Eigen::Vector3d::UnitZ())),
+      Eigen::Vector3d(-10.0, 20.0, 5.0)));
+
+  PosePriorBundleAdjustmentOptions prior_options;
+  prior_options.alignment_ransac_options.random_seed = 0;
+  auto adjuster = CreatePosePriorBundleAdjuster(BundleAdjustmentOptions(),
+                                                prior_options,
+                                                scene.config,
+                                                pose_priors,
+                                                reconstruction);
+  ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+  EXPECT_THAT(scene.gt_reconstruction,
+              ReconstructionNear(reconstruction,
+                                 /*max_rotation_error_deg=*/0.1,
+                                 /*max_proj_center_error=*/0.05,
+                                 /*max_scale_error=*/std::nullopt,
+                                 /*num_obs_tolerance=*/0.02,
+                                 /*align=*/false));
+
+  // Mixed coordinate systems are rejected, even for priors of images that are
+  // not optimized.
+  pose_priors[0].coordinate_system = PosePrior::CoordinateSystem::CARTESIAN;
+  EXPECT_THAT(
+      [&]() {
+        CreatePosePriorBundleAdjuster(BundleAdjustmentOptions(),
+                                      prior_options,
+                                      scene.config,
+                                      pose_priors,
+                                      reconstruction);
+      },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("Inconsistent coordinate systems")));
 }
 
 TEST(PosePriorBundleAdjuster,
