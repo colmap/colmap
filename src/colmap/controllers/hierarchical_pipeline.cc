@@ -126,12 +126,6 @@ void HierarchicalPipeline::Run() {
   // Cluster scene graph
   //////////////////////////////////////////////////////////////////////////////
 
-  NodeHashMap<image_t, std::string> image_id_to_name;
-  image_id_to_name.reserve(database_cache_->NumImages());
-  for (const auto& [image_id, image] : database_cache_->Images()) {
-    image_id_to_name.emplace(image_id, image.Name());
-  }
-
   SceneClustering scene_clustering =
       SceneClustering::Create(options_.clustering_options, *database_cache_);
 
@@ -173,7 +167,7 @@ void HierarchicalPipeline::Run() {
 
   // Function to reconstruct one cluster using incremental mapping.
   auto ReconstructCluster =
-      [this, &image_id_to_name, num_threads_per_worker](
+      [this, num_threads_per_worker](
           const SceneClustering::Cluster& cluster,
           std::shared_ptr<ReconstructionManager> reconstruction_manager) {
         if (cluster.image_ids.empty()) {
@@ -187,10 +181,11 @@ void HierarchicalPipeline::Run() {
         incremental_options->init_num_trials = options_.init_num_trials;
         incremental_options->num_threads = num_threads_per_worker;
 
+        const DatabaseCache& database_cache = *database_cache_;
         FlatHashSet<std::string> cluster_image_names;
         cluster_image_names.reserve(cluster.image_ids.size());
         for (const image_t image_id : cluster.image_ids) {
-          cluster_image_names.insert(image_id_to_name.at(image_id));
+          cluster_image_names.insert(database_cache.Image(image_id).Name());
         }
 
         // Create a filtered database cache for this cluster.
@@ -199,7 +194,7 @@ void HierarchicalPipeline::Run() {
             static_cast<size_t>(options_.incremental_options.min_num_matches);
         cluster_cache_options.image_names = cluster_image_names;
         auto cluster_database_cache = DatabaseCache::CreateFromCache(
-            *database_cache_, cluster_cache_options);
+            database_cache, cluster_cache_options);
 
         IncrementalPipeline mapper(std::move(incremental_options),
                                    std::move(cluster_database_cache),
