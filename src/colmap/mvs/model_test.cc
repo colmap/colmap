@@ -2,8 +2,6 @@
 
 #include "colmap/mvs/model.h"
 
-#include "colmap/geometry/triangulation.h"
-#include "colmap/math/math.h"
 #include "colmap/scene/synthetic.h"
 #include "colmap/sensor/bitmap.h"
 #include "colmap/util/file.h"
@@ -198,19 +196,11 @@ TEST(Model, ComputeTriangulationAngles) {
   // Angles should be symmetric.
   EXPECT_FLOAT_EQ(angles[0].at(1), angles[1].at(0));
 
-  // Repeated observations and both pair orientations retain every sample.
-  model.points = {{0.5f, 0, 10, {1, 0, 1}},
-                  {0.75f, 0.5f, 3, {0, 1}},
-                  {-0.25f, 0.25f, 2, {1, 0}}};
-  const auto angle = [&model](const size_t point_idx) {
-    const auto& point = model.points[point_idx];
-    return static_cast<float>(CalculateTriangulationAngle(
-        Eigen::Vector3d::Zero(),
-        Eigen::Vector3d::UnitX(),
-        Eigen::Vector3d(point.x, point.y, point.z)));
-  };
-  std::vector<float> samples = {angle(0), angle(0), angle(1), angle(2)};
-  const float p75 = Percentile(samples, 75);
+  // The sorted samples are zero, zero, the midpoint angle, and a right angle.
+  model.points.push_back({2, 0, 0, {1, 0, 1}});
+  model.points.push_back({0.5f, 0.5f, 0, {1, 0}});
+  const float p75 =
+      0.75 * angles[0].at(1) + 0.25 * static_cast<float>(std::acos(0.0));
   EXPECT_EQ(model.ComputeTriangulationAngles(75),
             (std::vector<std::map<int, float>>{{{1, p75}}, {{0, p75}}}));
 }
