@@ -193,3 +193,35 @@ def test_run_perspective_raises_for_empty_input_dir(tmp_path: Path) -> None:
             output_dir / "database.db",
             output_dir / "sparse",
         )
+
+
+@pytest.mark.parametrize("output_subdir", ["output", "."])
+def test_run_perspective_skips_output_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output_subdir: str
+) -> None:
+    from . import panorama
+
+    input_dir = tmp_path / "panoramas"
+    (input_dir / "originals").mkdir(parents=True)
+    (input_dir / "originals" / "pano.png").touch()
+    output_dir = input_dir / output_subdir
+    for subdir in ("images", "masks", "sparse"):
+        (output_dir / subdir / "cam0").mkdir(parents=True)
+        (output_dir / subdir / "cam0" / "pano.png").touch()
+
+    captured: list[str] = []
+
+    def fake_render(pano_image_names: list[str], *_args: object) -> None:
+        captured.extend(pano_image_names)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(panorama, "render_perspective_images", fake_render)
+    with pytest.raises(RuntimeError, match="stop"):
+        run_perspective(
+            input_dir,
+            output_dir,
+            PanoramaReconstructionOptions(show_progress=False),
+            output_dir / "database.db",
+            output_dir / "sparse",
+        )
+    assert captured == ["originals/pano.png"]

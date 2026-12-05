@@ -2,6 +2,8 @@
 
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 
+#include "colmap/estimators/cost_functions/manifold.h"
+#include "colmap/geometry/gps.h"
 #include "colmap/geometry/rigid3_matchers.h"
 #include "colmap/geometry/sim3_matchers.h"
 #include "colmap/scene/database_sqlite.h"
@@ -9,9 +11,9 @@
 #include "colmap/scene/synthetic.h"
 #include "colmap/sensor/models.h"
 #include "colmap/util/cuda.h"
-#include "colmap/util/testing.h"
 
 #include <limits>
+#include <utility>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -85,6 +87,33 @@ inline const ceres::Solver::Summary& GetCeresSummary(
       dynamic_cast<const CeresBundleAdjustmentSummary*>(summary);
   CHECK_NOTNULL(ceres_summary);
   return ceres_summary->ceres_summary;
+}
+
+struct PosePriorScene {
+  Reconstruction gt_reconstruction;
+  BundleAdjustmentPriors priors;
+  BundleAdjustmentConfig config;
+};
+
+// Synthesizes a single-rig scene with position priors and a config containing
+// all registered images.
+PosePriorScene SynthesizePosePriorScene(int num_cameras_per_rig,
+                                        int num_frames_per_rig,
+                                        int num_points3D) {
+  PosePriorScene scene;
+  SyntheticDatasetOptions options;
+  options.num_rigs = 1;
+  options.num_cameras_per_rig = num_cameras_per_rig;
+  options.num_frames_per_rig = num_frames_per_rig;
+  options.num_points3D = num_points3D;
+  options.prior_position = true;
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  SynthesizeDataset(options, &scene.gt_reconstruction, database.get());
+  scene.priors.pose_priors = database->ReadAllPosePriors();
+  for (const image_t image_id : scene.gt_reconstruction.RegImageIds()) {
+    scene.config.AddImage(image_id);
+  }
+  return scene;
 }
 
 #ifdef COLMAP_CUDA_ENABLED
@@ -888,19 +917,11 @@ TEST(DefaultBundleAdjuster, FreeGaugeDampingFloorKeepsStepsValid) {
       0);
 }
 
-TEST(PosePriorBundleAdjuster, AlignmentRobustToOutliers) {
-  Reconstruction gt_reconstruction;
-  SyntheticDatasetOptions synthetic_options;
-  synthetic_options.num_rigs = 1;
-  synthetic_options.num_cameras_per_rig = 1;
-  synthetic_options.num_frames_per_rig = 7;
-  synthetic_options.num_points3D = 50;
-  synthetic_options.prior_position = true;
-  const auto database_path = CreateTestDir() / "database.db";
-  auto database = Database::Open(database_path);
-  SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+TEST(DefaultBundleAdjuster, PosePriorAlignmentRobustToOutliers) {
+  PosePriorScene scene = SynthesizePosePriorScene(
+      /*num_cameras_per_rig=*/1, /*num_frames_per_rig=*/7, /*num_points3D=*/50);
 
-  Reconstruction reconstruction = gt_reconstruction;
+  Reconstruction reconstruction = scene.gt_reconstruction;
 
   SyntheticNoiseOptions synthetic_noise_options;
   synthetic_noise_options.point3D_stddev = 0.2;
@@ -909,33 +930,24 @@ TEST(PosePriorBundleAdjuster, AlignmentRobustToOutliers) {
   synthetic_noise_options.prior_position_stddev = 0.05;
   SynthesizeNoise(synthetic_noise_options, &reconstruction);
 
-  std::vector<PosePrior> pose_priors = database->ReadAllPosePriors();
+  std::vector<PosePrior>& pose_priors = scene.priors.pose_priors;
   // Add 2 outlier priors with very large covariance
   pose_priors.at(0).position += Eigen::Vector3d::Constant(10);
   pose_priors.at(0).position_covariance = Eigen::Matrix3d::Identity() * 1e6;
   pose_priors.at(1).position += Eigen::Vector3d::Constant(1);
   pose_priors.at(1).position_covariance = Eigen::Matrix3d::Identity() * 1e2;
 
-  PosePriorBundleAdjustmentOptions prior_ba_options;
-  prior_ba_options.alignment_ransac_options.random_seed = 0;
-  prior_ba_options.alignment_ransac_options.max_error = 0.0;
-
   BundleAdjustmentOptions ba_options;
-  BundleAdjustmentConfig ba_config;
+  ba_options.pose_prior.use_position = true;
+  ba_options.pose_prior.position_alignment_ransac.random_seed = 0;
+  ba_options.pose_prior.position_alignment_ransac.max_error = 0.0;
 
-  for (const frame_t frame_id : reconstruction.RegFrameIds()) {
-    const Frame& frame = reconstruction.Frame(frame_id);
-    for (const data_t& data_id : frame.ImageIds()) {
-      ba_config.AddImage(data_id.id);
-    }
-  }
-
-  auto adjuster = CreatePosePriorBundleAdjuster(
-      ba_options, prior_ba_options, ba_config, pose_priors, reconstruction);
+  auto adjuster = CreateDefaultBundleAdjuster(
+      ba_options, scene.config, reconstruction, scene.priors);
   auto summary = adjuster->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
 
-  EXPECT_THAT(gt_reconstruction,
+  EXPECT_THAT(scene.gt_reconstruction,
               ReconstructionNear(reconstruction,
                                  /*max_rotation_error_deg=*/0.1,
                                  /*max_proj_center_error=*/0.1,
@@ -943,19 +955,11 @@ TEST(PosePriorBundleAdjuster, AlignmentRobustToOutliers) {
                                  /*num_obs_tolerance=*/0.02));
 }
 
-TEST(PosePriorBundleAdjuster, InsufficientPriorsIgnored) {
-  Reconstruction gt_reconstruction;
-  SyntheticDatasetOptions synthetic_options;
-  synthetic_options.num_rigs = 1;
-  synthetic_options.num_cameras_per_rig = 1;
-  synthetic_options.num_frames_per_rig = 5;
-  synthetic_options.num_points3D = 50;
-  synthetic_options.prior_position = true;
-  const auto database_path = CreateTestDir() / "database.db";
-  auto database = Database::Open(database_path);
-  SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+TEST(DefaultBundleAdjuster, PosePriorDisabledOrInsufficientPriorsIgnored) {
+  PosePriorScene scene = SynthesizePosePriorScene(
+      /*num_cameras_per_rig=*/1, /*num_frames_per_rig=*/5, /*num_points3D=*/50);
 
-  Reconstruction noisy_reconstruction = gt_reconstruction;
+  Reconstruction noisy_reconstruction = scene.gt_reconstruction;
   SyntheticNoiseOptions synthetic_noise_options;
   synthetic_noise_options.point2D_stddev = 0.5;
   synthetic_noise_options.point3D_stddev = 0.1;
@@ -963,38 +967,38 @@ TEST(PosePriorBundleAdjuster, InsufficientPriorsIgnored) {
   synthetic_noise_options.rig_from_world_translation_stddev = 0.1;
   SynthesizeNoise(synthetic_noise_options, &noisy_reconstruction);
 
-  BundleAdjustmentConfig config;
-  for (const image_t image_id : noisy_reconstruction.RegImageIds()) {
-    config.AddImage(image_id);
-  }
-
   Reconstruction plain_reconstruction = noisy_reconstruction;
   auto plain_adjuster = CreateDefaultCeresBundleAdjuster(
-      BundleAdjustmentOptions(), config, plain_reconstruction);
+      BundleAdjustmentOptions(), scene.config, plain_reconstruction);
   const int expected_num_residuals =
       plain_adjuster->Problem()->NumResidualBlocks();
   ASSERT_TRUE(plain_adjuster->Solve()->IsSolutionUsable());
 
   // Case 1: fewer than 3 priors (< 3 required for Sim3 alignment).
-  std::vector<PosePrior> two_priors = database->ReadAllPosePriors();
-  two_priors.resize(2);
+  BundleAdjustmentPriors two_priors = scene.priors;
+  two_priors.pose_priors.resize(2);
 
   // Case 2: >= 3 priors whose Sim3 alignment fails (coincident prior
   // positions).
-  std::vector<PosePrior> unalignable_priors = database->ReadAllPosePriors();
-  for (PosePrior& prior : unalignable_priors) {
+  BundleAdjustmentPriors unalignable_priors = scene.priors;
+  for (PosePrior& prior : unalignable_priors.pose_priors) {
     prior.position = Eigen::Vector3d::Zero();
   }
 
-  for (const auto& priors : {two_priors, unalignable_priors}) {
-    Reconstruction reconstruction = noisy_reconstruction;
-    auto adjuster =
-        CreatePosePriorCeresBundleAdjuster(BundleAdjustmentOptions(),
-                                           PosePriorBundleAdjustmentOptions(),
-                                           config,
-                                           priors,
-                                           reconstruction);
+  BundleAdjustmentOptions enabled_options;
+  enabled_options.pose_prior.use_position = true;
 
+  // Case 3: usable priors that are not enabled in the options.
+  const std::vector<std::pair<BundleAdjustmentOptions, BundleAdjustmentPriors>>
+      cases = {{enabled_options, two_priors},
+               {enabled_options, unalignable_priors},
+               {BundleAdjustmentOptions(), scene.priors}};
+  for (const auto& [ba_options, priors] : cases) {
+    Reconstruction reconstruction = noisy_reconstruction;
+    auto adjuster = CreateDefaultCeresBundleAdjuster(
+        ba_options, scene.config, reconstruction, priors);
+
+    EXPECT_FALSE(adjuster->NormalizedFromMetric().has_value());
     EXPECT_EQ(adjuster->Problem()->NumResidualBlocks(), expected_num_residuals);
     ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
     EXPECT_THAT(plain_reconstruction,
@@ -1003,7 +1007,7 @@ TEST(PosePriorBundleAdjuster, InsufficientPriorsIgnored) {
                                    /*max_proj_center_error=*/1e-5,
                                    /*max_scale_error=*/1e-5,
                                    /*num_obs_tolerance=*/0.0));
-    EXPECT_THAT(gt_reconstruction,
+    EXPECT_THAT(scene.gt_reconstruction,
                 ReconstructionNear(reconstruction,
                                    /*max_rotation_error_deg=*/0.1,
                                    /*max_proj_center_error=*/0.1,
@@ -1012,46 +1016,30 @@ TEST(PosePriorBundleAdjuster, InsufficientPriorsIgnored) {
   }
 }
 
-TEST(PosePriorBundleAdjuster, MissingPositionCov) {
-  Reconstruction gt_reconstruction;
-  SyntheticDatasetOptions synthetic_options;
-  synthetic_options.num_rigs = 1;
-  synthetic_options.num_cameras_per_rig = 1;
-  synthetic_options.num_frames_per_rig = 7;
-  synthetic_options.num_points3D = 100;
-  synthetic_options.prior_position = true;
-  const auto database_path = CreateTestDir() / "database.db";
-  auto database = Database::Open(database_path);
-  SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+TEST(DefaultBundleAdjuster, PosePriorMissingPositionCov) {
+  PosePriorScene scene = SynthesizePosePriorScene(/*num_cameras_per_rig=*/1,
+                                                  /*num_frames_per_rig=*/7,
+                                                  /*num_points3D=*/100);
 
-  Reconstruction reconstruction = gt_reconstruction;
+  Reconstruction reconstruction = scene.gt_reconstruction;
 
-  std::vector<PosePrior> pose_priors = database->ReadAllPosePriors();
+  std::vector<PosePrior>& pose_priors = scene.priors.pose_priors;
   for (PosePrior& pose_prior : pose_priors) {
     EXPECT_FALSE(pose_prior.HasPositionCov());
   }
 
-  PosePriorBundleAdjustmentOptions prior_ba_options;
-  prior_ba_options.alignment_ransac_options.random_seed = 0;
-  prior_ba_options.ceres->prior_position_loss_function_type =
+  BundleAdjustmentOptions ba_options;
+  ba_options.pose_prior.use_position = true;
+  ba_options.pose_prior.position_alignment_ransac.random_seed = 0;
+  ba_options.ceres->prior_position_loss_function_type =
       CeresLossFunctionType::CAUCHY;
 
-  BundleAdjustmentOptions ba_options;
-  BundleAdjustmentConfig ba_config;
-
-  for (const frame_t frame_id : reconstruction.RegFrameIds()) {
-    const Frame& frame = reconstruction.Frame(frame_id);
-    for (const data_t& data_id : frame.ImageIds()) {
-      ba_config.AddImage(data_id.id);
-    }
-  }
-
-  auto adjuster = CreatePosePriorBundleAdjuster(
-      ba_options, prior_ba_options, ba_config, pose_priors, reconstruction);
+  auto adjuster = CreateDefaultBundleAdjuster(
+      ba_options, scene.config, reconstruction, scene.priors);
   auto summary = adjuster->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
 
-  EXPECT_THAT(gt_reconstruction,
+  EXPECT_THAT(scene.gt_reconstruction,
               ReconstructionNear(reconstruction,
                                  /*max_rotation_error_deg=*/0.1,
                                  /*max_proj_center_error=*/0.1,
@@ -1059,36 +1047,22 @@ TEST(PosePriorBundleAdjuster, MissingPositionCov) {
                                  /*num_obs_tolerance=*/0.02));
 }
 
-TEST(PosePriorBundleAdjuster, ConstantSensorFromRigWithMissingPositionCov) {
-  Reconstruction reconstruction;
-  SyntheticDatasetOptions synthetic_options;
-  synthetic_options.num_rigs = 1;
-  synthetic_options.num_cameras_per_rig = 2;
-  synthetic_options.num_frames_per_rig = 3;
-  synthetic_options.num_points3D = 50;
-  synthetic_options.prior_position = true;
-  const auto database_path = CreateTestDir() / "database.db";
-  auto database = Database::Open(database_path);
-  SynthesizeDataset(synthetic_options, &reconstruction, database.get());
+TEST(DefaultBundleAdjuster,
+     PosePriorConstantSensorFromRigWithMissingPositionCov) {
+  PosePriorScene scene = SynthesizePosePriorScene(
+      /*num_cameras_per_rig=*/2, /*num_frames_per_rig=*/3, /*num_points3D=*/50);
+  Reconstruction& reconstruction = scene.gt_reconstruction;
 
-  std::vector<PosePrior> pose_priors = database->ReadAllPosePriors();
+  std::vector<PosePrior>& pose_priors = scene.priors.pose_priors;
   for (const PosePrior& pose_prior : pose_priors) {
     EXPECT_FALSE(pose_prior.HasPositionCov());
   }
 
   BundleAdjustmentOptions ba_options;
+  ba_options.pose_prior.use_position = true;
   ba_options.refine_sensor_from_rig = false;
-  BundleAdjustmentConfig ba_config;
-  for (const image_t image_id : reconstruction.RegImageIds()) {
-    ba_config.AddImage(image_id);
-  }
-
-  auto adjuster =
-      CreatePosePriorBundleAdjuster(ba_options,
-                                    PosePriorBundleAdjustmentOptions(),
-                                    ba_config,
-                                    std::move(pose_priors),
-                                    reconstruction);
+  auto adjuster = CreateDefaultBundleAdjuster(
+      ba_options, scene.config, reconstruction, scene.priors);
   ceres::Problem& problem = GetCeresProblem(*adjuster);
 
   for (auto& [_, rig] : reconstruction.Rigs()) {
@@ -1101,19 +1075,12 @@ TEST(PosePriorBundleAdjuster, ConstantSensorFromRigWithMissingPositionCov) {
   }
 }
 
-TEST(PosePriorBundleAdjuster, OptimizationRobustToOutliers) {
-  Reconstruction gt_reconstruction;
-  SyntheticDatasetOptions synthetic_options;
-  synthetic_options.num_rigs = 1;
-  synthetic_options.num_cameras_per_rig = 1;
-  synthetic_options.num_frames_per_rig = 7;
-  synthetic_options.num_points3D = 100;
-  synthetic_options.prior_position = true;
-  const auto database_path = CreateTestDir() / "database.db";
-  auto database = Database::Open(database_path);
-  SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+TEST(DefaultBundleAdjuster, PosePriorOptimizationRobustToOutliers) {
+  PosePriorScene scene = SynthesizePosePriorScene(/*num_cameras_per_rig=*/1,
+                                                  /*num_frames_per_rig=*/7,
+                                                  /*num_points3D=*/100);
 
-  Reconstruction reconstruction = gt_reconstruction;
+  Reconstruction reconstruction = scene.gt_reconstruction;
 
   SyntheticNoiseOptions synthetic_noise_options;
   synthetic_noise_options.point3D_stddev = 0.2;
@@ -1122,34 +1089,25 @@ TEST(PosePriorBundleAdjuster, OptimizationRobustToOutliers) {
   synthetic_noise_options.prior_position_stddev = 0.05;
   SynthesizeNoise(synthetic_noise_options, &reconstruction);
 
-  std::vector<PosePrior> pose_priors = database->ReadAllPosePriors();
+  std::vector<PosePrior>& pose_priors = scene.priors.pose_priors;
   // Add 2 confident but wrong priors.
   pose_priors[0].position_covariance = Eigen::Matrix3d::Identity() * 0.01;
   pose_priors[0].position += Eigen::Vector3d::Constant(10);
   pose_priors[1].position_covariance = Eigen::Matrix3d::Identity() * 1.01;
   pose_priors[1].position += Eigen::Vector3d::Constant(10);
 
-  PosePriorBundleAdjustmentOptions prior_ba_options;
-  prior_ba_options.alignment_ransac_options.random_seed = 0;
-  prior_ba_options.ceres->prior_position_loss_function_type =
+  BundleAdjustmentOptions ba_options;
+  ba_options.pose_prior.use_position = true;
+  ba_options.pose_prior.position_alignment_ransac.random_seed = 0;
+  ba_options.ceres->prior_position_loss_function_type =
       CeresLossFunctionType::CAUCHY;
 
-  BundleAdjustmentOptions ba_options;
-  BundleAdjustmentConfig ba_config;
-
-  for (const frame_t frame_id : reconstruction.RegFrameIds()) {
-    const Frame& frame = reconstruction.Frame(frame_id);
-    for (const data_t& data_id : frame.ImageIds()) {
-      ba_config.AddImage(data_id.id);
-    }
-  }
-
-  auto adjuster = CreatePosePriorBundleAdjuster(
-      ba_options, prior_ba_options, ba_config, pose_priors, reconstruction);
+  auto adjuster = CreateDefaultBundleAdjuster(
+      ba_options, scene.config, reconstruction, scene.priors);
   auto summary = adjuster->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
 
-  EXPECT_THAT(gt_reconstruction,
+  EXPECT_THAT(scene.gt_reconstruction,
               ReconstructionNear(reconstruction,
                                  /*max_rotation_error_deg=*/0.1,
                                  /*max_proj_center_error=*/0.1,
@@ -1157,43 +1115,33 @@ TEST(PosePriorBundleAdjuster, OptimizationRobustToOutliers) {
                                  /*num_obs_tolerance=*/0.02));
 }
 
-TEST(CeresPosePriorBundleAdjustmentOptions, CheckGemanMcClure) {
-  CeresPosePriorBundleAdjustmentOptions options;
-  options.prior_position_loss_function_type =
-      CeresLossFunctionType::GEMAN_MCCLURE;
-  options.prior_position_loss_scale = 1.0;
-  EXPECT_TRUE(options.Check());
-  for (const double bad_scale :
-       {0.0, 1e-200, 1e200, std::numeric_limits<double>::infinity()}) {
-    options.prior_position_loss_scale = bad_scale;
-    EXPECT_FALSE(options.Check());
-  }
+TEST(CeresBundleAdjustmentOptions, CheckPriorPositionGemanMcClure) {
+  const auto check = [](auto options) {
+    options.prior_position_loss_function_type =
+        CeresLossFunctionType::GEMAN_MCCLURE;
+    options.prior_position_loss_scale = 1.0;
+    EXPECT_TRUE(options.Check());
+    for (const double bad_scale :
+         {0.0, 1e-200, 1e200, std::numeric_limits<double>::infinity()}) {
+      options.prior_position_loss_scale = bad_scale;
+      EXPECT_FALSE(options.Check());
+    }
+  };
+  check(CeresBundleAdjustmentOptions());
+  check(CeresPosePriorBundleAdjustmentOptions());
 }
 
-TEST(PosePriorBundleAdjuster, ConstantPosesSkipAlignment) {
-  Reconstruction gt_reconstruction;
-  SyntheticDatasetOptions synthetic_options;
-  synthetic_options.num_rigs = 1;
-  synthetic_options.num_cameras_per_rig = 2;
-  synthetic_options.num_frames_per_rig = 4;
-  synthetic_options.num_points3D = 50;
-  synthetic_options.prior_position = true;
-  auto database = Database::Open(kInMemorySqliteDatabasePath);
-  SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
-  const std::vector<PosePrior> pose_priors = database->ReadAllPosePriors();
+TEST(DefaultBundleAdjuster, PosePriorConstantPosesSkipAlignment) {
+  PosePriorScene scene = SynthesizePosePriorScene(
+      /*num_cameras_per_rig=*/2, /*num_frames_per_rig=*/4, /*num_points3D=*/50);
 
   // Start in a frame far from the priors so an unwanted Sim3d alignment is
   // clearly detectable.
-  Reconstruction shifted_reconstruction = gt_reconstruction;
+  Reconstruction shifted_reconstruction = scene.gt_reconstruction;
   shifted_reconstruction.Transform(Sim3d(
       2.5,
       Eigen::Quaterniond(Eigen::AngleAxisd(0.4, Eigen::Vector3d::UnitZ())),
       Eigen::Vector3d(10.0, -5.0, 2.0)));
-
-  BundleAdjustmentConfig base_config;
-  for (const image_t image_id : shifted_reconstruction.RegImageIds()) {
-    base_config.AddImage(image_id);
-  }
 
   struct TestCase {
     const char* name;
@@ -1215,17 +1163,17 @@ TEST(PosePriorBundleAdjuster, ConstantPosesSkipAlignment) {
     ba_options.constant_rig_from_world_rotation =
         tc.constant_rig_from_world_rotation;
     ba_options.refine_sensor_from_rig = true;
-    BundleAdjustmentConfig ba_config = base_config;
+    ba_options.pose_prior.use_position = true;
+    ba_options.pose_prior.position_alignment_ransac.random_seed = 0;
+    BundleAdjustmentConfig ba_config = scene.config;
     if (tc.all_frames_constant) {
       for (const frame_t frame_id : reconstruction.RegFrameIds()) {
         ba_config.SetConstantRigFromWorldPose(frame_id);
       }
     }
 
-    PosePriorBundleAdjustmentOptions prior_options;
-    prior_options.alignment_ransac_options.random_seed = 0;
-    auto adjuster = CreatePosePriorBundleAdjuster(
-        ba_options, prior_options, ba_config, pose_priors, reconstruction);
+    auto adjuster = CreateDefaultBundleAdjuster(
+        ba_options, ba_config, reconstruction, scene.priors);
     ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
 
     for (const frame_t frame_id : reconstruction.RegFrameIds()) {
@@ -1247,30 +1195,328 @@ TEST(PosePriorBundleAdjuster, ConstantPosesSkipAlignment) {
   }
 }
 
-TEST(PosePriorBundleAdjuster,
-     MetricNormalizationPreservesMetricFrameOutsideSolve) {
-  Reconstruction gt_reconstruction;
-  SyntheticDatasetOptions synthetic_options;
-  synthetic_options.num_rigs = 1;
-  synthetic_options.num_cameras_per_rig = 1;
-  synthetic_options.num_frames_per_rig = 5;
-  synthetic_options.num_points3D = 60;
-  synthetic_options.prior_position = true;
-  auto database = Database::Open(kInMemorySqliteDatabasePath);
-  SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
-  std::vector<PosePrior> pose_priors = database->ReadAllPosePriors();
+TEST(DefaultBundleAdjuster, PosePriorOnRigCameraWithoutVisualObservations) {
+  PosePriorScene scene = SynthesizePosePriorScene(/*num_cameras_per_rig=*/2,
+                                                  /*num_frames_per_rig=*/5,
+                                                  /*num_points3D=*/60);
 
-  BundleAdjustmentConfig ba_config;
-  for (const image_t image_id : gt_reconstruction.RegImageIds()) {
-    ba_config.AddImage(image_id);
+  // Strip all 3D point observations from the non-reference camera while
+  // keeping position priors only on that camera, verifying that priors on a
+  // camera with zero visual tracks are still retained and parameterized.
+  FlatHashSet<image_t> non_ref_image_ids;
+  for (const image_t image_id : scene.gt_reconstruction.RegImageIds()) {
+    Image& image = scene.gt_reconstruction.Image(image_id);
+    if (!image.IsRefInFrame()) {
+      non_ref_image_ids.insert(image_id);
+      for (point2D_t j = 0; j < image.NumPoints2D(); ++j) {
+        if (image.Point2D(j).HasPoint3D()) {
+          scene.gt_reconstruction.DeleteObservation(image_id, j);
+        }
+      }
+    }
   }
+  ASSERT_EQ(non_ref_image_ids.size(), 5);
+  Reconstruction reconstruction = scene.gt_reconstruction;
+  SyntheticNoiseOptions noise_options;
+  noise_options.point3D_stddev = 0.01;
+  noise_options.rig_from_world_rotation_stddev = 0.1;
+  noise_options.rig_from_world_translation_stddev = 0.005;
+  SynthesizeNoise(noise_options, &reconstruction);
+
+  BundleAdjustmentPriors priors;
+  for (PosePrior& prior : scene.priors.pose_priors) {
+    if (non_ref_image_ids.contains(prior.corr_data_id.id)) {
+      prior.position_covariance = 1e-4 * Eigen::Matrix3d::Identity();
+      priors.pose_priors.push_back(prior);
+    }
+  }
+  ASSERT_EQ(priors.pose_priors.size(), 5);
+
+  reconstruction.Transform(Sim3d(
+      2.5,
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.3, Eigen::Vector3d::UnitZ())),
+      Eigen::Vector3d(10.0, -5.0, 2.0)));
+
+  BundleAdjustmentOptions ba_options;
+  ba_options.refine_sensor_from_rig = false;
+  Reconstruction plain_reconstruction = reconstruction;
+  const int plain_num_residuals =
+      CreateDefaultCeresBundleAdjuster(
+          ba_options, scene.config, plain_reconstruction)
+          ->Problem()
+          ->NumResidualBlocks();
+
+  ba_options.pose_prior.use_position = true;
+  ba_options.pose_prior.position_alignment_ransac.random_seed = 0;
+
+  // The sensor_from_rig is only constrained by the priors but is parameterized:
+  // constant if not refined and on the SE(3) manifold otherwise.
+  for (const bool refine_sensor_from_rig : {false, true}) {
+    BundleAdjustmentOptions options = ba_options;
+    options.refine_sensor_from_rig = refine_sensor_from_rig;
+    Reconstruction copy = reconstruction;
+    auto copy_adjuster =
+        CreateDefaultCeresBundleAdjuster(options, scene.config, copy, priors);
+    const ceres::Problem& problem = *copy_adjuster->Problem();
+    const double* sensor_from_rig = copy.Rigs()
+                                        .begin()
+                                        ->second.NonRefSensors()
+                                        .begin()
+                                        ->second->params.data();
+    ASSERT_TRUE(problem.HasParameterBlock(sensor_from_rig));
+    EXPECT_EQ(problem.IsParameterBlockConstant(sensor_from_rig),
+              !refine_sensor_from_rig);
+    if (refine_sensor_from_rig) {
+      EXPECT_EQ(ParameterBlockTangentSize(problem, sensor_from_rig), 6);
+    }
+  }
+
+  auto adjuster = CreateDefaultCeresBundleAdjuster(
+      ba_options, scene.config, reconstruction, priors);
+  EXPECT_EQ(adjuster->Problem()->NumResidualBlocks(), plain_num_residuals + 5);
+  ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+  EXPECT_THAT(scene.gt_reconstruction,
+              ReconstructionNear(reconstruction,
+                                 /*max_rotation_error_deg=*/0.05,
+                                 /*max_proj_center_error=*/0.05,
+                                 /*max_scale_error=*/std::nullopt,
+                                 /*num_obs_tolerance=*/0.02,
+                                 /*align=*/false));
+}
+
+TEST(DefaultBundleAdjuster, PosePriorMixedConstantPoses) {
+  PosePriorScene scene = SynthesizePosePriorScene(
+      /*num_cameras_per_rig=*/2, /*num_frames_per_rig=*/6, /*num_points3D=*/60);
+
+  const std::vector<frame_t> reg_frame_ids =
+      scene.gt_reconstruction.RegFrameIds();
+  ASSERT_EQ(reg_frame_ids.size(), 6);
+  const std::vector<frame_t> constant_frame_ids(reg_frame_ids.begin(),
+                                                reg_frame_ids.end() - 1);
+
+  for (PosePrior& prior : scene.priors.pose_priors) {
+    prior.position_covariance = 1e-2 * Eigen::Matrix3d::Identity();
+  }
+
+  // With a mix of constant and variable frames (e.g. fix_existing_frames),
+  // constant frames participate in Sim3d alignment while keeping their relative
+  // pose rigid, and prior residuals are added only on the variable frames.
+  Reconstruction reconstruction = scene.gt_reconstruction;
+  SyntheticNoiseOptions noise_options;
+  noise_options.point3D_stddev = 0.05;
+  noise_options.rig_from_world_rotation_stddev = 0.3;
+  noise_options.rig_from_world_translation_stddev = 0.02;
+  SynthesizeNoise(noise_options, &reconstruction);
+  BundleAdjustmentConfig mixed_config = scene.config;
+  for (const frame_t frame_id : constant_frame_ids) {
+    reconstruction.Frame(frame_id).SetRigFromWorld(
+        scene.gt_reconstruction.Frame(frame_id).RigFromWorld());
+    mixed_config.SetConstantRigFromWorldPose(frame_id);
+  }
+  reconstruction.Transform(Sim3d(
+      2.5,
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.4, Eigen::Vector3d::UnitZ())),
+      Eigen::Vector3d(10.0, -5.0, 2.0)));
+
+  BundleAdjustmentOptions ba_options;
+  ba_options.refine_sensor_from_rig = false;
+  Reconstruction plain_reconstruction = reconstruction;
+  const int plain_num_residuals =
+      CreateDefaultCeresBundleAdjuster(
+          ba_options, mixed_config, plain_reconstruction)
+          ->Problem()
+          ->NumResidualBlocks();
+
+  ba_options.pose_prior.use_position = true;
+  ba_options.pose_prior.position_alignment_ransac.random_seed = 0;
+  auto adjuster = CreateDefaultCeresBundleAdjuster(
+      ba_options, mixed_config, reconstruction, scene.priors);
+  // The 2 priors of the variable frame are too few for the alignment, so it
+  // must also use the priors of the constant frames.
+  EXPECT_TRUE(adjuster->NormalizedFromMetric().has_value());
+  // 2 cameras in the variable frame.
+  EXPECT_EQ(adjuster->Problem()->NumResidualBlocks(), plain_num_residuals + 2);
+
+  const Reconstruction aligned_reconstruction = reconstruction;
+  ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+  for (const frame_t frame_id : constant_frame_ids) {
+    EXPECT_THAT(
+        reconstruction.Frame(frame_id).RigFromWorld(),
+        Rigid3dNear(aligned_reconstruction.Frame(frame_id).RigFromWorld(),
+                    kConstantPoseVarEps,
+                    kConstantPoseVarEps));
+  }
+  EXPECT_THAT(scene.gt_reconstruction,
+              ReconstructionNear(reconstruction,
+                                 /*max_rotation_error_deg=*/0.5,
+                                 /*max_proj_center_error=*/0.08,
+                                 /*max_scale_error=*/std::nullopt,
+                                 /*num_obs_tolerance=*/0.02,
+                                 /*align=*/false));
+}
+
+TEST(DefaultBundleAdjuster, PosePriorDuplicatePriorsThrow) {
+  PosePriorScene scene = SynthesizePosePriorScene(
+      /*num_cameras_per_rig=*/1, /*num_frames_per_rig=*/3, /*num_points3D=*/20);
+  scene.priors.pose_priors.push_back(scene.priors.pose_priors.back());
+  BundleAdjustmentOptions ba_options;
+  ba_options.pose_prior.use_position = true;
+  EXPECT_THAT(
+      [&]() {
+        CreateDefaultBundleAdjuster(
+            ba_options, scene.config, scene.gt_reconstruction, scene.priors);
+      },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("Duplicate pose prior")));
+}
+
+TEST(DefaultBundleAdjuster, PosePriorWGS84ConvertedToENU) {
+  PosePriorScene scene = SynthesizePosePriorScene(
+      /*num_cameras_per_rig=*/1, /*num_frames_per_rig=*/6, /*num_points3D=*/80);
+  std::vector<PosePrior>& pose_priors = scene.priors.pose_priors;
+
+  // Express the ground truth in the ENU frame anchored at the first prior and
+  // the priors in WGS84.
+  const Eigen::Vector3d origin_shift = -pose_priors[0].position;
+  scene.gt_reconstruction.Transform(
+      Sim3d(1.0, Eigen::Quaterniond::Identity(), origin_shift));
+  std::vector<Eigen::Vector3d> enu_positions;
+  enu_positions.reserve(pose_priors.size());
+  for (const PosePrior& prior : pose_priors) {
+    enu_positions.push_back(prior.position + origin_shift);
+  }
+  const std::vector<Eigen::Vector3d> wgs84_positions =
+      GPSTransform(GPSTransform::Ellipsoid::WGS84)
+          .ENUToEllipsoid(enu_positions,
+                          /*ref_lat=*/47.3769,
+                          /*ref_lon=*/8.5417,
+                          /*ref_alt=*/408.0);
+  for (size_t i = 0; i < pose_priors.size(); ++i) {
+    pose_priors[i].position = wgs84_positions[i];
+    pose_priors[i].coordinate_system = PosePrior::CoordinateSystem::WGS84;
+    pose_priors[i].position_covariance = 1e-2 * Eigen::Matrix3d::Identity();
+  }
+
+  // The ENU origin is the first prior even if its image is not optimized.
+  scene.config.RemoveImage(pose_priors[0].corr_data_id.id);
+
+  // Perturb input reconstruction into an arbitrary unaligned frame.
+  Reconstruction reconstruction = scene.gt_reconstruction;
+  reconstruction.Transform(Sim3d(
+      0.25,
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.6, Eigen::Vector3d::UnitZ())),
+      Eigen::Vector3d(-10.0, 20.0, 5.0)));
+
+  BundleAdjustmentOptions ba_options;
+  ba_options.pose_prior.use_position = true;
+  ba_options.pose_prior.position_alignment_ransac.random_seed = 0;
+  auto adjuster = CreateDefaultBundleAdjuster(
+      ba_options, scene.config, reconstruction, scene.priors);
+  ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+  EXPECT_THAT(scene.gt_reconstruction,
+              ReconstructionNear(reconstruction,
+                                 /*max_rotation_error_deg=*/0.1,
+                                 /*max_proj_center_error=*/0.05,
+                                 /*max_scale_error=*/std::nullopt,
+                                 /*num_obs_tolerance=*/0.02,
+                                 /*align=*/false));
+
+  // Mixed coordinate systems are rejected, even for priors of images that are
+  // not optimized.
+  pose_priors[0].coordinate_system = PosePrior::CoordinateSystem::CARTESIAN;
+  EXPECT_THAT(
+      [&]() {
+        CreateDefaultBundleAdjuster(
+            ba_options, scene.config, reconstruction, scene.priors);
+      },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("Inconsistent coordinate systems")));
+}
+
+TEST(DefaultBundleAdjuster, PosePriorOverwriteCovarianceAndAnisotropicStddev) {
+  PosePriorScene scene = SynthesizePosePriorScene(/*num_cameras_per_rig=*/1,
+                                                  /*num_frames_per_rig=*/6,
+                                                  /*num_points3D=*/80);
+
+  // Corrupt the Z coordinate of the priors and give them bogus covariances.
+  // Overwriting the covariances with an anisotropic stddev (tight XY, loose Z)
+  // must still recover XY.
+  const Eigen::Matrix3d bogus_cov = 1e8 * Eigen::Matrix3d::Identity();
+  for (size_t i = 0; i < scene.priors.pose_priors.size(); ++i) {
+    scene.priors.pose_priors[i].position.z() += (i % 2 == 0 ? 5.0 : -5.0);
+    scene.priors.pose_priors[i].position_covariance = bogus_cov;
+  }
+
+  Reconstruction reconstruction = scene.gt_reconstruction;
+  SyntheticNoiseOptions noise_options;
+  noise_options.point3D_stddev = 0.01;
+  noise_options.rig_from_world_rotation_stddev = 0.1;
+  noise_options.rig_from_world_translation_stddev = 0.005;
+  SynthesizeNoise(noise_options, &reconstruction);
+
+  BundleAdjustmentOptions ba_options;
+  ba_options.pose_prior.use_position = true;
+  ba_options.pose_prior.overwrite_position_covariance = true;
+  ba_options.pose_prior.position_stddev = Eigen::Vector3d(0.02, 0.02, 100.0);
+  ba_options.pose_prior.position_alignment_ransac.random_seed = 0;
+
+  auto adjuster = CreateDefaultBundleAdjuster(
+      ba_options, scene.config, reconstruction, scene.priors);
+  ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+
+  for (const image_t image_id : scene.gt_reconstruction.RegImageIds()) {
+    const Eigen::Vector3d gt_center =
+        scene.gt_reconstruction.Image(image_id).ProjectionCenter();
+    const Eigen::Vector3d est_center =
+        reconstruction.Image(image_id).ProjectionCenter();
+    EXPECT_LT((gt_center.head<2>() - est_center.head<2>()).norm(), 0.05);
+  }
+}
+
+TEST(DefaultBundleAdjuster, DeprecatedPosePriorBundleAdjusterShim) {
+  PosePriorScene scene = SynthesizePosePriorScene(
+      /*num_cameras_per_rig=*/1, /*num_frames_per_rig=*/5, /*num_points3D=*/60);
+
+  PosePriorBundleAdjustmentOptions prior_options;
+  prior_options.prior_position_fallback_stddev = 2.5;
+  prior_options.alignment_ransac_options.max_error = 3.0;
+  prior_options.alignment_ransac_options.random_seed = 0;
+  prior_options.ceres->prior_position_loss_function_type =
+      CeresLossFunctionType::CAUCHY;
+  prior_options.ceres->prior_position_loss_scale = 1.5;
+
+  auto adjuster = CreatePosePriorBundleAdjuster(BundleAdjustmentOptions(),
+                                                prior_options,
+                                                scene.config,
+                                                scene.priors.pose_priors,
+                                                scene.gt_reconstruction);
+  EXPECT_TRUE(dynamic_cast<CeresBundleAdjuster&>(*adjuster)
+                  .NormalizedFromMetric()
+                  .has_value());
+  const BundleAdjustmentOptions& forwarded = adjuster->Options();
+  EXPECT_TRUE(forwarded.pose_prior.use_position);
+  EXPECT_EQ(forwarded.pose_prior.position_stddev,
+            Eigen::Vector3d::Constant(2.5));
+  EXPECT_DOUBLE_EQ(forwarded.pose_prior.position_alignment_ransac.max_error,
+                   3.0);
+  ASSERT_TRUE(forwarded.ceres);
+  EXPECT_EQ(forwarded.ceres->prior_position_loss_function_type,
+            CeresLossFunctionType::CAUCHY);
+  EXPECT_DOUBLE_EQ(forwarded.ceres->prior_position_loss_scale, 1.5);
+}
+
+TEST(DefaultBundleAdjuster,
+     MetricNormalizationPreservesMetricFrameOutsideSolve) {
+  PosePriorScene scene = SynthesizePosePriorScene(
+      /*num_cameras_per_rig=*/1, /*num_frames_per_rig=*/5, /*num_points3D=*/60);
+  std::vector<PosePrior>& pose_priors = scene.priors.pose_priors;
 
   // Offset and scale ground-truth metric scene away from the origin so leaving
   // the reconstruction centered would fail non-aligned metric comparisons.
   const Sim3d metric_from_synth(50.0,
                                 Eigen::Quaterniond::Identity(),
                                 Eigen::Vector3d(100.0, -200.0, 30.0));
-  gt_reconstruction.Transform(metric_from_synth);
+  scene.gt_reconstruction.Transform(metric_from_synth);
 
   for (PosePrior& prior : pose_priors) {
     prior.position = metric_from_synth * prior.position;
@@ -1282,12 +1528,12 @@ TEST(PosePriorBundleAdjuster,
   BundleAdjustmentOptions ba_options;
   ba_options.refine_focal_length = false;
   ba_options.refine_extra_params = false;
-  PosePriorBundleAdjustmentOptions prior_options;
-  prior_options.prior_position_fallback_stddev =
-      metric_from_synth.scale() * 1e-2;
-  prior_options.alignment_ransac_options.random_seed = 0;
+  ba_options.pose_prior.use_position = true;
+  ba_options.pose_prior.position_stddev =
+      Eigen::Vector3d::Constant(metric_from_synth.scale() * 1e-2);
+  ba_options.pose_prior.position_alignment_ransac.random_seed = 0;
 
-  Reconstruction reconstruction = gt_reconstruction;
+  Reconstruction reconstruction = scene.gt_reconstruction;
   SyntheticNoiseOptions noise_options;
   noise_options.point3D_stddev = 0.005 * metric_from_synth.scale();
   noise_options.rig_from_world_rotation_stddev = 0.3;
@@ -1299,12 +1545,12 @@ TEST(PosePriorBundleAdjuster,
       Eigen::Quaterniond(Eigen::AngleAxisd(0.4, Eigen::Vector3d::UnitZ())),
       Eigen::Vector3d(-10.0, 20.0, 5.0)));
 
-  auto adjuster = CreatePosePriorCeresBundleAdjuster(
-      ba_options, prior_options, ba_config, pose_priors, reconstruction);
+  auto adjuster = CreateDefaultCeresBundleAdjuster(
+      ba_options, scene.config, reconstruction, scene.priors);
   // Immediately after construction (before Solve()), `reconstruction` is
   // already in the aligned metric frame rather than the internal normalized
   // frame, and NormalizedFromMetric() exposes the centering transform.
-  EXPECT_THAT(gt_reconstruction,
+  EXPECT_THAT(scene.gt_reconstruction,
               ReconstructionNear(reconstruction,
                                  /*max_rotation_error_deg=*/10.0,
                                  /*max_proj_center_error=*/50.0,
@@ -1334,7 +1580,7 @@ TEST(PosePriorBundleAdjuster,
                                  /*max_scale_error=*/std::nullopt,
                                  /*num_obs_tolerance=*/0.0,
                                  /*align=*/false));
-  EXPECT_THAT(gt_reconstruction,
+  EXPECT_THAT(scene.gt_reconstruction,
               ReconstructionNear(reconstruction,
                                  /*max_rotation_error_deg=*/1e-2,
                                  /*max_proj_center_error=*/1e-2,
@@ -1344,19 +1590,16 @@ TEST(PosePriorBundleAdjuster,
 
   // Non-SPD covariances fail loudly while RestoreMetricGuard restores the
   // metric frame during stack unwinding.
-  std::vector<PosePrior> bad_priors = pose_priors;
-  bad_priors.front().position_covariance = Eigen::Matrix3d::Zero();
+  BundleAdjustmentPriors bad_priors = scene.priors;
+  bad_priors.pose_priors.front().position_covariance = Eigen::Matrix3d::Zero();
   EXPECT_THAT(
       [&]() {
-        CreatePosePriorBundleAdjuster(ba_options,
-                                      prior_options,
-                                      ba_config,
-                                      std::move(bad_priors),
-                                      reconstruction);
+        CreateDefaultBundleAdjuster(
+            ba_options, scene.config, reconstruction, bad_priors);
       },
       testing::ThrowsMessage<std::invalid_argument>(testing::HasSubstr(
           "Covariance matrix is not symmetric positive definite")));
-  EXPECT_THAT(gt_reconstruction,
+  EXPECT_THAT(scene.gt_reconstruction,
               ReconstructionNear(reconstruction,
                                  /*max_rotation_error_deg=*/1e-2,
                                  /*max_proj_center_error=*/1e-2,

@@ -280,56 +280,6 @@ Reconstruction RunStereoFuserInternal(
     std::string input_type,
     const mvs::StereoFusionOptions& options,
     std::string output_type,
-    std::function<bool()> check_if_stopped);
-
-}  // namespace
-
-int RunStereoFuser(int argc, char** argv) {
-  std::filesystem::path workspace_path;
-  std::string input_type = "geometric";
-  std::string workspace_format = "COLMAP";
-  std::string pmvs_option_name = "option-all";
-  std::string output_type = "PLY";
-  std::filesystem::path output_path;
-
-  OptionManager options;
-  options.AddRequiredOption("workspace_path", &workspace_path);
-  options.AddDefaultOption(
-      "workspace_format", &workspace_format, "{COLMAP, PMVS}");
-  options.AddDefaultOption("pmvs_option_name", &pmvs_option_name);
-  options.AddDefaultOption(
-      "input_type", &input_type, "{photometric, geometric}");
-  options.AddDefaultOption("output_type", &output_type, "{BIN, TXT, PLY}");
-  options.AddRequiredOption("output_path", &output_path);
-  options.AddStereoFusionOptions();
-  if (!options.Parse(argc, argv)) {
-    return EXIT_FAILURE;
-  }
-
-  RunStereoFuserInternal(/*return_reconstruction=*/false,
-                         output_path,
-                         workspace_path,
-                         std::move(workspace_format),
-                         pmvs_option_name,
-                         std::move(input_type),
-                         *options.stereo_fusion,
-                         std::move(output_type),
-                         {});
-
-  return EXIT_SUCCESS;
-}
-
-namespace {
-
-Reconstruction RunStereoFuserInternal(
-    bool return_reconstruction,
-    const std::filesystem::path& output_path,
-    const std::filesystem::path& workspace_path,
-    std::string workspace_format,
-    const std::string& pmvs_option_name,
-    std::string input_type,
-    const mvs::StereoFusionOptions& options,
-    std::string output_type,
     std::function<bool()> check_if_stopped) {
   StringToLower(&workspace_format);
   THROW_CHECK(workspace_format == "colmap" || workspace_format == "pmvs")
@@ -425,6 +375,41 @@ Reconstruction RunStereoFuserImpl(const std::filesystem::path& output_path,
                                 options,
                                 std::move(output_type),
                                 std::move(check_if_stopped));
+}
+
+int RunStereoFuser(int argc, char** argv) {
+  std::filesystem::path workspace_path;
+  std::string input_type = "geometric";
+  std::string workspace_format = "COLMAP";
+  std::string pmvs_option_name = "option-all";
+  std::string output_type = "PLY";
+  std::filesystem::path output_path;
+
+  OptionManager options;
+  options.AddRequiredOption("workspace_path", &workspace_path);
+  options.AddDefaultOption(
+      "workspace_format", &workspace_format, "{COLMAP, PMVS}");
+  options.AddDefaultOption("pmvs_option_name", &pmvs_option_name);
+  options.AddDefaultOption(
+      "input_type", &input_type, "{photometric, geometric}");
+  options.AddDefaultOption("output_type", &output_type, "{BIN, TXT, PLY}");
+  options.AddRequiredOption("output_path", &output_path);
+  options.AddStereoFusionOptions();
+  if (!options.Parse(argc, argv)) {
+    return EXIT_FAILURE;
+  }
+
+  RunStereoFuserInternal(/*return_reconstruction=*/false,
+                         output_path,
+                         workspace_path,
+                         std::move(workspace_format),
+                         pmvs_option_name,
+                         std::move(input_type),
+                         *options.stereo_fusion,
+                         std::move(output_type),
+                         {});
+
+  return EXIT_SUCCESS;
 }
 
 }  // namespace colmap
