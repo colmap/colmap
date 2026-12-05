@@ -106,12 +106,8 @@ class ImageTab : public QWidget {
   void Clear();
 
  private:
-  void itemChanged(QTableWidgetItem* item);
-
   void ShowImage();
   void ShowMatches();
-  void SetCamera();
-  void SplitCamera();
 
   CameraTab* camera_tab_;
 
