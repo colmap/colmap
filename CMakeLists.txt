@@ -130,6 +130,18 @@ endif()
 set(COLMAP_FIND_QUIETLY FALSE)
 include(cmake/FindDependencies.cmake)
 
+if(CASPAR_ENABLED)
+    list(APPEND COLMAP_COMPILE_DEFINITIONS CASPAR_ENABLED)
+    if(CASPAR_USE_DOUBLE)
+        list(APPEND COLMAP_COMPILE_DEFINITIONS CASPAR_USE_DOUBLE)
+    endif()
+endif()
+
+configure_file(
+    src/colmap/util/caspar_config.h.in
+    include/colmap/util/caspar_config.h)
+include_directories("${CMAKE_CURRENT_BINARY_DIR}/include")
+
 ################################################################################
 # Compiler specific configuration
 ################################################################################
@@ -476,6 +488,7 @@ target_include_directories(
     colmap
     INTERFACE
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
 
 install(
@@ -505,6 +518,9 @@ install(
     DESTINATION ${INSTALL_CONFIG_DIR})
 
 # Install header files.
+install(
+    FILES "${CMAKE_CURRENT_BINARY_DIR}/include/colmap/util/caspar_config.h"
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/colmap/util)
 install(
     DIRECTORY src/colmap
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
