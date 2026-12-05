@@ -255,7 +255,6 @@ TEST(Reconstruction, AddFrame) {
   EXPECT_ANY_THROW(reconstruction.AddFrame(frame));
   reconstruction.Rig(frame.RigId()).AddRefSensor(camera.SensorId());
   reconstruction.AddFrame(frame);
-  EXPECT_TRUE(reconstruction.ExistsFrame(1));
   EXPECT_EQ(reconstruction.Frame(1).FrameId(), 1);
   EXPECT_EQ(reconstruction.Frames().count(1), 1);
   EXPECT_EQ(reconstruction.Frames().size(), 1);
@@ -268,6 +267,14 @@ TEST(Reconstruction, AddFrame) {
   reconstruction.Frame(1).SetRigFromWorld(Rigid3d());
   reconstruction.RegisterFrame(1);
   EXPECT_EQ(reconstruction.NumRegFrames(), 1);
+
+  frame.SetFrameId(kInvalidFrameId);
+  frame.SetRigFromWorld(Rigid3d());
+  EXPECT_THROW(reconstruction.AddFrame(frame), std::invalid_argument);
+  EXPECT_FALSE(reconstruction.ExistsFrame(kInvalidFrameId));
+  EXPECT_TRUE(reconstruction.ExistsFrame(1));
+  EXPECT_THAT(reconstruction.RegFrameIds(), testing::ElementsAre(1));
+  EXPECT_EQ(reconstruction.NumRegImages(), 1);
   ExpectValidPtrs(reconstruction);
 }
 
