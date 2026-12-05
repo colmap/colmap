@@ -8,6 +8,7 @@
 #include "colmap/util/misc.h"
 #include "colmap/util/testing.h"
 
+#include <exception>
 #include <filesystem>
 #include <fstream>
 
@@ -107,6 +108,34 @@ TEST_P(ParameterizedWorkspaceTests, MaxImageSize) {
 TEST_P(ParameterizedWorkspaceTests, Load) {
   auto workspace = GetParam()(GetOptions());
   workspace->Load({image_name_});
+}
+
+TEST_P(ParameterizedWorkspaceTests, FailedLoadIsNotCached) {
+  auto workspace = GetParam()(GetOptions());
+  const auto check_failed_load = [&](const std::filesystem::path& path,
+                                     auto read) {
+    const auto backup = AddFileExtension(path, ".bak");
+    std::filesystem::rename(path, backup);
+    std::ofstream(path, std::ios::binary) << "invalid";
+    EXPECT_THAT(
+        [&] {
+          workspace->Load({image_name_});
+          read();
+        },
+        testing::ThrowsMessage<std::exception>(
+            testing::HasSubstr(path.filename().string())));
+    std::filesystem::remove(path);
+    std::filesystem::rename(backup, path);
+    workspace->Load({image_name_});
+    EXPECT_TRUE(read());
+  };
+  check_failed_load(workspace->GetBitmapPath(0),
+                    [&] { return workspace->GetBitmap(0).Width() == 10; });
+  check_failed_load(workspace->GetDepthMapPath(0),
+                    [&] { return workspace->GetDepthMap(0).GetWidth() == 10; });
+  check_failed_load(workspace->GetNormalMapPath(0), [&] {
+    return workspace->GetNormalMap(0).GetWidth() == 10;
+  });
 }
 
 INSTANTIATE_TEST_SUITE_P(WorkspaceTests,
