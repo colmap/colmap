@@ -27,18 +27,8 @@ std::shared_ptr<Reconstruction> SubReconstructionByClusterId(
   // Make a copy of the reconstruction
   auto filtered = std::make_shared<Reconstruction>(reconstruction);
 
-  // Collect frames to deregister (those not in this cluster)
-  std::vector<frame_t> frames_to_deregister;
   for (const auto& [frame_id, frame] : filtered->Frames()) {
-    if (!frame.HasPose() || get_cluster_id(frame_id) != cluster_id) {
-      frames_to_deregister.push_back(frame_id);
-    }
-  }
-
-  // Deregister frames not in this cluster
-  // This also removes point observations from those frames' images
-  for (frame_t frame_id : frames_to_deregister) {
-    if (filtered->Frame(frame_id).HasPose()) {
+    if (frame.HasPose() && get_cluster_id(frame_id) != cluster_id) {
       filtered->DeRegisterFrame(frame_id);
     }
   }
