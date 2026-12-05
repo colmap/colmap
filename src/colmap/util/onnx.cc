@@ -6,6 +6,10 @@
 #include "colmap/util/misc.h"
 #include "colmap/util/threading.h"
 
+#ifdef COLMAP_CUDA_ENABLED
+#include "colmap/util/cuda.h"
+#endif
+
 #include <algorithm>
 #include <iostream>
 #include <iterator>
@@ -19,12 +23,22 @@
 #ifdef COLMAP_COREML_ENABLED
 #include <coreml_provider_factory.h>
 #endif
+#ifdef COLMAP_ONNX_ENABLED
+#include <onnxruntime_run_options_config_keys.h>
+#endif
 
 namespace colmap {
 
 #ifdef COLMAP_ONNX_ENABLED
 
 namespace {
+
+#ifdef COLMAP_CUDA_ENABLED
+// Shrink an arena after a run when less than this fraction of the device
+// memory is free (see ONNXModel::CreateRunOptions).
+constexpr double kShrinkArenaBelowFreeMemoryFraction = 1.0 / 3.0;
+#endif
+
 [[noreturn]] void RethrowONNXException() {
   try {
     std::rethrow_exception(std::current_exception());
@@ -237,8 +251,10 @@ ONNXModel::ONNXModel(const std::string& model_path,
                      bool use_gpu,
                      const std::string& gpu_index,
                      std::shared_ptr<ONNXInferenceLimiter> inference_limiter,
-                     const bool allow_session_replicas)
+                     const bool allow_session_replicas,
+                     const bool shrink_arena_when_memory_low)
     : allow_session_replicas_(allow_session_replicas),
+      shrink_arena_when_memory_low_(shrink_arena_when_memory_low),
       inference_limiter_(std::move(inference_limiter)) {
   {
     static std::mutex download_mutex;
@@ -405,10 +421,35 @@ std::vector<Ort::Value> ONNXModel::RunWithLimiter(RunFn&& run_fn) const {
   }
 }
 
+Ort::RunOptions ONNXModel::CreateRunOptions() const {
+  Ort::RunOptions run_options;
+#ifdef COLMAP_CUDA_ENABLED
+  if (shrink_arena_when_memory_low_ &&
+      execution_provider_ == ONNXExecutionProvider::CUDA) {
+    // The CUDA arena extends by exactly the requested size
+    // (kSameAsRequested) and never returns memory by itself. With dynamic
+    // input shapes (e.g., the keypoint counts of the matchers), the buffers
+    // of each run differ in size, so the arena fragments into regions that
+    // add up to several times a run's working set. Shrinking after a run
+    // releases the regions that no live tensor uses. That costs reallocations
+    // in the next run, so only shrink when the device is running low on memory.
+    const CudaDeviceMemory memory = GetCudaDeviceMemory(cuda_device_id_);
+    if (static_cast<double>(memory.free_bytes) <
+        kShrinkArenaBelowFreeMemoryFraction *
+            static_cast<double>(memory.total_bytes)) {
+      const std::string devices = "gpu:" + std::to_string(cuda_device_id_);
+      run_options.AddConfigEntry(kOrtRunOptionsConfigEnableMemoryArenaShrinkage,
+                                 devices.c_str());
+    }
+  }
+#endif
+  return run_options;
+}
+
 std::vector<Ort::Value> ONNXModel::Run(
     const std::vector<Ort::Value>& input_tensors) const {
   return RunWithLimiter([&](Ort::Session& session) {
-    return session.Run(Ort::RunOptions(),
+    return session.Run(CreateRunOptions(),
                        input_names_.data(),
                        input_tensors.data(),
                        input_tensors.size(),
@@ -429,7 +470,7 @@ std::vector<Ort::Value> ONNXModel::Run(
     for (const char* name : output_names_) {
       binding.BindOutput(name, output_memory_info);
     }
-    session.Run(Ort::RunOptions(), binding);
+    session.Run(CreateRunOptions(), binding);
     binding.SynchronizeOutputs();
     return binding.GetOutputValues();
   });

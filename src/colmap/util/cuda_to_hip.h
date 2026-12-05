@@ -57,6 +57,7 @@ using cudaDeviceProp = hipDeviceProp_t;
 #define cudaMalloc3DArray hipMalloc3DArray
 #define cudaFree hipFree
 #define cudaFreeArray hipFreeArray
+#define cudaMemGetInfo hipMemGetInfo
 #define cudaMemcpy hipMemcpy
 #define cudaMemcpyAsync hipMemcpyAsync
 #define cudaMemcpy2D hipMemcpy2D
