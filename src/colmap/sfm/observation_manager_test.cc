@@ -772,5 +772,14 @@ TEST(ObservationManager, AddImage) {
   EXPECT_EQ(obs_manager.Point3DVisibilityScore(3), 0);
 }
 
+TEST(ObservationManager, RegImageMissingFromCorrespondenceGraph) {
+  Reconstruction reconstruction;
+  GenerateReconstruction(1, reconstruction);
+  auto correspondence_graph = std::make_shared<CorrespondenceGraph>();
+  correspondence_graph->Finalize();
+  EXPECT_THROW(ObservationManager(reconstruction, correspondence_graph),
+               std::invalid_argument);
+}
+
 }  // namespace
 }  // namespace colmap
