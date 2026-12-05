@@ -19,9 +19,7 @@ namespace colmap {
 namespace mvs {
 namespace {
 
-class ParameterizedWorkspaceTests
-    : public ::testing::TestWithParam<std::function<std::unique_ptr<Workspace>(
-          const Workspace::Options&)>> {
+class WorkspaceFixture : public ::testing::Test {
  protected:
   void SetUp() override {
     temp_dir_ = CreateTestDir();
@@ -69,6 +67,29 @@ class ParameterizedWorkspaceTests
   std::filesystem::path temp_dir_;
   std::string image_name_;
 };
+
+class ParameterizedWorkspaceTests
+    : public WorkspaceFixture,
+      public ::testing::WithParamInterface<std::function<
+          std::unique_ptr<Workspace>(const Workspace::Options&)>> {};
+
+TEST_F(WorkspaceFixture, CacheHandlesSurviveReplacement) {
+  CachedWorkspace workspace(GetOptions());
+  const auto bitmap = workspace.GetBitmapLease(0);
+  const auto depth = workspace.GetDepthMapLease(0);
+  const auto normal = workspace.GetNormalMapLease(0);
+  EXPECT_EQ(bitmap.get(), &workspace.GetBitmap(0));
+  EXPECT_EQ(depth.get(), &workspace.GetDepthMap(0));
+  EXPECT_EQ(normal.get(), &workspace.GetNormalMap(0));
+
+  workspace.ClearCache();
+  EXPECT_NE(bitmap.get(), &workspace.GetBitmap(0));
+  EXPECT_NE(depth.get(), &workspace.GetDepthMap(0));
+  EXPECT_NE(normal.get(), &workspace.GetNormalMap(0));
+  EXPECT_EQ(bitmap->Width(), 10);
+  EXPECT_FLOAT_EQ(depth->Get(0, 0), 1.0f);
+  EXPECT_FLOAT_EQ(normal->Get(0, 0, 0), 1.0f);
+}
 
 TEST_P(ParameterizedWorkspaceTests, GetData) {
   auto workspace = GetParam()(GetOptions());
