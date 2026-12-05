@@ -412,8 +412,7 @@ TEST(ExportNVM, Nominal) {
   EXPECT_TRUE(std::filesystem::exists(nvm_path));
 }
 
-TEST(ExportNVM, UnsupportedCameraModel) {
-  Reconstruction reconstruction;
+void SynthesizeFullOpenCVReconstruction(Reconstruction* reconstruction) {
   SyntheticDatasetOptions synthetic_dataset_options;
   synthetic_dataset_options.num_rigs = 1;
   synthetic_dataset_options.num_cameras_per_rig = 1;
@@ -422,7 +421,12 @@ TEST(ExportNVM, UnsupportedCameraModel) {
   synthetic_dataset_options.camera_model_id = FullOpenCVCameraModel::model_id;
   synthetic_dataset_options.camera_params = {
       1280, 1280, 512, 384, 0.05, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+  SynthesizeDataset(synthetic_dataset_options, reconstruction);
+}
+
+TEST(ExportNVM, UnsupportedCameraModel) {
+  Reconstruction reconstruction;
+  SynthesizeFullOpenCVReconstruction(&reconstruction);
 
   const auto test_dir = CreateTestDir();
   const auto nvm_path = test_dir / "export.nvm";
@@ -483,15 +487,7 @@ TEST(ExportCam, Nominal) {
 
 TEST(ExportCam, UnsupportedCameraModel) {
   Reconstruction reconstruction;
-  SyntheticDatasetOptions synthetic_dataset_options;
-  synthetic_dataset_options.num_rigs = 1;
-  synthetic_dataset_options.num_cameras_per_rig = 1;
-  synthetic_dataset_options.num_frames_per_rig = 1;
-  synthetic_dataset_options.num_points3D = 5;
-  synthetic_dataset_options.camera_model_id = FullOpenCVCameraModel::model_id;
-  synthetic_dataset_options.camera_params = {
-      1280, 1280, 512, 384, 0.05, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+  SynthesizeFullOpenCVReconstruction(&reconstruction);
 
   const auto test_dir = CreateTestDir();
 
@@ -520,15 +516,7 @@ TEST(ExportRecon3D, Nominal) {
 
 TEST(ExportRecon3D, UnsupportedCameraModel) {
   Reconstruction reconstruction;
-  SyntheticDatasetOptions synthetic_dataset_options;
-  synthetic_dataset_options.num_rigs = 1;
-  synthetic_dataset_options.num_cameras_per_rig = 1;
-  synthetic_dataset_options.num_frames_per_rig = 1;
-  synthetic_dataset_options.num_points3D = 5;
-  synthetic_dataset_options.camera_model_id = FullOpenCVCameraModel::model_id;
-  synthetic_dataset_options.camera_params = {
-      1280, 1280, 512, 384, 0.05, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+  SynthesizeFullOpenCVReconstruction(&reconstruction);
 
   const auto test_dir = CreateTestDir();
 
@@ -556,15 +544,7 @@ TEST(ExportBundler, Nominal) {
 
 TEST(ExportBundler, UnsupportedCameraModel) {
   Reconstruction reconstruction;
-  SyntheticDatasetOptions synthetic_dataset_options;
-  synthetic_dataset_options.num_rigs = 1;
-  synthetic_dataset_options.num_cameras_per_rig = 1;
-  synthetic_dataset_options.num_frames_per_rig = 1;
-  synthetic_dataset_options.num_points3D = 5;
-  synthetic_dataset_options.camera_model_id = FullOpenCVCameraModel::model_id;
-  synthetic_dataset_options.camera_params = {
-      1280, 1280, 512, 384, 0.05, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+  SynthesizeFullOpenCVReconstruction(&reconstruction);
 
   const auto test_dir = CreateTestDir();
   const auto bundler_path = test_dir / "bundle.out";
