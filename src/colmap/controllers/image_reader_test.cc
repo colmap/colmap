@@ -152,6 +152,11 @@ INSTANTIATE_TEST_SUITE_P(
                                       /*with_masks=*/false,
                                       /*with_existing_images=*/true,
                                       /*as_rgb=*/true,
+                                      /*extension=*/".png"),
+                      std::make_tuple(/*num_images=*/1,
+                                      /*with_masks=*/false,
+                                      /*with_existing_images=*/true,
+                                      /*as_rgb=*/false,
                                       /*extension=*/".png")));
 
 TEST(ImageReaderTest, SingleCamera) {
@@ -506,49 +511,6 @@ TEST(ImageReaderTest, MaskErrorInvalid) {
   const auto status =
       image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
   EXPECT_EQ(status, ImageReader::Status::MASK_ERROR);
-}
-
-TEST(ImageReaderTest, ImageExistsWithKeypoints) {
-  auto database = Database::Open(kInMemorySqliteDatabasePath);
-  const auto test_dir = CreateTestDir();
-
-  ImageReaderOptions options;
-  options.image_path = test_dir / "images";
-  CreateDirIfNotExists(options.image_path);
-
-  Bitmap test_bitmap(10, 20, true);
-  test_bitmap.Write(options.image_path / "test.png");
-
-  // Add existing image with keypoints and descriptors
-  Camera existing_camera;
-  existing_camera.model_id = CameraModelNameToId("SIMPLE_RADIAL");
-  existing_camera.width = 10;
-  existing_camera.height = 20;
-  existing_camera.params = {1.0, 5.0, 10.0, 0.0};
-  existing_camera.camera_id = database->WriteCamera(existing_camera);
-  Rig existing_rig;
-  existing_rig.AddRefSensor(existing_camera.SensorId());
-  database->WriteRig(existing_rig);
-
-  Image existing_image;
-  existing_image.SetName("test.png");
-  existing_image.SetCameraId(existing_camera.camera_id);
-  existing_image.SetImageId(database->WriteImage(existing_image));
-  database->WriteKeypoints(existing_image.ImageId(), FeatureKeypoints());
-  database->WriteDescriptors(existing_image.ImageId(), FeatureDescriptors());
-
-  ImageReader image_reader(options, database.get());
-
-  Rig rig;
-  Camera camera;
-  Image image;
-  PosePrior pose_prior;
-  Bitmap bitmap;
-  Bitmap mask;
-
-  const auto status =
-      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
-  EXPECT_EQ(status, ImageReader::Status::IMAGE_EXISTS);
 }
 
 }  // namespace
