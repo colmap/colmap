@@ -1299,7 +1299,9 @@ enum class SiftBackend { COMPUTE, GLSL };
 class SiftGPUFeatureMatcher : public FeatureMatcher {
  public:
   explicit SiftGPUFeatureMatcher(const FeatureMatchingOptions& options)
-      : options_(options), backend_(SiftBackend::GLSL) {
+      : options_(options),
+        sift_match_gpu_(options.max_num_matches),
+        backend_(SiftBackend::GLSL) {
     THROW_CHECK(options_.sift->Check());
   }
 
@@ -1317,12 +1319,6 @@ class SiftGPUFeatureMatcher : public FeatureMatcher {
     sift_gpu.SetVerbose(0);
 
     auto matcher = std::make_unique<SiftGPUFeatureMatcher>(options);
-
-    // Note that the SiftMatchGPU object is not movable (for whatever reason).
-    // If we instead create the object here and move it to the constructor, the
-    // program segfaults inside SiftMatchGPU.
-
-    matcher->sift_match_gpu_ = SiftMatchGPU(options.max_num_matches);
 
 #if defined(COLMAP_CUDA_ENABLED) || defined(COLMAP_HIP_ENABLED)
     if (gpu_indices[0] >= 0) {
