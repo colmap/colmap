@@ -18,9 +18,17 @@
 #include "colmap/util/cuda.h"
 #endif
 
+#include "thirdparty/VLFeat/covdet.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <set>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 namespace colmap {
 namespace {
@@ -173,6 +181,64 @@ INSTANTIATE_TEST_SUITE_P(
         SiftCpuExtractionParams{
             "CovariantAffineDSPSift", true, true, false, false, 22}),
     [](const auto& info) { return info.param.name; });
+
+TEST(CovariantSiftCPUFeatureExtractor, NonExtremaSuppressionPreservesOrder) {
+  constexpr int kSize = 256;
+  constexpr int kMaxFeatures = 8192;
+  // This tolerance exercises chains where suppression depends on visit order.
+  constexpr double kTolerance = 8.0;
+  std::vector<float> image(kSize * kSize);
+  uint32_t state = 1;
+  for (float& pixel : image) {
+    state = 1664525u * state + 1013904223u;
+    pixel = static_cast<float>(state >> 24u) / 255.0f;
+  }
+  const std::unique_ptr<VlCovDet, decltype(&vl_covdet_delete)> detector(
+      vl_covdet_new(VL_COVDET_METHOD_DOG), &vl_covdet_delete);
+  ASSERT_NE(detector, nullptr);
+  ASSERT_EQ(vl_covdet_put_image(detector.get(), image.data(), kSize, kSize),
+            VL_ERR_OK);
+  vl_covdet_set_non_extrema_suppression_threshold(detector.get(), 0.0);
+  vl_covdet_detect(detector.get(), kMaxFeatures);
+  const size_t num_features = vl_covdet_get_num_features(detector.get());
+  ASSERT_GT(num_features, 0);
+  const auto* features = vl_covdet_get_features(detector.get());
+  std::vector<VlCovDetFeature> expected(features, features + num_features);
+
+  // The original full scan visits the input in detection order.
+  for (const auto& feature : expected) {
+    const double x = feature.frame.x;
+    const double y = feature.frame.y;
+    const double sigma = feature.frame.a11;
+    const double score = feature.peakScore;
+    if (score == 0) continue;
+    for (auto& other : expected) {
+      if (sigma < (1 + kTolerance) * other.frame.a11 &&
+          other.frame.a11 < (1 + kTolerance) * sigma &&
+          std::abs(other.frame.x - x) < kTolerance * sigma &&
+          std::abs(other.frame.y - y) < kTolerance * sigma &&
+          std::abs(score) > std::abs(other.peakScore)) {
+        other.peakScore = 0;
+      }
+    }
+  }
+  expected.erase(std::remove_if(expected.begin(),
+                                expected.end(),
+                                [](const auto& f) { return f.peakScore == 0; }),
+                 expected.end());
+  ASSERT_LT(expected.size(), num_features);
+
+  vl_covdet_set_non_extrema_suppression_threshold(detector.get(), kTolerance);
+  vl_covdet_detect(detector.get(), kMaxFeatures);
+  ASSERT_EQ(vl_covdet_get_num_features(detector.get()), expected.size());
+  const auto* survivors = vl_covdet_get_features(detector.get());
+  const auto identity = [](const auto& f) {
+    return std::tie(f.frame.x, f.frame.y, f.frame.a11, f.peakScore);
+  };
+  for (size_t i = 0; i < expected.size(); ++i) {
+    EXPECT_EQ(identity(survivors[i]), identity(expected[i])) << i;
+  }
+}
 
 TEST(ExtractSiftFeaturesGPU, Nominal) {
   RunGpuTest([] {
