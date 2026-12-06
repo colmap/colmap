@@ -433,6 +433,36 @@ TEST(MeshTextureMapping, CubeAdjacency) {
   EXPECT_GT(assigned, 0);
 }
 
+TEST(MeshTextureMapping, SharedEdgeIncidence) {
+  const std::vector<Image> images = {
+      MakeTestImage(64, 64, BitmapColor<uint8_t>(128))};
+  MeshTextureMappingOptions options;
+  options.apply_color_correction = false;
+  options.view_selection_smoothing_iterations = 0;
+  options.inpaint_radius = 0;
+  options.num_threads = 1;
+
+  PlyMesh mesh = MakeTriangleMesh();
+  const PlyMeshFace extra_face = mesh.faces.front();
+  const auto expect_shared_region = [&](bool expected) {
+    const auto result = MeshTextureMapping(mesh, images, options);
+    ASSERT_EQ(result.face_view_ids.size(), mesh.faces.size());
+    ASSERT_EQ(result.face_uvs.size(), mesh.faces.size() * 6);
+    ASSERT_EQ(result.face_view_ids[0], 0);
+    ASSERT_EQ(result.face_view_ids[1], 0);
+    // The shared vertex has the same UV only when the faces share a region.
+    EXPECT_EQ(result.face_uvs[0] == result.face_uvs[6] &&
+                  result.face_uvs[1] == result.face_uvs[7],
+              expected);
+  };
+  expect_shared_region(true);
+  mesh.faces.emplace_back(0, 2, 2);  // Adds two incidences of the shared edge.
+  expect_shared_region(false);
+  mesh.faces.pop_back();
+  mesh.faces.resize(258, extra_face);  // A byte counter would wrap to two.
+  expect_shared_region(false);
+}
+
 TEST(MeshTextureMapping, UVRange) {
   const PlyMesh mesh = MakeTriangleMesh();
   std::vector<Image> images;
