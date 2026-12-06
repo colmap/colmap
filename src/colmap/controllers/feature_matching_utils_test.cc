@@ -296,6 +296,13 @@ TEST(FeatureMatcherController, MatchPropagatesMatcherErrors) {
   data.database->ClearMatches();
   data.database->ClearTwoViewGeometries();
 
+  // Imported inliers can exist without raw matches.
+  TwoViewGeometry imported_geometry;
+  imported_geometry.config = TwoViewGeometry::CALIBRATED;
+  imported_geometry.inlier_matches = {{0, 0}, {1, 1}};
+  data.database->WriteTwoViewGeometry(
+      data.image_ids[0], data.image_ids[1], imported_geometry);
+
   // Descriptors of an unexpected dimension make the SIFT matcher throw for all
   // pairs with the first image.
   std::vector<FeatureDescriptors> descriptors;
@@ -323,6 +330,9 @@ TEST(FeatureMatcherController, MatchPropagatesMatcherErrors) {
       testing::HasSubstr("kSiftDescriptorDim"));
   EXPECT_FALSE(
       data.database->ExistsMatches(data.image_ids[0], data.image_ids[1]));
+
+  EXPECT_TRUE(data.database->ExistsTwoViewGeometry(data.image_ids[0],
+                                                   data.image_ids[1]));
 
   // The controller remains usable for pairs without the broken image.
   controller.Match({{data.image_ids[1], data.image_ids[2]}});

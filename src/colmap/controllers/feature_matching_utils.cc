@@ -562,6 +562,8 @@ void FeatureMatcherController::Match(
 
   FlatHashSet<image_pair_t> image_pair_ids;
   image_pair_ids.reserve(image_pairs.size());
+  enum class PartialResult { kMatches, kGeometry };
+  FlatHashMap<image_pair_t, PartialResult> partial_results;
 
   size_t num_outputs = 0;
   for (const auto& [image_id1, image_id2] : image_pairs) {
@@ -604,23 +606,18 @@ void FeatureMatcherController::Match(
 
     num_outputs += 1;
 
-    // If only one of the matches or inlier matches exist, we recompute them
-    // from scratch and delete the existing results. This must be done before
-    // pushing the jobs to the queue, otherwise database constraints might fail
-    // when writing an existing result into the database.
-    if (exists_two_view_geometry) {
-      cache_->DeleteTwoViewGeometry(image_id1, image_id2);
-    }
-
     FeatureMatcherData data;
     data.image_id1 = image_id1;
     data.image_id2 = image_id2;
 
     if (exists_matches) {
+      partial_results.emplace(pair_id, PartialResult::kMatches);
       data.matches = cache_->GetMatches(image_id1, image_id2);
-      cache_->DeleteMatches(image_id1, image_id2);
       THROW_CHECK(verifier_queue_.Push(std::move(data)));
     } else {
+      if (exists_two_view_geometry) {
+        partial_results.emplace(pair_id, PartialResult::kGeometry);
+      }
       THROW_CHECK(matcher_queue_.Push(std::move(data)));
     }
   }
@@ -639,8 +636,7 @@ void FeatureMatcherController::Match(
       if (!error) {
         // Abort: drop the pairs queued for matching, which then never produce
         // an output, and wait for the pairs that are already being processed.
-        // The jobs queued for verification are kept, since some of them carry
-        // existing matches that were deleted from the database above.
+        // Keep draining jobs already queued for verification.
         error = output.error;
         num_outputs -= matcher_queue_.Clear();
       }
@@ -652,6 +648,19 @@ void FeatureMatcherController::Match(
       output.matches = {};
     }
 
+    // Replace partial results only after the workers finish successfully.
+    if (!partial_results.empty()) {
+      const auto partial = partial_results.find(
+          ImagePairToPairId(output.image_id1, output.image_id2));
+      if (partial != partial_results.end()) {
+        if (partial->second == PartialResult::kMatches) {
+          cache_->DeleteMatches(output.image_id1, output.image_id2);
+        } else {
+          cache_->DeleteTwoViewGeometry(output.image_id1, output.image_id2);
+        }
+        partial_results.erase(partial);
+      }
+    }
     cache_->WriteMatches(output.image_id1, output.image_id2, output.matches);
 
     WriteVerifiedTwoViewGeometry(*cache_,
