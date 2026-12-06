@@ -579,7 +579,11 @@ def filter_database_by_covisibility(
             return image_name
         return split_image_name(image_name)[1]
 
-    with pycolmap.Database.open(database_path) as database:
+    # Commit the filtered graph together instead of one transaction per pair.
+    with (
+        pycolmap.Database.open(database_path) as database,
+        pycolmap.DatabaseTransaction(database),
+    ):
         database_image_names = {
             image.image_id: pano_name(image.name)
             for image in database.read_all_images()
