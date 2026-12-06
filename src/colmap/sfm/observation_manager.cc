@@ -81,7 +81,20 @@ void ObservationManager::AddImage(const image_t image_id) {
         << " must be added to the CorrespondenceGraph first";
   }
   const Image& image = reconstruction_.Image(image_id);
-  image_stats_.emplace(image_id, InitImageStat(image_id, image));
+  ImageStat image_stat = InitImageStat(image_id, image);
+  if (correspondence_graph_ && image_stat.num_observations > 0) {
+    for (const frame_t frame_id : reconstruction_.RegFrameIds()) {
+      for (const data_t& data_id : reconstruction_.Frame(frame_id).ImageIds()) {
+        // A staged image outside the pair-ID range cannot have any matches.
+        if (data_id.id < kMaxNumImages) {
+          image_stat.num_visible_correspondences +=
+              correspondence_graph_->NumMatchesBetweenImages(image_id,
+                                                             data_id.id);
+        }
+      }
+    }
+  }
+  image_stats_.emplace(image_id, std::move(image_stat));
 
   if (correspondence_graph_) {
     // Add image pair stats for all pairs involving the new image and refresh
