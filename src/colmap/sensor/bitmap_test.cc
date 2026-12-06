@@ -4,8 +4,10 @@
 
 #include "colmap/util/testing.h"
 
+#include <cmath>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -374,6 +376,15 @@ TEST(Bitmap, InterpolateNearestNeighbor) {
   color = bitmap.InterpolateNearestNeighbor(4.5, 4.4999);
   ASSERT_TRUE(color.has_value());
   EXPECT_EQ(*color, BitmapColor<uint8_t>(1, 2, 3));
+
+  EXPECT_EQ(bitmap.InterpolateNearestNeighbor(std::nextafter(4.5, 0.0), 4.0),
+            bitmap.GetPixel(4, 4));
+  EXPECT_FALSE(bitmap.InterpolateNearestNeighbor(-0.5, 4));
+  EXPECT_EQ(bitmap.InterpolateNearestNeighbor(std::nextafter(-0.5, 0.0), 4),
+            bitmap.GetPixel(0, 4));
+  EXPECT_FALSE(bitmap.InterpolateNearestNeighbor(10.5, 4));
+  EXPECT_FALSE(bitmap.InterpolateNearestNeighbor(
+      std::numeric_limits<double>::quiet_NaN(), 4));
 }
 
 TEST(Bitmap, InterpolateBilinear) {

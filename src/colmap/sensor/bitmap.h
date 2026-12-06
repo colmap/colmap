@@ -326,9 +326,13 @@ bool Bitmap::SetPixel(const int x,
 
 std::optional<BitmapColor<uint8_t>> Bitmap::InterpolateNearestNeighbor(
     const double x, const double y) const {
-  const int xx = static_cast<int>(std::round(x));
-  const int yy = static_cast<int>(std::round(y));
-  return GetPixel(xx, yy);
+  // The accepted intervals round to representable coordinates inside the image.
+  if (!(x > -0.5 && x < width_ - 0.5 && y > -0.5 && y < height_ - 0.5)) {
+    return std::nullopt;
+  }
+  const int xx = static_cast<int>(x);
+  const int yy = static_cast<int>(y);
+  return GetPixel(xx + (x - xx >= 0.5), yy + (y - yy >= 0.5));
 }
 
 bool Bitmap::IsValidBilinearCoord(const double x, const double y) const {
