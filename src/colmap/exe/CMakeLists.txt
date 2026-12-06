@@ -80,6 +80,7 @@ set(COLMAP_MAIN_SRCS
 )
 if(MVS_ENABLED)
     list(APPEND COLMAP_MAIN_SRCS mvs.cc)
+    list(APPEND OPTIONAL_LIBS colmap_mvs)
 endif()
 
 COLMAP_ADD_EXECUTABLE(
