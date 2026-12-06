@@ -2,6 +2,14 @@
 
 #include "colmap/mvs/mat.h"
 
+#include "colmap/util/endian.h"
+#include "colmap/util/testing.h"
+
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+
 #include <gtest/gtest.h>
 
 namespace colmap {
@@ -66,6 +74,28 @@ TEST(Mat, Fill) {
   mat.Set(1, 0, 0, 10);
   mat.Set(1, 0, 1, 10);
   mat.Set(1, 0, 2, 10);
+}
+
+TEST(Mat, ReadFloatBitPatterns) {
+  const auto path = CreateTestDir() / "mat.bin";
+  constexpr std::array<uint32_t, 6> bits = {
+      0x80000000, 0x00000001, 0x3f800000, 0x7f800000, 0xff800000, 0x7fc12345};
+  {
+    std::ofstream file(path, std::ios::binary);
+    ASSERT_TRUE(file);
+    file << "2&1&3&";
+    for (const uint32_t pattern : bits) {
+      WriteBinaryLittleEndian<uint32_t>(&file, pattern);
+    }
+    ASSERT_TRUE(file);
+  }
+
+  Mat<float> mat;
+  mat.Read(path);
+  ASSERT_EQ(mat.GetNumBytes(), sizeof(bits));
+  std::array<uint32_t, bits.size()> actual_bits{};
+  std::memcpy(actual_bits.data(), mat.GetPtr(), sizeof(bits));
+  EXPECT_EQ(actual_bits, bits);
 }
 
 }  // namespace
