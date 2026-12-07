@@ -444,15 +444,16 @@ TEST(MeshTextureMapping, SharedEdgeIncidence) {
 
   PlyMesh mesh = MakeTriangleMesh();
   const PlyMeshFace extra_face = mesh.faces.front();
-  const auto expect_shared_region = [&](bool expected) {
+  const auto expect_shared_region = [&](bool expected, size_t face = 0) {
     const auto result = MeshTextureMapping(mesh, images, options);
     ASSERT_EQ(result.face_view_ids.size(), mesh.faces.size());
     ASSERT_EQ(result.face_uvs.size(), mesh.faces.size() * 6);
-    ASSERT_EQ(result.face_view_ids[0], 0);
-    ASSERT_EQ(result.face_view_ids[1], 0);
+    ASSERT_EQ(result.face_view_ids[face], 0);
+    ASSERT_EQ(result.face_view_ids[face + 1], 0);
     // The shared vertex has the same UV only when the faces share a region.
-    EXPECT_EQ(result.face_uvs[0] == result.face_uvs[6] &&
-                  result.face_uvs[1] == result.face_uvs[7],
+    const size_t uv = face * 6;
+    EXPECT_EQ(result.face_uvs[uv] == result.face_uvs[uv + 6] &&
+                  result.face_uvs[uv + 1] == result.face_uvs[uv + 7],
               expected);
   };
   expect_shared_region(true);
@@ -460,7 +461,7 @@ TEST(MeshTextureMapping, SharedEdgeIncidence) {
   expect_shared_region(false);
   mesh.faces.pop_back();
   mesh.faces.resize(258, extra_face);  // A byte counter would wrap to two.
-  expect_shared_region(false);
+  expect_shared_region(false, mesh.faces.size() - 2);
 }
 
 TEST(MeshTextureMapping, UVRange) {
