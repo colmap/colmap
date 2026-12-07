@@ -377,8 +377,9 @@ TEST(Bitmap, InterpolateNearestNeighbor) {
   ASSERT_TRUE(color.has_value());
   EXPECT_EQ(*color, BitmapColor<uint8_t>(1, 2, 3));
 
-  EXPECT_EQ(bitmap.InterpolateNearestNeighbor(std::nextafter(4.5, 0.0), 4.0),
-            bitmap.GetPixel(4, 4));
+  bitmap.SetPixel(1, 4, BitmapColor<uint8_t>(4, 5, 6));
+  EXPECT_EQ(bitmap.InterpolateNearestNeighbor(std::nextafter(0.5, 0.0), 4.0),
+            bitmap.GetPixel(0, 4));
   EXPECT_FALSE(bitmap.InterpolateNearestNeighbor(-0.5, 4));
   EXPECT_EQ(bitmap.InterpolateNearestNeighbor(std::nextafter(-0.5, 0.0), 4),
             bitmap.GetPixel(0, 4));
