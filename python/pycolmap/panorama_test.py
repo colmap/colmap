@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
-from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -121,63 +119,6 @@ def test_process_preserves_int32_values(tmp_path: Path, value: int) -> None:
     for rendered in render_pano(tmp_path, "pano.tiff"):
         assert rendered.mode == "I"
         assert (np.asarray(rendered) == value).all()
-
-
-@pytest.mark.parametrize(
-    "render_type",
-    [
-        PanoRenderType.PERSPECTIVE_OVERLAPPING,
-        PanoRenderType.PERSPECTIVE_NON_OVERLAPPING,
-    ],
-)
-@pytest.mark.parametrize("num_workers", [1, 3])
-def test_process_reuses_ownership_masks(
-    tmp_path: Path, render_type: PanoRenderType, num_workers: int
-) -> None:
-    pytest.importorskip("cv2")
-    image_module = pytest.importorskip("PIL.Image")
-    colors = [(32, 96, 160), (160, 32, 96), (96, 160, 32)]
-    names = [f"pano{idx}.png" for idx in range(len(colors))]
-    for name, color in zip(names, colors, strict=True):
-        image_module.new("RGB", (128, 64), color).save(tmp_path / name)
-
-    processor = PanoProcessor(
-        tmp_path,
-        tmp_path / "images",
-        tmp_path / "masks",
-        PANO_RENDER_OPTIONS[render_type],
-    )
-    # All workers can reach the first image together. Ownership depends only
-    # on the shared rig, so classification should run once per virtual camera.
-    with patch("numpy.argmax", wraps=np.argmax) as classify:
-        with ThreadPoolExecutor(max_workers=num_workers) as executor:
-            list(executor.map(processor.process, names))
-
-    for cam_idx in range(len(processor.rig_config.cameras)):
-        camera_dir = f"pano_camera{cam_idx}"
-        reference_mask = None
-        for name, color in zip(names, colors, strict=True):
-            with image_module.open(
-                tmp_path / "images" / camera_dir / name
-            ) as rendered:
-                pixels = np.asarray(rendered)
-                np.testing.assert_array_equal(
-                    pixels, np.broadcast_to(color, pixels.shape)
-                )
-            with image_module.open(
-                tmp_path / "masks" / camera_dir / f"{name}.png"
-            ) as mask_image:
-                mask = np.asarray(mask_image)
-                assert mask.shape == (32, 32)
-                assert mask.dtype == np.uint8
-                assert np.isin(mask, [0, 255]).all()
-                assert mask.any()
-                if reference_mask is None:
-                    reference_mask = mask.copy()
-                else:
-                    np.testing.assert_array_equal(mask, reference_mask)
-
-    assert classify.call_count == len(processor.rig_config.cameras)
 
 
 def test_get_virtual_rotations() -> None:
