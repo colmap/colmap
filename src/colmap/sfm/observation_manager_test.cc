@@ -794,5 +794,61 @@ TEST(ObservationManager, AddImage) {
   EXPECT_EQ(obs_manager.NumVisibleCorrespondences(3), 1);
 }
 
+TEST(ObservationManager, AddImagesToRegisteredRig) {
+  for (const bool matches_first : {true, false}) {
+    SCOPED_TRACE(matches_first);
+    Reconstruction reconstruction;
+    auto graph = std::make_shared<CorrespondenceGraph>();
+    ObservationManager manager(reconstruction, graph);
+
+    const Camera camera1 =
+        Camera::CreateFromModelId(1, CameraModelId::kPinhole, 1, 1, 1);
+    const Camera camera2 =
+        Camera::CreateFromModelId(2, CameraModelId::kPinhole, 1, 1, 1);
+    reconstruction.AddCamera(camera1);
+    reconstruction.AddCamera(camera2);
+    Rig rig;
+    rig.SetRigId(1);
+    rig.AddRefSensor(camera1.SensorId());
+    rig.AddSensor(camera2.SensorId(), Rigid3d());
+    reconstruction.AddRig(std::move(rig));
+
+    Frame frame;
+    frame.SetFrameId(1);
+    frame.SetRigId(1);
+    frame.AddDataId({camera1.SensorId(), 1});
+    frame.AddDataId({camera2.SensorId(), 2});
+    frame.SetRigFromWorld(Rigid3d());
+    reconstruction.AddFrame(std::move(frame));
+    for (const image_t image_id : {1, 2}) {
+      Image image;
+      image.SetImageId(image_id);
+      image.SetCameraId(image_id);
+      image.SetFrameId(1);
+      image.SetName(std::to_string(image_id));
+      image.SetPoints2D(
+          std::vector<Eigen::Vector2d>(2, Eigen::Vector2d::Zero()));
+      reconstruction.AddImage(std::move(image));
+      graph->AddImage(image_id, 2);
+    }
+    TwoViewGeometry matches;
+    matches.inlier_matches = {{0, 0}, {1, 1}};
+    if (matches_first) {
+      graph->AddTwoViewGeometry(1, 2, matches);
+    }
+    manager.AddImage(1);
+    if (!matches_first) {
+      graph->AddTwoViewGeometry(1, 2, matches);
+    }
+    manager.AddImage(2);
+
+    EXPECT_EQ(manager.NumVisibleCorrespondences(1), 2);
+    EXPECT_EQ(manager.NumVisibleCorrespondences(2), 2);
+    ASSERT_NO_THROW(manager.DeRegisterFrame(1));
+    EXPECT_EQ(manager.NumVisibleCorrespondences(1), 0);
+    EXPECT_EQ(manager.NumVisibleCorrespondences(2), 0);
+  }
+}
+
 }  // namespace
 }  // namespace colmap
