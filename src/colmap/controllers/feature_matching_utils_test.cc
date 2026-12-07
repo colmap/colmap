@@ -331,8 +331,12 @@ TEST(FeatureMatcherController, MatchPropagatesMatcherErrors) {
   EXPECT_FALSE(
       data.database->ExistsMatches(data.image_ids[0], data.image_ids[1]));
 
-  EXPECT_TRUE(data.database->ExistsTwoViewGeometry(data.image_ids[0],
+  ASSERT_TRUE(data.database->ExistsTwoViewGeometry(data.image_ids[0],
                                                    data.image_ids[1]));
+  const auto retained =
+      data.database->ReadTwoViewGeometry(data.image_ids[0], data.image_ids[1]);
+  EXPECT_EQ(retained.config, imported_geometry.config);
+  EXPECT_EQ(retained.inlier_matches, imported_geometry.inlier_matches);
 
   // The controller remains usable for pairs without the broken image.
   controller.Match({{data.image_ids[1], data.image_ids[2]}});
