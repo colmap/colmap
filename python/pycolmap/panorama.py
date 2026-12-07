@@ -243,10 +243,11 @@ class PanoProcessor:
         self._lock = Lock()
 
         # These are initialized on the first pano image
-        # to avoid recomputing the rays for each pano image.
+        # to avoid recomputing the rays and ownership masks for each pano image.
         self._camera: pycolmap.Camera | None = None
         self._pano_size: tuple[int, int] | None = None
         self._rays_in_cam: npt.NDArray[np.floating] | None = None
+        self._masks: list[npt.NDArray[np.uint8]] = []
 
     def process(self, pano_name: str) -> None:
         import cv2
@@ -289,7 +290,7 @@ class PanoProcessor:
             raise ValueError("Only 360° panoramas are supported.")
 
         with self._lock:
-            if self._camera is None:  # First image, precompute rays once.
+            if self._camera is None:  # First image, precompute shared geometry.
                 self._camera = create_virtual_camera(
                     pano_width=pano_width,
                     pano_height=pano_height,
@@ -300,6 +301,22 @@ class PanoProcessor:
                     rig_camera.camera = self._camera
                 self._pano_size = (pano_width, pano_height)
                 self._rays_in_cam = get_virtual_camera_rays(self._camera)
+                for cam_idx, cam_from_pano_r in enumerate(
+                    self.cams_from_pano_rotation
+                ):
+                    rays_in_pano = self._rays_in_cam @ cam_from_pano_r
+                    # Extract features only in the closest virtual camera.
+                    # These uint8 masks depend on the rig, not the pano pixels.
+                    closest_camera = np.argmax(
+                        rays_in_pano @ self.cam_centers_in_pano.T, -1
+                    )
+                    mask = (
+                        ((closest_camera == cam_idx) * 255)
+                        .astype(np.uint8)
+                        .reshape(self._camera.width, self._camera.height)
+                        .transpose()
+                    )
+                    self._masks.append(np.ascontiguousarray(mask))
             else:  # Later images, verify consistent panoramas.
                 if (pano_width, pano_height) != self._pano_size:
                     raise ValueError(
@@ -326,17 +343,7 @@ class PanoProcessor:
                 # Clip interpolation round-off near the int32 limits.
                 info = np.iinfo(np.int32)
                 image = np.rint(image).clip(info.min, info.max).astype(np.int32)
-            # We define a mask such that each pixel of the panorama has its
-            # features extracted only in a single virtual camera.
-            closest_camera = np.argmax(
-                rays_in_pano @ self.cam_centers_in_pano.T, -1
-            )
-            mask = (
-                ((closest_camera == cam_idx) * 255)
-                .astype(np.uint8)
-                .reshape(self._camera.width, self._camera.height)
-                .transpose()
-            )
+            mask = self._masks[cam_idx]
 
             image_name = (
                 self.rig_config.cameras[cam_idx].image_prefix + pano_name
