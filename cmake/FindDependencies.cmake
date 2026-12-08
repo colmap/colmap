@@ -154,6 +154,8 @@ else()
             "or set -DFETCH_BOOST=ON.")
 endif()
 
+include(FindColmapProtobuf)
+
 find_package(Eigen3 ${COLMAP_FIND_TYPE})
 
 find_package(OpenImageIO ${COLMAP_FIND_TYPE})
