@@ -484,7 +484,7 @@ target_include_directories(
 install(
     TARGETS colmap ${COLMAP_EXPORT_LIBS}
     EXPORT colmap-targets
-    LIBRARY DESTINATION thirdparty/)
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 
 # Generate config and version.
 include(CMakePackageConfigHelpers)
