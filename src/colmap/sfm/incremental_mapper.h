@@ -3,15 +3,12 @@
 #pragma once
 
 #include "colmap/estimators/bundle_adjustment.h"
-#include "colmap/math/math.h"
 #include "colmap/scene/camera.h"
 #include "colmap/scene/database_cache.h"
 #include "colmap/scene/reconstruction.h"
 #include "colmap/sfm/incremental_triangulator.h"
 #include "colmap/sfm/observation_manager.h"
 #include "colmap/util/hash_containers.h"
-
-#include <cmath>
 
 namespace colmap {
 
@@ -118,16 +115,6 @@ class IncrementalMapper {
     // List of cameras for which to fix the camera parameters independent
     // of refine_focal_length, refine_principal_point, and refine_extra_params.
     FlatHashSet<camera_t> constant_cameras;
-
-    // Whether to use prior camera positions
-    bool use_prior_position = false;
-
-    // Whether to use a robust loss on prior locations
-    bool use_robust_loss_on_prior_position = false;
-
-    // Threshold on the residual for the robust loss
-    // (sqrt of chi2 for 3DOF at 95% = 2.795).
-    double prior_position_loss_scale = std::sqrt(kChiSquare95ThreeDof);
 
     // Number of threads.
     int num_threads = -1;
@@ -237,7 +224,8 @@ class IncrementalMapper {
       image_t image_id,
       const FlatHashSet<point3D_t>& point3D_ids);
 
-  // Global bundle adjustment using Ceres Solver.
+  // Global bundle adjustment using Ceres Solver. Uses the pose priors of the
+  // database cache if ba_options.pose_prior.use_position is enabled.
   bool AdjustGlobalBundle(const Options& options,
                           const BundleAdjustmentOptions& ba_options);
 
