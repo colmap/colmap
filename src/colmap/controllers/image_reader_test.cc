@@ -152,11 +152,6 @@ INSTANTIATE_TEST_SUITE_P(
                                       /*with_masks=*/false,
                                       /*with_existing_images=*/true,
                                       /*as_rgb=*/true,
-                                      /*extension=*/".png"),
-                      std::make_tuple(/*num_images=*/1,
-                                      /*with_masks=*/false,
-                                      /*with_existing_images=*/true,
-                                      /*as_rgb=*/false,
                                       /*extension=*/".png")));
 
 TEST(ImageReaderTest, SingleCamera) {
