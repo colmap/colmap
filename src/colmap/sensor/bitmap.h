@@ -161,6 +161,8 @@ class Bitmap {
                    const std::string_view& type,
                    const void* value);
   void SetMetaData(const std::string_view& name, const std::string_view& value);
+  // Remove the named attribute, if present (case-insensitive).
+  void RemoveMetaData(const std::string_view& name);
   bool GetMetaData(const std::string_view& name,
                    const std::string_view& type,
                    void* value) const;
