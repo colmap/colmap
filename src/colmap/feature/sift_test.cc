@@ -17,8 +17,11 @@
 #if defined(COLMAP_CUDA_ENABLED) || defined(COLMAP_HIP_ENABLED)
 #include "colmap/util/cuda.h"
 #endif
+#include "thirdparty/VLFeat/sift.h"
 
+#include <array>
 #include <functional>
+#include <memory>
 #include <set>
 #include <utility>
 
@@ -173,6 +176,35 @@ INSTANTIATE_TEST_SUITE_P(
         SiftCpuExtractionParams{
             "CovariantAffineDSPSift", true, true, false, false, 22}),
     [](const auto& info) { return info.param.name; });
+
+TEST(VLFeatSift, SingletonOctavesHaveNoOrientationOrDescriptor) {
+  const std::array<float, 8> pixels{};
+  for (const auto& [width, height] : {std::pair{1, 8}, std::pair{8, 1}}) {
+    SCOPED_TRACE(::testing::Message() << width << " x " << height);
+    const std::unique_ptr<VlSiftFilt, decltype(&vl_sift_delete)> filter(
+        vl_sift_new(width, height, 1, 3, 0), vl_sift_delete);
+    ASSERT_NE(filter, nullptr);
+    ASSERT_EQ(vl_sift_process_first_octave(filter.get(), pixels.data()),
+              VL_ERR_OK);
+
+    VlSiftKeypoint keypoint{};
+    vl_sift_keypoint_init(filter.get(), &keypoint, 0, 0, 2);
+    const int initial_gradient_octave = filter->grad_o;
+    ASSERT_NE(initial_gradient_octave, filter->o_cur);
+    std::array<double, 4> angles{};
+    EXPECT_EQ(vl_sift_calc_keypoint_orientations(
+                  filter.get(), angles.data(), &keypoint),
+              0);
+    EXPECT_EQ(filter->grad_o, initial_gradient_octave);
+
+    std::array<float, 128> descriptor;
+    descriptor.fill(1);
+    const auto expected = descriptor;
+    vl_sift_calc_keypoint_descriptor(
+        filter.get(), descriptor.data(), &keypoint, 0);
+    EXPECT_EQ(descriptor, expected);
+  }
+}
 
 TEST(ExtractSiftFeaturesGPU, Nominal) {
   RunGpuTest([] {
