@@ -44,7 +44,8 @@ class DatabaseCache {
 
   DatabaseCache();
 
-  // Load cameras, images, features, and matches from database.
+  // Load cameras, images, features, and matches from database, replacing
+  // previously cached data.
   void Load(const Database& database, const Options& options);
 
   static std::shared_ptr<DatabaseCache> Create(const Database& database,
@@ -101,8 +102,6 @@ class DatabaseCache {
   const class Image* FindImageWithName(const std::string& name) const;
 
  private:
-  void ConvertPosePriorsToENU();
-
   NodeHashMap<rig_t, class Rig> rigs_;
   NodeHashMap<camera_t, struct Camera> cameras_;
   NodeHashMap<frame_t, class Frame> frames_;

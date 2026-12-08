@@ -52,8 +52,8 @@ fi
 COMPILER_TOOLS_DIR="${CONTAINER_COMPILER_CACHE_DIR}/bin"
 mkdir -p ${COMPILER_TOOLS_DIR}
 if [ ! -f "${COMPILER_TOOLS_DIR}/ccache" ]; then
-    FILE="ccache-4.10.1-linux-x86_64"
-    curl -sSLO https://github.com/ccache/ccache/releases/download/v4.10.1/${FILE}.tar.xz
+    FILE="ccache-4.14.1-linux-x86_64-glibc"
+    curl -sSLO https://github.com/ccache/ccache/releases/download/v4.14.1/${FILE}.tar.xz
     tar -xf ${FILE}.tar.xz
     cp ${FILE}/ccache ${COMPILER_TOOLS_DIR}
 fi
@@ -62,8 +62,11 @@ ln -sf ${COMPILER_TOOLS_DIR}/ccache /usr/local/bin/ccache
 ccache --zero-stats
 
 # Setup vcpkg
+VCPKG_COMMIT=$(sed -n 's/.*"baseline":[[:space:]]*"\([^"]*\)".*/\1/p' "${CURRDIR}/vcpkg-configuration.json" | head -n 1)
+test -n "${VCPKG_COMMIT}"
 git clone https://github.com/microsoft/vcpkg ${VCPKG_INSTALLATION_ROOT}
 cd ${VCPKG_INSTALLATION_ROOT}
+git checkout "${VCPKG_COMMIT}"
 ./bootstrap-vcpkg.sh
 ./vcpkg integrate install
 

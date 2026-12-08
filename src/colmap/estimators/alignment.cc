@@ -4,6 +4,7 @@
 
 #include "colmap/estimators/solvers/similarity_transform.h"
 #include "colmap/geometry/pose.h"
+#include "colmap/geometry/pose_prior.h"
 #include "colmap/math/math.h"
 #include "colmap/optim/loransac.h"
 #include "colmap/scene/projection.h"
@@ -214,10 +215,7 @@ bool AlignReconstructionToPosePriors(
     const Reconstruction& src_reconstruction,
     const std::vector<PosePrior>& tgt_pose_priors,
     RANSACOptions ransac_options,
-    const double prior_position_fallback_stddev,
     Sim3d* tgt_from_src) {
-  THROW_CHECK_GT(prior_position_fallback_stddev, 0.0);
-
   std::vector<Eigen::Vector3d> src;
   std::vector<Eigen::Vector3d> tgt;
   std::vector<double> rms_vars;
@@ -229,6 +227,15 @@ bool AlignReconstructionToPosePriors(
   for (const auto& pose_prior : tgt_pose_priors) {
     if (pose_prior.corr_data_id.sensor_id.type == SensorType::CAMERA &&
         pose_prior.HasPosition()) {
+      if (pose_prior.coordinate_system ==
+          PosePrior::CoordinateSystem::UNDEFINED) {
+        LOG_FIRST_N(WARNING, 1) << "Pose priors have UNDEFINED coordinate "
+                                   "system; assuming Cartesian.";
+      } else {
+        THROW_CHECK(pose_prior.coordinate_system ==
+                    PosePrior::CoordinateSystem::CARTESIAN)
+            << "Pose priors must be in a Cartesian coordinate system";
+      }
       THROW_CHECK(tgt_image_to_pose_prior
                       .emplace(pose_prior.corr_data_id.id, pose_prior)
                       .second)
@@ -255,12 +262,9 @@ bool AlignReconstructionToPosePriors(
   }
 
   if (ransac_options.max_error <= 0) {
-    if (rms_vars.empty()) {
-      LOG(WARNING) << "No pose priors with valid covariance found.";
-      rms_vars.push_back(prior_position_fallback_stddev *
-                         prior_position_fallback_stddev);
-    }
-
+    THROW_CHECK(!rms_vars.empty())
+        << "Either set ransac_options.max_error > 0 or provide pose prior "
+           "position covariances";
     // Scale the median RMS variance by the 95% chi-square quantile for 3 DOF.
     ransac_options.max_error =
         std::sqrt(kChiSquare95ThreeDof * Median(rms_vars));
@@ -395,11 +399,7 @@ bool AlignReconstructionsViaPoints(const Reconstruction& src_reconstruction,
       }
       const Point2D& tgt_point2D = tgt_image.Point2D(track_el.point2D_idx);
       if (tgt_point2D.HasPoint3D()) {
-        if (counts.find(tgt_point2D.point3D_id) != counts.end()) {
-          counts[tgt_point2D.point3D_id]++;
-        } else {
-          counts[tgt_point2D.point3D_id] = 0;
-        }
+        ++counts[tgt_point2D.point3D_id];
       }
     }
     if (counts.empty()) {
@@ -442,8 +442,23 @@ void CopyRegisteredImage(image_t image_id,
         src_reconstruction.Camera(src_image.CameraId()));
   }
   if (!tgt_reconstruction.ExistsRig(src_image.FramePtr()->RigId())) {
-    tgt_reconstruction.AddRig(
-        src_reconstruction.Rig(src_image.FramePtr()->RigId()));
+    Rig tgt_rig = src_reconstruction.Rig(src_image.FramePtr()->RigId());
+    // All cameras must exist before adding their rig, including sensors that
+    // have no image in the frame currently being copied.
+    for (const sensor_t& sensor_id : tgt_rig.SensorIds()) {
+      if (sensor_id.type == SensorType::CAMERA &&
+          !tgt_reconstruction.ExistsCamera(sensor_id.id)) {
+        tgt_reconstruction.AddCamera(src_reconstruction.Camera(sensor_id.id));
+      }
+    }
+    // Rig baselines must use the same scale as the transformed camera poses
+    // and points. Existing target rigs already use the target scale.
+    for (auto& [_, sensor_from_rig] : tgt_rig.NonRefSensors()) {
+      if (sensor_from_rig.has_value()) {
+        sensor_from_rig->translation() *= tgt_from_src.scale();
+      }
+    }
+    tgt_reconstruction.AddRig(std::move(tgt_rig));
   }
   if (!tgt_reconstruction.ExistsFrame(src_image.FrameId())) {
     Frame tgt_frame = src_reconstruction.Frame(src_image.FrameId());

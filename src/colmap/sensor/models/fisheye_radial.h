@@ -82,15 +82,15 @@ struct OpenCVFisheyeCameraModel
     return true;
   }
 
+  template <typename T>
   static inline bool CamFromImg(
-      const double* params, double x, double y, double* u, double* v) {
-    double uu, vv;
+      const T* params, const T& x, const T& y, T* u, T* v) {
+    T uu, vv;
     FisheyeFromImg(params, x, y, &uu, &vv);
     if (!IterativeUndistortion(&params[4], &uu, &vv)) {
       return false;
     }
-    NormalFromFisheye(uu, vv, u, v);
-    return true;
+    return NormalFromFisheye(uu, vv, u, v);
   }
 
   template <typename T>
@@ -183,15 +183,15 @@ struct SimpleRadialFisheyeCameraModel
     return true;
   }
 
+  template <typename T>
   static inline bool CamFromImg(
-      const double* params, double x, double y, double* u, double* v) {
-    double uu, vv;
+      const T* params, const T& x, const T& y, T* u, T* v) {
+    T uu, vv;
     FisheyeFromImg(params, x, y, &uu, &vv);
     if (!IterativeUndistortion(&params[3], &uu, &vv)) {
       return false;
     }
-    NormalFromFisheye(uu, vv, u, v);
-    return true;
+    return NormalFromFisheye(uu, vv, u, v);
   }
 
   template <typename T>
@@ -278,15 +278,15 @@ struct RadialFisheyeCameraModel
     return true;
   }
 
+  template <typename T>
   static inline bool CamFromImg(
-      const double* params, double x, double y, double* u, double* v) {
-    double uu, vv;
+      const T* params, const T& x, const T& y, T* u, T* v) {
+    T uu, vv;
     FisheyeFromImg(params, x, y, &uu, &vv);
     if (!IterativeUndistortion(&params[3], &uu, &vv)) {
       return false;
     }
-    NormalFromFisheye(uu, vv, u, v);
-    return true;
+    return NormalFromFisheye(uu, vv, u, v);
   }
 
   template <typename T>

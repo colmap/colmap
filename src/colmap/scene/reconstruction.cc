@@ -32,6 +32,7 @@ Reconstruction::Reconstruction(const Reconstruction& other)
   for (auto& [_, frame] : frames_) {
     frame.ResetRigPtr();
     frame.SetRigPtr(&Rig(frame.RigId()));
+    frame.FinalizeDataIds();
   }
   for (auto& [_, image] : images_) {
     image.ResetCameraPtr();
@@ -54,6 +55,7 @@ Reconstruction& Reconstruction::operator=(const Reconstruction& other) {
     for (auto& [_, frame] : frames_) {
       frame.ResetRigPtr();
       frame.SetRigPtr(&Rig(frame.RigId()));
+      frame.FinalizeDataIds();
     }
     for (auto& [_, image] : images_) {
       image.ResetCameraPtr();
@@ -502,25 +504,30 @@ void Reconstruction::AddImageWithTrivialFrame(class Image image,
 
 void Reconstruction::AddPoint3D(const point3D_t point3D_id,
                                 struct Point3D point3D) {
-  max_point3D_id_ = std::max(max_point3D_id_, point3D_id);
-
+  THROW_CHECK_NE(point3D_id, kInvalidPoint3DId);
+  // Validate the whole track before publishing any reverse image association.
   for (const auto& track_el : point3D.track.Elements()) {
-    class Image& image = Image(track_el.image_id);
-    const Point2D& point2D = image.Point2D(track_el.point2D_idx);
+    const Point2D& point2D =
+        Image(track_el.image_id).Point2D(track_el.point2D_idx);
     if (point2D.HasPoint3D()) {
       THROW_CHECK_EQ(point2D.point3D_id, point3D_id);
-    } else {
-      image.SetPoint3DForPoint2D(track_el.point2D_idx, point3D_id);
     }
+  }
+
+  const auto [it, inserted] = points3D_.emplace(point3D_id, std::move(point3D));
+  THROW_CHECK(inserted);
+  for (const auto& track_el : it->second.track.Elements()) {
+    class Image& image = Image(track_el.image_id);
+    image.SetPoint3DForPoint2D(track_el.point2D_idx, point3D_id);
     THROW_CHECK_LE(image.NumPoints3D(), image.NumPoints2D());
   }
-  THROW_CHECK(points3D_.emplace(point3D_id, std::move(point3D)).second);
+  max_point3D_id_ = std::max(max_point3D_id_, point3D_id);
 }
 
 point3D_t Reconstruction::AddPoint3D(const Eigen::Vector3d& xyz,
                                      Track track,
                                      const Eigen::Vector3ub& color) {
-  const point3D_t point3D_id = ++max_point3D_id_;
+  const point3D_t point3D_id = max_point3D_id_ + 1;
   struct Point3D point3D;
   point3D.xyz = xyz;
   point3D.track = std::move(track);
@@ -534,11 +541,11 @@ void Reconstruction::AddObservation(const point3D_t point3D_id,
   class Image& image = Image(track_el.image_id);
   THROW_CHECK(!image.Point2D(track_el.point2D_idx).HasPoint3D());
 
-  image.SetPoint3DForPoint2D(track_el.point2D_idx, point3D_id);
-  THROW_CHECK_LE(image.NumPoints3D(), image.NumPoints2D());
-
   struct Point3D& point3D = Point3D(point3D_id);
   point3D.track.AddElement(track_el);
+
+  image.SetPoint3DForPoint2D(track_el.point2D_idx, point3D_id);
+  THROW_CHECK_LE(image.NumPoints3D(), image.NumPoints2D());
 }
 
 point3D_t Reconstruction::MergePoints3D(const point3D_t point3D_id1,
@@ -550,10 +557,19 @@ point3D_t Reconstruction::MergePoints3D(const point3D_t point3D_id1,
       (point3D1.track.Length() * point3D1.xyz +
        point3D2.track.Length() * point3D2.xyz) /
       (point3D1.track.Length() + point3D2.track.Length());
-  const Eigen::Vector3d merged_rgb =
-      (point3D1.track.Length() * point3D1.color.cast<double>() +
-       point3D2.track.Length() * point3D2.color.cast<double>()) /
-      (point3D1.track.Length() + point3D2.track.Length());
+  // Black denotes a not yet extracted color, so it is excluded from averaging.
+  const Eigen::Vector3ub kBlackColor = Eigen::Vector3ub::Zero();
+  Eigen::Vector3ub merged_color;
+  if (point3D1.color == kBlackColor) {
+    merged_color = point3D2.color;
+  } else if (point3D2.color == kBlackColor) {
+    merged_color = point3D1.color;
+  } else {
+    merged_color = ((point3D1.track.Length() * point3D1.color.cast<double>() +
+                     point3D2.track.Length() * point3D2.color.cast<double>()) /
+                    (point3D1.track.Length() + point3D2.track.Length()))
+                       .cast<uint8_t>();
+  }
 
   Track merged_track;
   merged_track.Reserve(point3D1.track.Length() + point3D2.track.Length());
@@ -563,8 +579,8 @@ point3D_t Reconstruction::MergePoints3D(const point3D_t point3D_id1,
   DeletePoint3D(point3D_id1);
   DeletePoint3D(point3D_id2);
 
-  const point3D_t merged_point3D_id = AddPoint3D(
-      merged_xyz, std::move(merged_track), merged_rgb.cast<uint8_t>());
+  const point3D_t merged_point3D_id =
+      AddPoint3D(merged_xyz, std::move(merged_track), merged_color);
 
   return merged_point3D_id;
 }
@@ -807,8 +823,9 @@ Reconstruction Reconstruction::Crop(const Eigen::AlignedBox3d& bbox) const {
       for (const auto& track_el : point3D.track.Elements()) {
         cropped_frame_ids.insert(Image(track_el.image_id).FrameId());
       }
-      cropped_reconstruction.AddPoint3D(
+      const point3D_t new_point3D_id = cropped_reconstruction.AddPoint3D(
           point3D.xyz, point3D.track, point3D.color);
+      cropped_reconstruction.Point3D(new_point3D_id).error = point3D.error;
     }
   }
   for (const auto& [frame_id, _] : cropped_reconstruction.Frames()) {
@@ -969,12 +986,19 @@ void Reconstruction::Write(const std::filesystem::path& path) const {
   WriteBinary(path);
 }
 
-void Reconstruction::ReadText(const std::filesystem::path& path) {
+void Reconstruction::Clear() {
   cameras_.clear();
   rigs_.clear();
   frames_.clear();
   images_.clear();
   points3D_.clear();
+  reg_frame_ids_.clear();
+  num_reg_images_ = 0;
+  max_point3D_id_ = 0;
+}
+
+void Reconstruction::ReadText(const std::filesystem::path& path) {
+  Clear();
   ReadCamerasText(*this, path / "cameras.txt");
   const auto rigs_path = path / "rigs.txt";
   if (ExistsFile(rigs_path)) {
@@ -989,11 +1013,7 @@ void Reconstruction::ReadText(const std::filesystem::path& path) {
 }
 
 void Reconstruction::ReadBinary(const std::filesystem::path& path) {
-  cameras_.clear();
-  rigs_.clear();
-  frames_.clear();
-  images_.clear();
-  points3D_.clear();
+  Clear();
   ReadCamerasBinary(*this, path / "cameras.bin");
   const auto rigs_path = path / "rigs.bin";
   if (ExistsFile(rigs_path)) {
@@ -1044,21 +1064,13 @@ std::vector<PlyPoint> Reconstruction::ConvertToPLY() const {
 }
 
 void Reconstruction::ImportPLY(const std::filesystem::path& path) {
-  points3D_.clear();
-
-  const auto ply_points = ReadPly(path);
-
-  points3D_.reserve(ply_points.size());
-
-  for (const auto& ply_point : ply_points) {
-    AddPoint3D(Eigen::Vector3d(ply_point.x, ply_point.y, ply_point.z),
-               Track(),
-               Eigen::Vector3ub(ply_point.r, ply_point.g, ply_point.b));
-  }
+  ImportPLY(ReadPly(path));
 }
 
 void Reconstruction::ImportPLY(const std::vector<PlyPoint>& ply_points) {
-  points3D_.clear();
+  while (!points3D_.empty()) {
+    DeletePoint3D(points3D_.begin()->first);
+  }
   points3D_.reserve(ply_points.size());
   for (const auto& ply_point : ply_points) {
     AddPoint3D(Eigen::Vector3d(ply_point.x, ply_point.y, ply_point.z),

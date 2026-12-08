@@ -8,6 +8,7 @@
 #include "colmap/controllers/hierarchical_pipeline.h"
 #include "colmap/controllers/option_manager.h"
 #include "colmap/controllers/rotation_averaging.h"
+#include "colmap/controllers/single_view_calibration.h"
 #include "colmap/estimators/bundle_adjustment.h"
 #include "colmap/estimators/solvers/similarity_transform.h"
 #include "colmap/estimators/view_graph_calibration.h"
@@ -84,12 +85,18 @@ int RunAutomaticReconstructor(int argc, char** argv) {
                            &reconstruction_options.single_camera_per_folder);
   options.AddDefaultOption("camera_params",
                            &reconstruction_options.camera_params);
+  options.AddDefaultOption("refine_intrinsics",
+                           &reconstruction_options.refine_intrinsics);
   options.AddDefaultOption("extraction", &reconstruction_options.extraction);
+  options.AddDefaultOption("single_view_calibration",
+                           &reconstruction_options.single_view_calibration);
   options.AddDefaultOption("matching", &reconstruction_options.matching);
   options.AddDefaultOption("sparse", &reconstruction_options.sparse);
   options.AddDefaultOption("dense", &reconstruction_options.dense);
   options.AddDefaultOption(
-      "feature", &feature, "{sift, aliked, loma, loma128}");
+      "feature", &feature, "{sift, aliked, loma, loma128, flexglue}");
+  options.AddDefaultOption("max_num_features",
+                           &reconstruction_options.max_num_features);
   options.AddDefaultOption(
       "mapper", &mapper, "{incremental, hierarchical, global}");
   options.AddDefaultOption("mesher", &mesher, "{poisson, delaunay}");
@@ -760,6 +767,16 @@ int RunViewGraphCalibrator(int argc, char** argv) {
   options.AddDefaultOption("max_calibration_error",
                            &calibration_options.max_calibration_error,
                            "Maximum calibration error for an image pair");
+  options.AddDefaultOption(
+      "min_num_inliers",
+      &calibration_options.min_num_inliers,
+      "Minimum number of inliers for an image pair to be optimized");
+  options.AddDefaultOption("warmup_loss_function_scale",
+                           &calibration_options.warmup_loss_function_scale,
+                           "Scale of the Cauchy loss in the warm-up stage");
+  options.AddDefaultOption("loss_function_scale",
+                           &calibration_options.loss_function_scale,
+                           "Scale of the Tukey loss in the final stage");
   options.AddDefaultOption("relpose_max_error",
                            &calibration_options.relpose_max_error,
                            "Maximum error for relative pose re-estimation");
@@ -782,6 +799,34 @@ int RunViewGraphCalibrator(int argc, char** argv) {
   }
 
   LOG(INFO) << "View graph calibration completed successfully";
+  return EXIT_SUCCESS;
+}
+
+int RunSingleViewCalibrator(int argc, char** argv) {
+  std::filesystem::path image_list_path;
+
+  OptionManager options;
+  options.AddDatabaseOptions();
+  options.AddImageOptions();
+  options.AddDefaultOption("image_list_path", &image_list_path);
+  options.AddSingleViewCalibrationOptions();
+  if (!options.Parse(argc, argv)) {
+    return EXIT_FAILURE;
+  }
+
+  std::vector<std::string> image_names;
+  if (!image_list_path.empty()) {
+    image_names = ReadTextFileLines(image_list_path);
+  }
+
+  auto calibrator =
+      CreateSingleViewCalibrationController(*options.database_path,
+                                            *options.image_path,
+                                            *options.single_view_calibration,
+                                            image_names);
+  calibrator->Start();
+  calibrator->Wait();
+
   return EXIT_SUCCESS;
 }
 
