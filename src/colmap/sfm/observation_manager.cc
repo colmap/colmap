@@ -84,21 +84,28 @@ void ObservationManager::AddImage(const image_t image_id) {
   const Image& image = reconstruction_.Image(image_id);
   ImageStat image_stat = InitImageStat(image_id, image);
   const auto& registered_frames = reconstruction_.RegFrameIds();
-  const auto count_registered_matches = [&](const image_t target_id) {
-    point2D_t count = 0;
+  const bool has_matches =
+      correspondence_graph_ && image_stat.num_observations > 0;
+  std::vector<image_t> registered_image_ids;
+  if (has_matches) {
+    registered_image_ids.reserve(reconstruction_.NumRegImages());
     for (const frame_t frame_id : registered_frames) {
       for (const data_t& data_id : reconstruction_.Frame(frame_id).ImageIds()) {
         // A staged image outside the pair-ID range cannot have any matches.
         if (data_id.id < kMaxNumImages) {
-          count += correspondence_graph_->NumMatchesBetweenImages(target_id,
-                                                                  data_id.id);
+          registered_image_ids.push_back(data_id.id);
         }
       }
     }
+  }
+  const auto count_registered_matches = [&](const image_t target_id) {
+    point2D_t count = 0;
+    for (const image_t registered_id : registered_image_ids) {
+      count += correspondence_graph_->NumMatchesBetweenImages(target_id,
+                                                              registered_id);
+    }
     return count;
   };
-  const bool has_matches =
-      correspondence_graph_ && image_stat.num_observations > 0;
   if (has_matches) {
     image_stat.num_visible_correspondences = count_registered_matches(image_id);
   }
