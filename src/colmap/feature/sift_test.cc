@@ -576,6 +576,43 @@ TEST(SiftCPUFeatureMatcherFaissVsBruteForce, Nominal) {
   }
 }
 
+TEST(MatchGuidedSiftFeaturesCPU, RejectsGeometryEvenAtMaximumDistance) {
+  const Camera camera = Camera::CreateFromModelId(
+      1, CameraModelId::kSimplePinhole, 100.0, 100, 100);
+  auto descriptors = std::make_shared<FeatureDescriptors>(
+      FeatureExtractorType::SIFT, FeatureDescriptorsData::Zero(2, 128));
+  descriptors->data.block<1, 4>(0, 0).setConstant(255);
+  descriptors->data.block<1, 4>(1, 4).setConstant(255);
+  const FeatureMatcher::Image image1 = {
+      1,
+      &camera,
+      std::make_shared<FeatureKeypoints>(
+          std::vector<FeatureKeypoint>{{20, 20}, {30, 20}}),
+      descriptors};
+  const FeatureMatcher::Image image2 = {
+      2,
+      &camera,
+      std::make_shared<FeatureKeypoints>(
+          std::vector<FeatureKeypoint>{{30, 20}, {20, 20}}),
+      descriptors};
+
+  for (const bool cross_check : {false, true}) {
+    SCOPED_TRACE(cross_check);
+    FeatureMatchingOptions options(FeatureMatcherType::SIFT_BRUTEFORCE);
+    options.use_gpu = false;
+    options.sift->max_distance = 1.0;
+    options.sift->cross_check = cross_check;
+    auto matcher = CreateSiftFeatureMatcher(options);
+    auto geometry = CreatePlanarTwoViewGeometry();
+    matcher->MatchGuided(/*max_error=*/1.0, image1, image2, &geometry);
+    EXPECT_TRUE(geometry.inlier_matches.empty());
+
+    (*geometry.H)(0, 2) = 10.0;
+    matcher->MatchGuided(/*max_error=*/1.0, image1, image2, &geometry);
+    CheckEqualMatches(geometry.inlier_matches, FeatureMatches{{0, 0}});
+  }
+}
+
 TEST(MatchGuidedSiftFeaturesCPU, Nominal) {
   const Camera camera = Camera::CreateFromModelId(
       1, CameraModelId::kSimplePinhole, 100.0, 100, 200);
