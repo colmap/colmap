@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
+import math
+
 import pycolmap
 
 
@@ -42,5 +44,32 @@ def test_estimate_triangulation_options_ransac_property() -> None:
     assert isinstance(ransac, pycolmap.RANSACOptions)
 
 
-def test_estimate_triangulation_is_callable() -> None:
-    assert callable(pycolmap.estimate_triangulation)
+def test_estimate_triangulation_excludes_failed_unprojection() -> None:
+    pinhole = pycolmap.Camera(
+        model="SIMPLE_PINHOLE",
+        width=400,
+        height=400,
+        params=[100.0, 200.0, 200.0],
+    )
+    fisheye = pycolmap.Camera(
+        model="SIMPLE_FISHEYE",
+        width=400,
+        height=400,
+        params=[100.0, 200.0, 200.0],
+    )
+    invalid_pixel = [200.0 + 100.0 * math.radians(95.0), 200.0]
+    assert fisheye.cam_ray_from_img(invalid_pixel) is None
+    points = [[215.0, 200.0], invalid_pixel, [187.5, 200.0]]
+    poses = [
+        pycolmap.Rigid3d(pycolmap.Rotation3d(), [x, 0.0, 0.0])
+        for x in (0.6, 0.0, -0.5)
+    ]
+    cameras = [pinhole, fisheye, pinhole]
+
+    result = pycolmap.estimate_triangulation(points, poses, cameras)
+    assert result is not None
+    assert list(result["inliers"]) == [True, False, True]
+    assert (
+        pycolmap.estimate_triangulation(points[:2], poses[:2], cameras[:2])
+        is None
+    )
