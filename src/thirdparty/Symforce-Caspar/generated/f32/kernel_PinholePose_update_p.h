@@ -2,16 +2,11 @@
 
 #include <cuda_runtime.h>
 
-#include "shared_indices.h"
-
 namespace caspar {
 
-void PinholePoseUpdateP(float *PinholePose_z,
-                        unsigned int PinholePose_z_num_alloc,
-                        float *PinholePose_p_k,
-                        unsigned int PinholePose_p_k_num_alloc,
-                        const float *const beta, float *out_PinholePose_p_kp1,
-                        unsigned int out_PinholePose_p_kp1_num_alloc,
-                        size_t problem_size);
+void PinholePoseUpdateP(float* PinholePose_z, unsigned int PinholePose_z_num_alloc,
+                        float* PinholePose_p_k, unsigned int PinholePose_p_k_num_alloc,
+                        const float* const beta, float* out_PinholePose_p_kp1,
+                        unsigned int out_PinholePose_p_kp1_num_alloc, size_t problem_size);
 
-} // namespace caspar
+}  // namespace caspar

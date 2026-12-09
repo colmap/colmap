@@ -1,3 +1,6 @@
+#include <stdexcept>
+#include <string>
+
 #include <cooperative_groups.h>
 #include <cooperative_groups/details/partitioning.h>
 #include <cooperative_groups/memcpy_async.h>
@@ -11,14 +14,14 @@ namespace cg = cooperative_groups;
 
 namespace caspar {
 
-__global__ void __launch_bounds__(1024, 1)
-    SimpleRadialCalibAlphaDenominatorOrBetaNumeratorKernel(
-        double *SimpleRadialCalib_p_kp1,
-        unsigned int SimpleRadialCalib_p_kp1_num_alloc,
-        double *SimpleRadialCalib_w, unsigned int SimpleRadialCalib_w_num_alloc,
-        double *const SimpleRadialCalib_out, size_t problem_size) {
+__global__ void __launch_bounds__(1024, 1) SimpleRadialCalibAlphaDenominatorOrBetaNumeratorKernel(
+    double* SimpleRadialCalib_p_kp1, unsigned int SimpleRadialCalib_p_kp1_num_alloc,
+    double* SimpleRadialCalib_w, unsigned int SimpleRadialCalib_w_num_alloc,
+    double* const SimpleRadialCalib_out, size_t problem_size) {
   const int global_thread_idx = blockIdx.x * blockDim.x + threadIdx.x;
-  __shared__ uint8_t inout_shared[256];
+  // Scratch data, then the shared indices of each shared accessor; dynamic, so that it may exceed
+  // the 48 KB static shared memory limit (see the launch below).
+  extern __shared__ __align__(16) uint8_t inout_shared[];
 
   __shared__ double SimpleRadialCalib_out_local[1];
 
@@ -26,41 +29,51 @@ __global__ void __launch_bounds__(1024, 1)
 
   if (global_thread_idx < problem_size) {
     ReadIdx2<1024, double, double, double2>(
-        SimpleRadialCalib_p_kp1, 0 * SimpleRadialCalib_p_kp1_num_alloc,
-        global_thread_idx, r0, r1);
-    ReadIdx2<1024, double, double, double2>(SimpleRadialCalib_w,
-                                            0 * SimpleRadialCalib_w_num_alloc,
+        SimpleRadialCalib_p_kp1, 0 * SimpleRadialCalib_p_kp1_num_alloc, global_thread_idx, r0, r1);
+    ReadIdx2<1024, double, double, double2>(SimpleRadialCalib_w, 0 * SimpleRadialCalib_w_num_alloc,
                                             global_thread_idx, r2, r3);
     ReadIdx2<1024, double, double, double2>(
-        SimpleRadialCalib_p_kp1, 2 * SimpleRadialCalib_p_kp1_num_alloc,
-        global_thread_idx, r4, r5);
-    ReadIdx2<1024, double, double, double2>(SimpleRadialCalib_w,
-                                            2 * SimpleRadialCalib_w_num_alloc,
+        SimpleRadialCalib_p_kp1, 2 * SimpleRadialCalib_p_kp1_num_alloc, global_thread_idx, r4, r5);
+    ReadIdx2<1024, double, double, double2>(SimpleRadialCalib_w, 2 * SimpleRadialCalib_w_num_alloc,
                                             global_thread_idx, r6, r7);
     r6 = fma(r4, r6, r1 * r3);
     r6 = fma(r0, r2, r6);
     r6 = fma(r5, r7, r6);
   };
-  SumStore<double>(SimpleRadialCalib_out_local, (double *)inout_shared, 0,
+  SumStore<double>(SimpleRadialCalib_out_local, (double*)inout_shared, 0,
                    global_thread_idx < problem_size, r6);
   SumFlushFinal<double>(SimpleRadialCalib_out_local, SimpleRadialCalib_out, 1);
 }
 
 void SimpleRadialCalibAlphaDenominatorOrBetaNumerator(
-    double *SimpleRadialCalib_p_kp1,
-    unsigned int SimpleRadialCalib_p_kp1_num_alloc, double *SimpleRadialCalib_w,
-    unsigned int SimpleRadialCalib_w_num_alloc,
-    double *const SimpleRadialCalib_out, size_t problem_size) {
-
+    double* SimpleRadialCalib_p_kp1, unsigned int SimpleRadialCalib_p_kp1_num_alloc,
+    double* SimpleRadialCalib_w, unsigned int SimpleRadialCalib_w_num_alloc,
+    double* const SimpleRadialCalib_out, size_t problem_size) {
   if (problem_size == 0) {
     return;
   }
 
   const int n_blocks = (problem_size + 1024 - 1) / 1024;
-  SimpleRadialCalibAlphaDenominatorOrBetaNumeratorKernel<<<n_blocks, 1024>>>(
-      SimpleRadialCalib_p_kp1, SimpleRadialCalib_p_kp1_num_alloc,
-      SimpleRadialCalib_w, SimpleRadialCalib_w_num_alloc, SimpleRadialCalib_out,
-      problem_size);
+  // Kernels using more than 48 KB of shared memory per block must opt in.
+  static const cudaError_t attribute_error =
+      cudaFuncSetAttribute(SimpleRadialCalibAlphaDenominatorOrBetaNumeratorKernel,
+                           cudaFuncAttributeMaxDynamicSharedMemorySize, 256);
+  if (attribute_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("SimpleRadialCalibAlphaDenominatorOrBetaNumeratorKernel: ") +
+        cudaGetErrorString(attribute_error));
+  }
+  SimpleRadialCalibAlphaDenominatorOrBetaNumeratorKernel<<<n_blocks, 1024, 256>>>(
+      SimpleRadialCalib_p_kp1, SimpleRadialCalib_p_kp1_num_alloc, SimpleRadialCalib_w,
+      SimpleRadialCalib_w_num_alloc, SimpleRadialCalib_out, problem_size);
+  // A launch that fails (e.g. from exceeding shared memory or register limits) otherwise leaves its
+  // outputs untouched without any error.
+  const cudaError_t launch_error = cudaGetLastError();
+  if (launch_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("SimpleRadialCalibAlphaDenominatorOrBetaNumeratorKernel launch failed: ") +
+        cudaGetErrorString(launch_error));
+  }
 }
 
-} // namespace caspar
+}  // namespace caspar

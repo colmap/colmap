@@ -2,17 +2,13 @@
 
 #include <cuda_runtime.h>
 
-#include "shared_indices.h"
-
 namespace caspar {
 
 void SimpleRadialPrincipalPointStartW(
-    double *SimpleRadialPrincipalPoint_precond_diag,
-    unsigned int SimpleRadialPrincipalPoint_precond_diag_num_alloc,
-    const double *const diag, double *SimpleRadialPrincipalPoint_p,
-    unsigned int SimpleRadialPrincipalPoint_p_num_alloc,
-    double *out_SimpleRadialPrincipalPoint_w,
-    unsigned int out_SimpleRadialPrincipalPoint_w_num_alloc,
-    size_t problem_size);
+    double* SimpleRadialPrincipalPoint_precond_diag,
+    unsigned int SimpleRadialPrincipalPoint_precond_diag_num_alloc, const double* const diag,
+    double* SimpleRadialPrincipalPoint_p, unsigned int SimpleRadialPrincipalPoint_p_num_alloc,
+    double* out_SimpleRadialPrincipalPoint_w,
+    unsigned int out_SimpleRadialPrincipalPoint_w_num_alloc, size_t problem_size);
 
-} // namespace caspar
+}  // namespace caspar
