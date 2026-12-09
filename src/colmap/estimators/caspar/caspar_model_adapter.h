@@ -12,9 +12,9 @@
 #include <vector>
 
 #ifdef CASPAR_USE_DOUBLE
-#include "thirdparty/Symforce-Caspar/generated/f64/solver.h"
+#include "colmap/thirdparty/Symforce-Caspar/generated/f64/solver.h"
 #else
-#include "thirdparty/Symforce-Caspar/generated/f32/solver.h"
+#include "colmap/thirdparty/Symforce-Caspar/generated/f32/solver.h"
 #endif
 
 namespace colmap {

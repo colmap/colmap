@@ -1,0 +1,4 @@
+#pragma once
+
+#cmakedefine CASPAR_ENABLED 1
+#cmakedefine CASPAR_USE_DOUBLE 1

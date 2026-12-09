@@ -184,6 +184,10 @@ if(CASPAR_ENABLED AND CUDA_ENABLED)
             "Re-run generate_caspar.py to regenerate.")
     endif()
 
+    file(COPY "${CASPAR_GEN_DIR}/"
+        DESTINATION "${CMAKE_BINARY_DIR}/include/colmap/thirdparty/Symforce-Caspar/generated/${_caspar_precision}"
+        FILES_MATCHING PATTERN "*.h")
+
     include(FetchContent)
     FetchContent_Declare(caspar
         SOURCE_DIR ${CASPAR_GEN_DIR}
