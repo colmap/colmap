@@ -196,7 +196,10 @@ def create_database_from_relative_poses(
         reconstruction.add_image_with_trivial_frame(image)
 
     # Write to database
-    with pycolmap.Database.open(database_path) as db:
+    with (
+        pycolmap.Database.open(database_path) as db,
+        pycolmap.DatabaseTransaction(db),
+    ):
         for camera in reconstruction.cameras.values():
             db.write_camera(camera, use_camera_id=True)
 
