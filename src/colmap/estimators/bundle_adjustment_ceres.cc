@@ -343,6 +343,28 @@ void ParameterizeRigsAndFrames(const BundleAdjustmentOptions& options,
   }
 }
 
+void CheckImageConsistency(const Image& image,
+                           const Reconstruction& reconstruction) {
+  THROW_CHECK(image.HasCameraId());
+  THROW_CHECK(reconstruction.ExistsCamera(image.CameraId()));
+  THROW_CHECK(image.HasCameraPtr());
+  const Camera* camera_ptr = image.CameraPtr();
+  THROW_CHECK_EQ(camera_ptr, &reconstruction.Camera(image.CameraId()));
+  THROW_CHECK(image.HasFrameId());
+  THROW_CHECK(reconstruction.ExistsFrame(image.FrameId()));
+  THROW_CHECK(image.HasFramePtr());
+  const Frame* frame_ptr = image.FramePtr();
+  THROW_CHECK_EQ(frame_ptr, &reconstruction.Frame(image.FrameId()));
+  THROW_CHECK(frame_ptr->HasRigId());
+  THROW_CHECK(reconstruction.ExistsRig(frame_ptr->RigId()));
+  THROW_CHECK(frame_ptr->HasRigPtr());
+  const Rig* rig_ptr = frame_ptr->RigPtr();
+  THROW_CHECK_EQ(rig_ptr, &reconstruction.Rig(frame_ptr->RigId()));
+  THROW_CHECK(frame_ptr->HasDataId(image.DataId()));
+  THROW_CHECK(rig_ptr->HasSensor(camera_ptr->SensorId()));
+  THROW_CHECK(frame_ptr->HasPose());
+}
+
 void ParameterizePoints(
     const BundleAdjustmentOptions& options,
     const BundleAdjustmentConfig& config,
@@ -351,6 +373,7 @@ void ParameterizePoints(
     ceres::Problem& problem) {
   for (const auto& [point3D_id, num_observations] : point3D_num_observations) {
     Point3D& point3D = reconstruction.Point3D(point3D_id);
+    THROW_CHECK_LE(num_observations, point3D.track.Length());
     if (!options.refine_points3D || point3D.track.Length() > num_observations) {
       problem.SetParameterBlockConstant(point3D.xyz.data());
     }
@@ -539,8 +562,12 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     problem_options.loss_function_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
     problem_ = std::make_shared<ceres::Problem>(problem_options);
 
-    // Verify that reconstruction is internally consistent.
-    THROW_CHECK(reconstruction_.IsValid());
+    // Validate consistency only for images and tracks touched by this BA
+    // problem, avoiding an O(N) full-reconstruction scan on every local BA.
+    for (const image_t image_id : config_.Images()) {
+      THROW_CHECK(reconstruction_.ExistsImage(image_id));
+      CheckImageConsistency(reconstruction_.Image(image_id), reconstruction_);
+    }
 
     const std::vector<PosePrior> active_pose_priors =
         AlignToPosePositionPriors(priors.pose_priors);
@@ -554,16 +581,17 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
                                            normalized_from_metric_};
 
     // Set up problem.
-    // Warning: AddPointsToProblem assumes that AddImageToProblem is called
+    // Warning: AddPointToProblem assumes that AddImageToProblem is called
     // first. Do not change order of instructions!
     for (const image_t image_id : config_.Images()) {
       AddImageToProblem(image_id);
     }
+    FlatHashSet<image_t> validated_external_image_ids;
     for (const auto point3D_id : config_.VariablePoints()) {
-      AddPointToProblem(point3D_id);
+      AddPointToProblem(point3D_id, validated_external_image_ids);
     }
     for (const auto point3D_id : config_.ConstantPoints()) {
-      AddPointToProblem(point3D_id);
+      AddPointToProblem(point3D_id, validated_external_image_ids);
     }
 
     AddPosePositionPriorsToProblem(active_pose_priors);
@@ -737,7 +765,8 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     }
   }
 
-  void AddPointToProblem(const point3D_t point3D_id) {
+  void AddPointToProblem(const point3D_t point3D_id,
+                         FlatHashSet<image_t>& validated_external_image_ids) {
     THROW_CHECK(!config_.IsIgnoredPoint(point3D_id));
     Point3D& point3D = reconstruction_.Point3D(point3D_id);
 
@@ -757,16 +786,22 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     }
 
     for (const auto& track_el : point3D.track.Elements()) {
-      // Skip observations that were already added in `FillImages`.
+      // Skip observations that were already added in `AddImageToProblem`.
       if (config_.HasImage(track_el.image_id)) {
         continue;
       }
 
       num_observations += 1;
 
+      THROW_CHECK(reconstruction_.ExistsImage(track_el.image_id));
       Image& image = reconstruction_.Image(track_el.image_id);
+      if (validated_external_image_ids.insert(track_el.image_id).second) {
+        CheckImageConsistency(image, reconstruction_);
+      }
       Camera& camera = *image.CameraPtr();
+      THROW_CHECK_LT(track_el.point2D_idx, image.NumPoints2D());
       const Point2D& point2D = image.Point2D(track_el.point2D_idx);
+      THROW_CHECK_EQ(point2D.point3D_id, point3D_id);
 
       if (image.IsRefInFrame()) {
         Rigid3d& cam_from_world = image.FramePtr()->RigFromWorld();
