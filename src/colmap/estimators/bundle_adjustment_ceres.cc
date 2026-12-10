@@ -8,11 +8,13 @@
 #include "colmap/estimators/cost_functions/pose_prior.h"
 #include "colmap/estimators/cost_functions/reprojection_error.h"
 #include "colmap/estimators/cost_functions/utils.h"
+#include "colmap/geometry/pose_prior.h"
 #include "colmap/util/cuda.h"
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/misc.h"
 #include "colmap/util/threading.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 
@@ -195,6 +197,9 @@ ceres::Solver::Options CeresBundleAdjustmentOptions::CreateSolverOptions(
 bool CeresBundleAdjustmentOptions::Check() const {
   CHECK_OPTION(IsValidCeresLossFunction(
       loss_function_type, loss_function_scale, loss_function_weight));
+  CHECK_OPTION_GT(prior_position_loss_scale, 0);
+  CHECK_OPTION(IsValidCeresLossFunction(prior_position_loss_function_type,
+                                        prior_position_loss_scale));
   CHECK_OPTION_LT(max_num_images_direct_dense_cpu_solver,
                   max_num_images_direct_sparse_cpu_solver);
   CHECK_OPTION_LT(max_num_images_direct_dense_gpu_solver,
@@ -210,175 +215,6 @@ bool CeresPosePriorBundleAdjustmentOptions::Check() const {
 }
 
 namespace {
-
-struct FixedGaugeWithThreePoints {
-  // The number of fixed points for the Gauge.
-  Eigen::Index num_fixed_points = 0;
-  // The coordinates of the fixed points as columns.
-  Eigen::Matrix3d fixed_points = Eigen::Matrix3d::Zero();
-  bool MaybeAddFixedPoint(const Eigen::Vector3d& point) {
-    if (num_fixed_points >= 3) {
-      return false;
-    }
-    fixed_points.col(num_fixed_points) = point;
-    if (fixed_points.colPivHouseholderQr().rank() > num_fixed_points) {
-      ++num_fixed_points;
-      return true;
-    } else {
-      fixed_points.col(num_fixed_points).setZero();
-      return false;
-    }
-  }
-};
-
-void FixGaugeWithThreePoints(
-    const FlatHashMap<point3D_t, size_t>& point3D_num_observations,
-    Reconstruction& reconstruction,
-    ceres::Problem& problem) {
-  FixedGaugeWithThreePoints fixed_gauge;
-
-  // First check if we already fixed enough points in the problem.
-  for (const auto& [point3D_id, num_observations] : point3D_num_observations) {
-    const Point3D& point3D = reconstruction.Point3D(point3D_id);
-    if (problem.IsParameterBlockConstant(point3D.xyz.data()) &&
-        fixed_gauge.MaybeAddFixedPoint(point3D.xyz) &&
-        fixed_gauge.num_fixed_points >= 3) {
-      return;
-    }
-  }
-
-  // Otherwise, fix sufficient points in the problem.
-  for (const auto& [point3D_id, num_observations] : point3D_num_observations) {
-    Point3D& point3D = reconstruction.Point3D(point3D_id);
-    if (!problem.IsParameterBlockConstant(point3D.xyz.data()) &&
-        fixed_gauge.MaybeAddFixedPoint(point3D.xyz)) {
-      problem.SetParameterBlockConstant(point3D.xyz.data());
-      if (fixed_gauge.num_fixed_points >= 3) {
-        return;
-      }
-    }
-  }
-
-  LOG(WARNING)
-      << "Failed to fix Gauge due to insufficient number of fixed points: "
-      << fixed_gauge.num_fixed_points;
-}
-
-// Note that the following implementation does not handle all degenerate edge
-// cases well, e.g., where the selected two cameras are not well constrained
-// with respect to each other with shared observations. Furthermore, the
-// implementation could be more sophisticated for multi-camera rigs by selecting
-// camera pairs within a rig, etc.
-void FixGaugeWithTwoCamsFromWorld(
-    const BundleAdjustmentOptions& options,
-    const BundleAdjustmentConfig& config,
-    const std::set<image_t>& image_ids,
-    const FlatHashMap<point3D_t, size_t>& point3D_num_observations,
-    Reconstruction& reconstruction,
-    ceres::Problem& problem) {
-  // No need to fix the Gauge if all frames are constant.
-  if (!options.refine_rig_from_world) {
-    return;
-  }
-
-  Image* image1 = nullptr;
-  Image* image2 = nullptr;
-
-  // Check if a sensor is either a reference sensor, or a non-reference sensor
-  // with sensor_from_rig fixed.
-  auto IsParameterizedConstSensor =
-      [&problem, &config, &options](const Image& image) {
-        const sensor_t sensor_id = image.CameraPtr()->SensorId();
-        if (image.FramePtr()->RigPtr()->IsRefSensor(sensor_id)) {
-          return true;
-        }
-        const Rigid3d& sensor_from_rig =
-            image.FramePtr()->RigPtr()->SensorFromRig(sensor_id);
-        if (problem.HasParameterBlock(sensor_from_rig.params.data()) &&
-            problem.IsParameterBlockConstant(sensor_from_rig.params.data())) {
-          return true;
-        }
-        // Cover corner case when ReprojErrorConstantPoseCostFunctor is used
-        if (config.HasConstantSensorFromRigPose(sensor_id) ||
-            !options.refine_sensor_from_rig) {
-          return true;
-        }
-        return false;
-      };
-
-  // First, search through the already fixed cameras in the problem.
-  for (const image_t image_id : image_ids) {
-    Image& image = reconstruction.Image(image_id);
-    if (config.HasConstantRigFromWorldPose(image.FrameId()) &&
-        IsParameterizedConstSensor(image)) {
-      if (image1 == nullptr) {
-        image1 = &image;
-      } else if (image1 != nullptr && image1->FrameId() != image.FrameId()) {
-        // No need to fix the Gauge if two frames are already fixed.
-        return;
-      }
-    }
-  }
-
-  // Otherwise, search through the variable cameras in the problem.
-  int frame2_from_world_fixed_dim = 0;
-  for (const image_t image_id : image_ids) {
-    Image& image = reconstruction.Image(image_id);
-    const Rigid3d& rig_from_world = image.FramePtr()->RigFromWorld();
-    if (image1 == nullptr && IsParameterizedConstSensor(image)) {
-      image1 = &image;
-    } else if (image1 != nullptr && image1->FrameId() != image.FrameId() &&
-               IsParameterizedConstSensor(image) &&
-               problem.HasParameterBlock(rig_from_world.params.data())) {
-      // Check if one of the baseline dimensions is large enough and
-      // choose it as the fixed coordinate. If there is no such pair of
-      // frames, then the scale is not constrained well.
-      const Eigen::Vector3d baseline =
-          (image1->FramePtr()->RigFromWorld() *
-           Inverse(image.FramePtr()->RigFromWorld()))
-              .translation();
-      Eigen::Index max_coeff_idx = 0;
-      if (baseline.cwiseAbs().maxCoeff(&max_coeff_idx) > 1e-9) {
-        image2 = &image;
-        frame2_from_world_fixed_dim = max_coeff_idx;
-        break;
-      }
-    }
-  }
-
-  // TODO(jsch): Notice that we could alternatively fall back to fixing the
-  // Gauge between two cameras in the same frame or in different frames. Since
-  // there are many different combinations to iterate through, we instead fall
-  // back to fixing the Gauge with three points for simplicity. Furthermore,
-  // once we support IMUs or other sensors, we should fix the Gauge differently.
-  if (image1 == nullptr || image2 == nullptr) {
-    LOG(WARNING) << "Failed to fix Gauge with two cameras. "
-                    "Falling back to fixing Gauge with three points.";
-    FixGaugeWithThreePoints(point3D_num_observations, reconstruction, problem);
-    return;
-  }
-
-  if (!config.HasConstantRigFromWorldPose(image1->FrameId())) {
-    const Rigid3d& frame1_from_world = image1->FramePtr()->RigFromWorld();
-    problem.SetParameterBlockConstant(frame1_from_world.params.data());
-  }
-
-  if (!config.HasConstantRigFromWorldPose(image2->FrameId())) {
-    Rigid3d& frame2_from_world = image2->FramePtr()->RigFromWorld();
-    if (options.constant_rig_from_world_rotation) {
-      SetManifold(&problem,
-                  frame2_from_world.params.data(),
-                  CreateSubsetManifold(
-                      7, {0, 1, 2, 3, 4 + frame2_from_world_fixed_dim}));
-    } else {
-      SetManifold(&problem,
-                  frame2_from_world.params.data(),
-                  CreateProductManifold(
-                      CreateEigenQuaternionManifold(),
-                      CreateSubsetManifold(3, {frame2_from_world_fixed_dim})));
-    }
-  }
-}
 
 void ParameterizeCameras(const BundleAdjustmentOptions& options,
                          const BundleAdjustmentConfig& config,
@@ -588,12 +424,111 @@ ceres::Solver::Summary SolveWithGpuFallback(
   return ceres_summary;
 }
 
+// Returns the 3D point observed by the 2D point if it is part of the problem.
+Point3D* FindPoint3DInProblem(const Point2D& point2D,
+                              Reconstruction& reconstruction,
+                              const BundleAdjustmentConfig& config,
+                              const BundleAdjustmentOptions& options) {
+  if (!point2D.HasPoint3D() || config.IsIgnoredPoint(point2D.point3D_id)) {
+    return nullptr;
+  }
+  Point3D& point3D = reconstruction.Point3D(point2D.point3D_id);
+  THROW_CHECK_GT(point3D.track.Length(), 1);
+  if (options.min_track_length > 0 &&
+      static_cast<int>(point3D.track.Length()) < options.min_track_length) {
+    return nullptr;
+  }
+  return &point3D;
+}
+
+bool HasVariableRigFromWorldPose(const BundleAdjustmentOptions& options,
+                                 const BundleAdjustmentConfig& config,
+                                 const Reconstruction& reconstruction) {
+  return options.refine_rig_from_world &&
+         !options.constant_rig_from_world_rotation &&
+         std::any_of(config.Images().begin(),
+                     config.Images().end(),
+                     [&](const image_t image_id) {
+                       return !config.HasConstantRigFromWorldPose(
+                           reconstruction.Image(image_id).FrameId());
+                     });
+}
+
+std::vector<PosePrior> FilterPosePriorsInConfig(
+    std::vector<PosePrior> pose_priors, const BundleAdjustmentConfig& config) {
+  pose_priors.erase(
+      std::remove_if(pose_priors.begin(),
+                     pose_priors.end(),
+                     [&](const PosePrior& pose_prior) {
+                       return !pose_prior.HasPosition() ||
+                              pose_prior.corr_data_id.sensor_id.type !=
+                                  SensorType::CAMERA ||
+                              !config.HasImage(pose_prior.corr_data_id.id);
+                     }),
+      pose_priors.end());
+  return pose_priors;
+}
+
+bool AlignReconstruction(const RANSACOptions& ransac_options,
+                         const std::vector<PosePrior>& pose_priors,
+                         Reconstruction& reconstruction) {
+  Sim3d metric_from_orig;
+  if (!AlignReconstructionToPosePriors(
+          reconstruction, pose_priors, ransac_options, &metric_from_orig)) {
+    LOG(WARNING) << "Alignment w.r.t. prior positions failed";
+    return false;
+  }
+  reconstruction.Transform(metric_from_orig);
+
+  // Compute alignment error w.r.t. prior positions.
+  if (VLOG_IS_ON(2)) {
+    std::vector<double> verr2_wrt_prior;
+    verr2_wrt_prior.reserve(pose_priors.size());
+    for (const auto& pose_prior : pose_priors) {
+      const auto& image = reconstruction.Image(pose_prior.corr_data_id.id);
+      verr2_wrt_prior.push_back(
+          (image.ProjectionCenter() - pose_prior.position).squaredNorm());
+    }
+    VLOG(2) << "Alignment error w.r.t. prior positions:\n"
+            << "  - rmse:   " << std::sqrt(Mean(verr2_wrt_prior)) << '\n'
+            << "  - median: " << std::sqrt(Median(verr2_wrt_prior)) << '\n';
+  }
+
+  return true;
+}
+
+template <typename CostFunctor>
+ceres::CostFunction* CreatePositionPriorCostFunction(
+    const PosePrior& pose_prior, const Sim3d& normalized_from_metric) {
+  const Eigen::Vector3d normalized_position =
+      normalized_from_metric * pose_prior.position;
+  const Eigen::Matrix3d normalized_from_metric_scaled_rotation =
+      normalized_from_metric.scale() *
+      normalized_from_metric.rotation().toRotationMatrix();
+  return CovarianceWeightedCostFunctor<CostFunctor>::Create(
+      normalized_from_metric_scaled_rotation * pose_prior.position_covariance *
+          normalized_from_metric_scaled_rotation.transpose(),
+      normalized_position);
+}
+
+struct RestoreMetricGuard {
+  Reconstruction& reconstruction;
+  const std::optional<Sim3d>& normalized_from_metric;
+  ~RestoreMetricGuard() {
+    if (normalized_from_metric.has_value()) {
+      reconstruction.Transform(Inverse(*normalized_from_metric));
+    }
+  }
+};
+
 class DefaultBundleAdjuster : public CeresBundleAdjuster {
  public:
   DefaultBundleAdjuster(const BundleAdjustmentOptions& options,
                         const BundleAdjustmentConfig& config,
-                        Reconstruction& reconstruction)
+                        Reconstruction& reconstruction,
+                        const BundleAdjustmentPriors& priors)
       : CeresBundleAdjuster(options, config),
+        reconstruction_(reconstruction),
         loss_function_(
             CreateCeresLossFunction(options_.ceres->loss_function_type,
                                     options_.ceres->loss_function_scale,
@@ -605,58 +540,61 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     problem_ = std::make_shared<ceres::Problem>(problem_options);
 
     // Verify that reconstruction is internally consistent.
-    THROW_CHECK(reconstruction.IsValid());
+    THROW_CHECK(reconstruction_.IsValid());
+
+    const std::vector<PosePrior> active_pose_priors =
+        AlignToPosePositionPriors(priors.pose_priors);
+    if (!active_pose_priors.empty()) {
+      // Center the reconstruction while constructing residuals to avoid
+      // numerical instability at large metric coordinate offsets (e.g. UTM);
+      // RestoreMetricGuard restores metric coordinates before returning.
+      normalized_from_metric_ = reconstruction_.Normalize(/*fixed_scale=*/true);
+    }
+    const RestoreMetricGuard restore_guard{reconstruction_,
+                                           normalized_from_metric_};
 
     // Set up problem.
     // Warning: AddPointsToProblem assumes that AddImageToProblem is called
     // first. Do not change order of instructions!
     for (const image_t image_id : config_.Images()) {
-      AddImageToProblem(image_id, reconstruction);
+      AddImageToProblem(image_id);
     }
     for (const auto point3D_id : config_.VariablePoints()) {
-      AddPointToProblem(point3D_id, reconstruction);
+      AddPointToProblem(point3D_id);
     }
     for (const auto point3D_id : config_.ConstantPoints()) {
-      AddPointToProblem(point3D_id, reconstruction);
+      AddPointToProblem(point3D_id);
     }
+
+    AddPosePositionPriorsToProblem(active_pose_priors);
 
     ParameterizeCameras(options_,
                         config_,
                         parameterized_camera_ids_,
-                        reconstruction,
+                        reconstruction_,
                         *problem_);
-    ParameterizeRigsAndFrames(
-        options_, config_, parameterized_image_ids_, reconstruction, *problem_);
+    ParameterizeRigsAndFrames(options_,
+                              config_,
+                              parameterized_image_ids_,
+                              reconstruction_,
+                              *problem_);
     ParameterizePoints(options_,
                        config_,
                        point3D_num_observations_,
-                       reconstruction,
+                       reconstruction_,
                        *problem_);
-
-    switch (config_.FixedGauge()) {
-      case BundleAdjustmentGauge::UNSPECIFIED:
-        break;
-      case BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD:
-        FixGaugeWithTwoCamsFromWorld(options_,
-                                     config_,
-                                     parameterized_image_ids_,
-                                     point3D_num_observations_,
-                                     reconstruction,
-                                     *problem_);
-        break;
-      case BundleAdjustmentGauge::THREE_POINTS:
-        FixGaugeWithThreePoints(
-            point3D_num_observations_, reconstruction, *problem_);
-        break;
-      default:
-        LOG(FATAL_THROW) << "Unknown BundleAdjustmentGauge";
-    }
   }
 
   std::shared_ptr<BundleAdjustmentSummary> Solve() override {
     if (problem_->NumResiduals() == 0) {
       return std::make_shared<BundleAdjustmentSummary>();
     }
+
+    if (normalized_from_metric_.has_value()) {
+      reconstruction_.Transform(*normalized_from_metric_);
+    }
+    const RestoreMetricGuard restore_guard{reconstruction_,
+                                           normalized_from_metric_};
 
     ceres::Solver::Summary ceres_summary =
         SolveWithGpuFallback(options_, config_, problem_.get());
@@ -671,22 +609,22 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
 
   std::shared_ptr<ceres::Problem>& Problem() override { return problem_; }
 
-  const std::set<image_t>& ParameterizedImageIds() const {
-    return parameterized_image_ids_;
+  std::optional<Sim3d> NormalizedFromMetric() const override {
+    return normalized_from_metric_;
   }
 
-  void AddImageToProblem(const image_t image_id,
-                         Reconstruction& reconstruction) {
-    Image& image = reconstruction.Image(image_id);
+ private:
+  void AddImageToProblem(const image_t image_id) {
+    Image& image = reconstruction_.Image(image_id);
 
     if (image.IsRefInFrame()) {
-      AddImageWithTrivialFrame(image, reconstruction);
+      AddImageWithTrivialFrame(image);
     } else {
-      AddImageWithNonTrivialFrame(image, reconstruction);
+      AddImageWithNonTrivialFrame(image);
     }
   }
 
-  void AddImageWithTrivialFrame(Image& image, Reconstruction& reconstruction) {
+  void AddImageWithTrivialFrame(Image& image) {
     Camera& camera = *image.CameraPtr();
 
     const bool constant_cam_from_world =
@@ -699,17 +637,9 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     // Add residuals to bundle adjustment problem.
     size_t num_observations = 0;
     for (const Point2D& point2D : image.Points2D()) {
-      if (!point2D.HasPoint3D() || config_.IsIgnoredPoint(point2D.point3D_id)) {
-        continue;
-      }
-
-      Point3D& point3D = reconstruction.Point3D(point2D.point3D_id);
-      THROW_CHECK_GT(point3D.track.Length(), 1);
-
-      // Skip points with track length below minimum.
-      if (options_.min_track_length > 0 &&
-          static_cast<int>(point3D.track.Length()) <
-              options_.min_track_length) {
+      Point3D* point3D =
+          FindPoint3DInProblem(point2D, reconstruction_, config_, options_);
+      if (point3D == nullptr) {
         continue;
       }
 
@@ -721,14 +651,14 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
             CreateCameraCostFunction<ReprojErrorConstantPoseCostFunctor>(
                 camera.model_id, point2D.xy, rig_from_world),
             loss_function_.get(),
-            point3D.xyz.data(),
+            point3D->xyz.data(),
             camera.params.data());
       } else {
         problem_->AddResidualBlock(
             CreateCameraCostFunction<ReprojErrorCostFunctor>(camera.model_id,
                                                              point2D.xy),
             loss_function_.get(),
-            point3D.xyz.data(),
+            point3D->xyz.data(),
             rig_from_world.params.data(),
             camera.params.data());
       }
@@ -740,8 +670,7 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     }
   }
 
-  void AddImageWithNonTrivialFrame(Image& image,
-                                   Reconstruction& reconstruction) {
+  void AddImageWithNonTrivialFrame(Image& image) {
     Camera& camera = *image.CameraPtr();
     const sensor_t sensor_id = camera.SensorId();
 
@@ -764,17 +693,9 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     // Add residuals to bundle adjustment problem.
     size_t num_observations = 0;
     for (const Point2D& point2D : image.Points2D()) {
-      if (!point2D.HasPoint3D() || config_.IsIgnoredPoint(point2D.point3D_id)) {
-        continue;
-      }
-
-      Point3D& point3D = reconstruction.Point3D(point2D.point3D_id);
-      THROW_CHECK_GT(point3D.track.Length(), 1);
-
-      // Skip points with track length below minimum.
-      if (options_.min_track_length > 0 &&
-          static_cast<int>(point3D.track.Length()) <
-              options_.min_track_length) {
+      Point3D* point3D =
+          FindPoint3DInProblem(point2D, reconstruction_, config_, options_);
+      if (point3D == nullptr) {
         continue;
       }
 
@@ -788,14 +709,14 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
             CreateCameraCostFunction<ReprojErrorConstantPoseCostFunctor>(
                 camera.model_id, point2D.xy, cam_from_world.value()),
             loss_function_.get(),
-            point3D.xyz.data(),
+            point3D->xyz.data(),
             camera.params.data());
       } else if (!constant_rig_from_world && constant_sensor_from_rig) {
         problem_->AddResidualBlock(
             CreateCameraCostFunction<RigReprojErrorConstantRigCostFunctor>(
                 camera.model_id, point2D.xy, sensor_from_rig),
             loss_function_.get(),
-            point3D.xyz.data(),
+            point3D->xyz.data(),
             rig_from_world.params.data(),
             camera.params.data());
       } else {
@@ -803,7 +724,7 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
             CreateCameraCostFunction<RigReprojErrorCostFunctor>(camera.model_id,
                                                                 point2D.xy),
             loss_function_.get(),
-            point3D.xyz.data(),
+            point3D->xyz.data(),
             sensor_from_rig.params.data(),
             rig_from_world.params.data(),
             camera.params.data());
@@ -816,10 +737,9 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     }
   }
 
-  void AddPointToProblem(const point3D_t point3D_id,
-                         Reconstruction& reconstruction) {
+  void AddPointToProblem(const point3D_t point3D_id) {
     THROW_CHECK(!config_.IsIgnoredPoint(point3D_id));
-    Point3D& point3D = reconstruction.Point3D(point3D_id);
+    Point3D& point3D = reconstruction_.Point3D(point3D_id);
 
     // Skip points with track length below minimum.
     if (options_.min_track_length > 0 &&
@@ -844,7 +764,7 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
 
       num_observations += 1;
 
-      Image& image = reconstruction.Image(track_el.image_id);
+      Image& image = reconstruction_.Image(track_el.image_id);
       Camera& camera = *image.CameraPtr();
       const Point2D& point2D = image.Point2D(track_el.point2D_idx);
 
@@ -878,208 +798,99 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     }
   }
 
- private:
+  // Aligns the reconstruction to the position priors and returns the priors to
+  // add to the problem, or none if the priors are disabled or not usable.
+  std::vector<PosePrior> AlignToPosePositionPriors(
+      std::vector<PosePrior> pose_priors) {
+    if (!options_.pose_prior.use_position) {
+      return {};
+    }
+
+    // Convert WGS84 priors to ENU before filtering so that the ENU origin does
+    // not depend on which subset of images is optimized.
+    ConvertPosePriorsToENU(pose_priors);
+    pose_priors = FilterPosePriorsInConfig(std::move(pose_priors), config_);
+    SetPosePriorPositionCovariances(
+        options_.pose_prior.position_stddev,
+        options_.pose_prior.overwrite_position_covariance,
+        pose_priors);
+    if (pose_priors.size() < 3) {
+      return {};
+    }
+
+    if (!HasVariableRigFromWorldPose(options_, config_, reconstruction_)) {
+      LOG_IF(WARNING,
+             options_.refine_rig_from_world &&
+                 options_.constant_rig_from_world_rotation)
+          << "Position priors require variable rig_from_world rotations; "
+             "ignoring position priors.";
+      return {};
+    }
+
+    if (!AlignReconstruction(options_.pose_prior.position_alignment_ransac,
+                             pose_priors,
+                             reconstruction_)) {
+      return {};
+    }
+
+    return pose_priors;
+  }
+
+  void AddPosePositionPriorsToProblem(
+      const std::vector<PosePrior>& active_pose_priors) {
+    if (active_pose_priors.empty()) {
+      return;
+    }
+
+    prior_position_loss_function_ = CreateCeresLossFunction(
+        options_.ceres->prior_position_loss_function_type,
+        options_.ceres->prior_position_loss_scale);
+
+    for (const auto& pose_prior : active_pose_priors) {
+      Image& image = reconstruction_.Image(pose_prior.corr_data_id.id);
+      const bool constant_sensor_from_rig =
+          image.IsRefInFrame() || !options_.refine_sensor_from_rig ||
+          config_.HasConstantSensorFromRigPose(image.CameraPtr()->SensorId());
+      const bool constant_rig_from_world =
+          !options_.refine_rig_from_world ||
+          config_.HasConstantRigFromWorldPose(image.FrameId());
+      if (constant_sensor_from_rig && constant_rig_from_world) {
+        continue;
+      }
+
+      Frame& frame = *image.FramePtr();
+      Rigid3d& rig_from_world = frame.RigFromWorld();
+
+      if (image.IsRefInFrame()) {
+        problem_->AddResidualBlock(CreatePositionPriorCostFunction<
+                                       AbsolutePosePositionPriorCostFunctor>(
+                                       pose_prior, *normalized_from_metric_),
+                                   prior_position_loss_function_.get(),
+                                   rig_from_world.params.data());
+      } else {
+        Rigid3d& cam_from_rig =
+            frame.RigPtr()->SensorFromRig(image.CameraPtr()->SensorId());
+        problem_->AddResidualBlock(CreatePositionPriorCostFunction<
+                                       AbsoluteRigPosePositionPriorCostFunctor>(
+                                       pose_prior, *normalized_from_metric_),
+                                   prior_position_loss_function_.get(),
+                                   cam_from_rig.params.data(),
+                                   rig_from_world.params.data());
+      }
+      // Parameterize the poses of images without reprojection residuals.
+      parameterized_image_ids_.insert(pose_prior.corr_data_id.id);
+    }
+  }
+
+  Reconstruction& reconstruction_;
+  std::optional<Sim3d> normalized_from_metric_;
   std::shared_ptr<ceres::Problem> problem_;
   std::unique_ptr<ceres::LossFunction> loss_function_;
+  std::unique_ptr<ceres::LossFunction> prior_position_loss_function_;
 
   std::set<camera_t> parameterized_camera_ids_;
   std::set<image_t> parameterized_image_ids_;
   FlatHashMap<point3D_t, size_t> point3D_num_observations_;
-};
-
-class PosePriorBundleAdjuster : public CeresBundleAdjuster {
- public:
-  PosePriorBundleAdjuster(const BundleAdjustmentOptions& options,
-                          const PosePriorBundleAdjustmentOptions& prior_options,
-                          const BundleAdjustmentConfig& config,
-                          std::vector<PosePrior> pose_priors,
-                          Reconstruction& reconstruction)
-      : CeresBundleAdjuster(options, config),
-        prior_options_(prior_options),
-        pose_priors_(std::move(pose_priors)),
-        reconstruction_(reconstruction) {
-    VLOG(2) << "Creating Ceres pose prior bundle adjuster";
-
-    THROW_CHECK(prior_options_.Check());
-
-    // Filter irrelevant pose priors.
-    pose_priors_.erase(
-        std::remove_if(pose_priors_.begin(),
-                       pose_priors_.end(),
-                       [this](const auto& pose_prior) {
-                         return !pose_prior.HasPosition() ||
-                                pose_prior.corr_data_id.sensor_id.type !=
-                                    SensorType::CAMERA ||
-                                !config_.HasImage(pose_prior.corr_data_id.id);
-                       }),
-        pose_priors_.end());
-
-    const bool use_prior_position =
-        pose_priors_.size() >= 3 && AlignReconstruction();
-
-    if (use_prior_position) {
-      // Normalize the reconstruction to avoid any numerical instability but
-      // do not transform priors as they will be transformed when added to
-      // ceres::Problem.
-      normalized_from_metric_ = reconstruction_.Normalize(/*fixed_scale=*/true);
-    }
-
-    // WARNING: Do not move this above the reconstruction normalization.
-    default_bundle_adjuster_ = std::make_unique<DefaultBundleAdjuster>(
-        options_, config_, reconstruction);
-
-    if (use_prior_position) {
-      prior_loss_function_ = CreateCeresLossFunction(
-          prior_options_.ceres->prior_position_loss_function_type,
-          prior_options_.ceres->prior_position_loss_scale);
-
-      // Only consider parameterized images for pose priors. Notice that some
-      // images may be configured to be included in the BA problem but have no
-      // reprojection constraints, etc.
-      const std::set<image_t>& parameterized_image_ids =
-          default_bundle_adjuster_->ParameterizedImageIds();
-      for (const auto& pose_prior : pose_priors_) {
-        if (parameterized_image_ids.count(pose_prior.corr_data_id.id) > 0) {
-          AddImagePosePriorToProblem(
-              pose_prior.corr_data_id.id, pose_prior, reconstruction);
-        }
-      }
-    }
-  }
-
-  std::shared_ptr<BundleAdjustmentSummary> Solve() override {
-    std::shared_ptr<ceres::Problem> problem =
-        default_bundle_adjuster_->Problem();
-    if (problem->NumResiduals() == 0) {
-      return std::make_shared<BundleAdjustmentSummary>();
-    }
-
-    ceres::Solver::Summary ceres_summary =
-        SolveWithGpuFallback(options_, config_, problem.get());
-
-    reconstruction_.Transform(Inverse(normalized_from_metric_));
-
-    if (options_.print_summary || VLOG_IS_ON(1)) {
-      PrintSolverSummary(ceres_summary, "Pose Prior Bundle adjustment report");
-    }
-
-    return CreateSummaryAndLogFailure(std::move(ceres_summary),
-                                      "Pose prior bundle adjustment");
-  }
-
-  std::shared_ptr<ceres::Problem>& Problem() override {
-    return default_bundle_adjuster_->Problem();
-  }
-
-  void AddImagePosePriorToProblem(image_t image_id,
-                                  const PosePrior& pose_prior,
-                                  Reconstruction& reconstruction) {
-    Image& image = reconstruction.Image(image_id);
-
-    const bool constant_sensor_from_rig =
-        image.IsRefInFrame() || !options_.refine_sensor_from_rig ||
-        config_.HasConstantSensorFromRigPose(image.CameraPtr()->SensorId());
-    const bool constant_rig_from_world =
-        !options_.refine_rig_from_world ||
-        config_.HasConstantRigFromWorldPose(image.FrameId());
-    if (constant_sensor_from_rig && constant_rig_from_world) {
-      return;
-    }
-
-    ceres::Problem& problem = *default_bundle_adjuster_->Problem();
-    Frame& frame = *image.FramePtr();
-
-    Rigid3d& rig_from_world = frame.RigFromWorld();
-
-    if (image.IsRefInFrame()) {
-      problem.AddResidualBlock(
-          CreatePositionPriorCostFunction<AbsolutePosePositionPriorCostFunctor>(
-              pose_prior),
-          prior_loss_function_.get(),
-          rig_from_world.params.data());
-    } else {
-      Rigid3d& cam_from_rig =
-          frame.RigPtr()->SensorFromRig(image.CameraPtr()->SensorId());
-      problem.AddResidualBlock(
-          CreatePositionPriorCostFunction<
-              AbsoluteRigPosePositionPriorCostFunctor>(pose_prior),
-          prior_loss_function_.get(),
-          cam_from_rig.params.data(),
-          rig_from_world.params.data());
-      // Reprojection residuals may omit constant poses, so the prior can add
-      // their parameter blocks after the default parameterization pass.
-      if (constant_sensor_from_rig) {
-        problem.SetParameterBlockConstant(cam_from_rig.params.data());
-      }
-    }
-    if (constant_rig_from_world) {
-      problem.SetParameterBlockConstant(rig_from_world.params.data());
-    }
-  }
-
-  // Weights the prior by its covariance, or by the isotropic fallback stddev
-  // when it has none. An isotropic covariance stays isotropic under the
-  // similarity transform, so the fallback only needs a scale.
-  template <typename CostFunctor>
-  ceres::CostFunction* CreatePositionPriorCostFunction(
-      const PosePrior& pose_prior) const {
-    const Eigen::Vector3d normalized_position =
-        normalized_from_metric_ * pose_prior.position;
-    if (pose_prior.HasPositionCov()) {
-      const Eigen::Matrix3d normalized_from_metric_scaled_rotation =
-          normalized_from_metric_.scale() *
-          normalized_from_metric_.rotation().toRotationMatrix();
-      return CovarianceWeightedCostFunctor<CostFunctor>::Create(
-          normalized_from_metric_scaled_rotation *
-              pose_prior.position_covariance *
-              normalized_from_metric_scaled_rotation.transpose(),
-          normalized_position);
-    }
-    return ScaleWeightedCostFunctor<CostFunctor>::Create(
-        normalized_from_metric_.scale() *
-            prior_options_.prior_position_fallback_stddev,
-        normalized_position);
-  }
-
-  bool AlignReconstruction() {
-    Sim3d metric_from_orig;
-    if (!AlignReconstructionToPosePriors(
-            reconstruction_,
-            pose_priors_,
-            prior_options_.alignment_ransac_options,
-            prior_options_.prior_position_fallback_stddev,
-            &metric_from_orig)) {
-      LOG(WARNING) << "Alignment w.r.t. prior positions failed";
-      return false;
-    }
-    reconstruction_.Transform(metric_from_orig);
-
-    // Compute alignment error w.r.t. prior positions.
-    if (VLOG_IS_ON(2)) {
-      std::vector<double> verr2_wrt_prior;
-      verr2_wrt_prior.reserve(config_.NumImages());
-      for (const auto& pose_prior : pose_priors_) {
-        const auto& image = reconstruction_.Image(pose_prior.corr_data_id.id);
-        verr2_wrt_prior.push_back(
-            (image.ProjectionCenter() - pose_prior.position).squaredNorm());
-      }
-      VLOG(2) << "Alignment error w.r.t. prior positions:\n"
-              << "  - rmse:   " << std::sqrt(Mean(verr2_wrt_prior)) << '\n'
-              << "  - median: " << std::sqrt(Median(verr2_wrt_prior)) << '\n';
-    }
-
-    return true;
-  }
-
- private:
-  PosePriorBundleAdjustmentOptions prior_options_;
-  std::vector<PosePrior> pose_priors_;
-  Reconstruction& reconstruction_;
-
-  std::unique_ptr<DefaultBundleAdjuster> default_bundle_adjuster_;
-  std::unique_ptr<ceres::LossFunction> prior_loss_function_;
-
-  Sim3d normalized_from_metric_;
 };
 
 }  // namespace
@@ -1087,9 +898,10 @@ class PosePriorBundleAdjuster : public CeresBundleAdjuster {
 std::unique_ptr<CeresBundleAdjuster> CreateDefaultCeresBundleAdjuster(
     const BundleAdjustmentOptions& options,
     const BundleAdjustmentConfig& config,
-    Reconstruction& reconstruction) {
+    Reconstruction& reconstruction,
+    const BundleAdjustmentPriors& priors) {
   return std::make_unique<DefaultBundleAdjuster>(
-      options, config, reconstruction);
+      options, config, reconstruction, priors);
 }
 
 std::unique_ptr<CeresBundleAdjuster> CreatePosePriorCeresBundleAdjuster(
@@ -1098,8 +910,21 @@ std::unique_ptr<CeresBundleAdjuster> CreatePosePriorCeresBundleAdjuster(
     const BundleAdjustmentConfig& config,
     std::vector<PosePrior> pose_priors,
     Reconstruction& reconstruction) {
-  return std::make_unique<PosePriorBundleAdjuster>(
-      options, prior_options, config, std::move(pose_priors), reconstruction);
+  THROW_CHECK(prior_options.Check());
+  BundleAdjustmentOptions merged_options = options;
+  merged_options.pose_prior.use_position = true;
+  merged_options.pose_prior.position_stddev =
+      Eigen::Vector3d::Constant(prior_options.prior_position_fallback_stddev);
+  merged_options.pose_prior.position_alignment_ransac =
+      prior_options.alignment_ransac_options;
+  THROW_CHECK_NOTNULL(merged_options.ceres)->prior_position_loss_function_type =
+      prior_options.ceres->prior_position_loss_function_type;
+  merged_options.ceres->prior_position_loss_scale =
+      prior_options.ceres->prior_position_loss_scale;
+  BundleAdjustmentPriors priors;
+  priors.pose_priors = std::move(pose_priors);
+  return CreateDefaultCeresBundleAdjuster(
+      merged_options, config, reconstruction, priors);
 }
 
 void PrintSolverSummary(const ceres::Solver::Summary& summary,
