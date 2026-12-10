@@ -279,11 +279,11 @@ def test_reconstruction_masks_filter_sift_features(
     monkeypatch.setattr(
         panorama.pycolmap, "incremental_mapping", lambda *args: {}
     )
-    image = np.random.default_rng(12).integers(
+    pixels = np.random.default_rng(12).integers(
         0, 256, (128, 256, 3), dtype=np.uint8
     )
-    image = cv2.resize(image, (1024, 512), interpolation=cv2.INTER_LINEAR)
-    write_image(tmp_path / "panos/frame.png", image)
+    pixels = cv2.resize(pixels, (1024, 512), interpolation=cv2.INTER_LINEAR)
+    write_image(tmp_path / "panos/frame.png", pixels)
     image_mask = np.full((512, 1024), 255, dtype=np.uint8)
     image_mask[:, :256] = 0
     camera_mask = np.full_like(image_mask, 255)
@@ -291,18 +291,18 @@ def test_reconstruction_masks_filter_sift_features(
     write_image(tmp_path / "input_masks/frame.png.png", image_mask)
     write_image(tmp_path / "camera.png", camera_mask)
 
-    for masked in (False, True):
+    for use_masks in (False, True):
         reconstruct(
             tmp_path / "panos",
-            tmp_path / ("masked" if masked else "baseline"),
+            tmp_path / ("masked" if use_masks else "baseline"),
             PanoramaReconstructionOptions(
                 render_type=render_type,
                 num_threads=1,
                 use_gpu=False,
                 show_progress=False,
-                input_mask_path=tmp_path / "input_masks" if masked else None,
+                input_mask_path=tmp_path / "input_masks" if use_masks else None,
                 input_camera_mask_path=tmp_path / "camera.png"
-                if masked
+                if use_masks
                 else None,
             ),
         )
