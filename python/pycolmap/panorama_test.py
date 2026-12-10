@@ -211,7 +211,9 @@ def test_run_perspective_skips_output_dir(
 
     captured: list[str] = []
 
-    def fake_render(pano_image_names: list[str], *_args: object) -> None:
+    def fake_render(
+        pano_image_names: list[str], *_args: object, **_kwargs: object
+    ) -> None:
         captured.extend(pano_image_names)
         raise RuntimeError("stop")
 
