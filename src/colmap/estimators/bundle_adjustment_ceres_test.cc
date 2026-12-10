@@ -1648,8 +1648,8 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
     config.FixGauge(BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD);
 
     BundleAdjustmentOptions options;
-    auto bundle_adjuster = CreateDefaultCeresBundleAdjuster(
-        options, config, reconstruction_copy);
+    auto bundle_adjuster =
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction_copy);
     EXPECT_NE(bundle_adjuster->Solve()->termination_type,
               BundleAdjustmentTerminationType::FAILURE);
   }
@@ -1664,9 +1664,9 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
     config.AddImage(2);
 
     BundleAdjustmentOptions options;
-    EXPECT_THROW(CreateDefaultCeresBundleAdjuster(
-                     options, config, reconstruction_copy),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction_copy),
+        std::invalid_argument);
   }
 
   // Mismatched camera pointer on a configured image should throw.
@@ -1682,9 +1682,9 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
     config.AddImage(2);
 
     BundleAdjustmentOptions options;
-    EXPECT_THROW(CreateDefaultCeresBundleAdjuster(
-                     options, config, reconstruction_copy),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction_copy),
+        std::invalid_argument);
   }
 
   // Mismatched pointer on an external image reached via a variable point
@@ -1701,9 +1701,9 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
     config.AddVariablePoint(shared_point3D_id);
 
     BundleAdjustmentOptions options;
-    EXPECT_THROW(CreateDefaultCeresBundleAdjuster(
-                     options, config, reconstruction_copy),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction_copy),
+        std::invalid_argument);
   }
 
   // Broken point3D -> point2D track consistency on an external image should
@@ -1717,9 +1717,9 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
     config.AddVariablePoint(shared_point3D_id);
 
     BundleAdjustmentOptions options;
-    EXPECT_THROW(CreateDefaultCeresBundleAdjuster(
-                     options, config, reconstruction_copy),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction_copy),
+        std::invalid_argument);
   }
 
   // Stale point2D -> point3D reference exceeding track length should throw.
@@ -1733,9 +1733,9 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
     config.AddImage(3);
 
     BundleAdjustmentOptions options;
-    EXPECT_THROW(CreateDefaultCeresBundleAdjuster(
-                     options, config, reconstruction_copy),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction_copy),
+        std::invalid_argument);
   }
 
   // Missing frame pose on a configured image should throw.
@@ -1748,9 +1748,9 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
     config.AddImage(2);
 
     BundleAdjustmentOptions options;
-    EXPECT_THROW(CreateDefaultCeresBundleAdjuster(
-                     options, config, reconstruction_copy),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction_copy),
+        std::invalid_argument);
   }
 }
 
