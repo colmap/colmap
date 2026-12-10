@@ -1645,7 +1645,7 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
     BundleAdjustmentConfig config;
     config.AddImage(1);
     config.AddImage(2);
-    config.FixGauge(BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD);
+    config.SetConstantRigFromWorldPose(reconstruction_copy.Image(1).FrameId());
 
     BundleAdjustmentOptions options;
     auto bundle_adjuster =
