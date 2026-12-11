@@ -8,10 +8,23 @@
 #include "colmap/util/file.h"
 #include "colmap/util/testing.h"
 
+#include <cstdlib>
+#include <string>
+#include <vector>
+
 #include <gtest/gtest.h>
 
 namespace colmap {
 namespace {
+
+int RunCommand(int (*fn)(int, char**), std::vector<std::string> args) {
+  std::vector<char*> argv;
+  argv.reserve(args.size());
+  for (auto& arg : args) {
+    argv.push_back(arg.data());
+  }
+  return fn(argv.size(), argv.data());
+}
 
 TEST(PointTriangulator, IncludesRegisteredImagesOutsideImageList) {
   const auto test_path = CreateTestDir();
@@ -206,6 +219,68 @@ TEST(IncrementalMapper, DiscardsInterruptBeforeInitialPair) {
   EXPECT_GE(num_stop_checks, 2);
   EXPECT_EQ(reconstruction_manager->Size(), 0);
   EXPECT_FALSE(ExistsDir(output_path / "0"));
+}
+
+TEST(ColorExtractor, MissingPathsFailBeforeReadingInput) {
+  const auto test_path = CreateTestDir();
+  const auto empty_input_path = test_path / "empty_input";
+  const auto existing_output_path = test_path / "existing_output";
+  const auto missing_path = test_path / "missing";
+  CreateDirIfNotExists(empty_input_path);
+  CreateDirIfNotExists(existing_output_path);
+
+  EXPECT_EQ(RunCommand(RunColorExtractor,
+                       {
+                           "color_extractor",
+                           "--image_path",
+                           test_path.string(),
+                           "--input_path",
+                           empty_input_path.string(),
+                           "--output_path",
+                           missing_path.string(),
+                       }),
+            EXIT_FAILURE);
+
+  EXPECT_EQ(RunCommand(RunColorExtractor,
+                       {
+                           "color_extractor",
+                           "--image_path",
+                           test_path.string(),
+                           "--input_path",
+                           missing_path.string(),
+                           "--output_path",
+                           existing_output_path.string(),
+                       }),
+            EXIT_FAILURE);
+}
+
+TEST(PointFiltering, MissingPathsFailBeforeReadingInput) {
+  const auto test_path = CreateTestDir();
+  const auto empty_input_path = test_path / "empty_input";
+  const auto existing_output_path = test_path / "existing_output";
+  const auto missing_path = test_path / "missing";
+  CreateDirIfNotExists(empty_input_path);
+  CreateDirIfNotExists(existing_output_path);
+
+  EXPECT_EQ(RunCommand(RunPointFiltering,
+                       {
+                           "point_filtering",
+                           "--input_path",
+                           empty_input_path.string(),
+                           "--output_path",
+                           missing_path.string(),
+                       }),
+            EXIT_FAILURE);
+
+  EXPECT_EQ(RunCommand(RunPointFiltering,
+                       {
+                           "point_filtering",
+                           "--input_path",
+                           missing_path.string(),
+                           "--output_path",
+                           existing_output_path.string(),
+                       }),
+            EXIT_FAILURE);
 }
 
 }  // namespace

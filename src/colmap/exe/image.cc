@@ -74,6 +74,16 @@ int RunImageDeleter(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
+  if (!ExistsDir(input_path)) {
+    LOG(ERROR) << "`input_path` is not a directory";
+    return EXIT_FAILURE;
+  }
+
+  if (!ExistsDir(output_path)) {
+    LOG(ERROR) << "`output_path` is not a directory";
+    return EXIT_FAILURE;
+  }
+
   Reconstruction reconstruction;
   reconstruction.Read(input_path);
 
@@ -149,6 +159,16 @@ int RunImageFilterer(int argc, char** argv) {
   options.AddDefaultOption("max_extra_param", &max_extra_param);
   options.AddDefaultOption("min_num_observations", &min_num_observations);
   if (!options.Parse(argc, argv)) {
+    return EXIT_FAILURE;
+  }
+
+  if (!ExistsDir(input_path)) {
+    LOG(ERROR) << "`input_path` is not a directory";
+    return EXIT_FAILURE;
+  }
+
+  if (!ExistsDir(output_path)) {
+    LOG(ERROR) << "`output_path` is not a directory";
     return EXIT_FAILURE;
   }
 
