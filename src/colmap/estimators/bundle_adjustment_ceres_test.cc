@@ -1618,36 +1618,17 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
   SynthesizeDataset(synthetic_dataset_options, &reconstruction);
 
   point3D_t shared_point3D_id = kInvalidPoint3DId;
-  point2D_t image1_point2D_idx = kInvalidPoint2DIdx;
-  point2D_t image2_point2D_idx = kInvalidPoint2DIdx;
+  FlatHashMap<image_t, point2D_t> point2D_idxs;
   for (const auto& [point3D_id, point3D] : reconstruction.Points3D()) {
     if (point3D.track.Length() == 3) {
       shared_point3D_id = point3D_id;
       for (const auto& track_el : point3D.track.Elements()) {
-        if (track_el.image_id == 1) {
-          image1_point2D_idx = track_el.point2D_idx;
-        } else if (track_el.image_id == 2) {
-          image2_point2D_idx = track_el.point2D_idx;
-        }
+        point2D_idxs[track_el.image_id] = track_el.point2D_idx;
       }
       break;
     }
   }
-  ASSERT_NE(shared_point3D_id, kInvalidPoint3DId);
-  ASSERT_NE(image1_point2D_idx, kInvalidPoint2DIdx);
-  ASSERT_NE(image2_point2D_idx, kInvalidPoint2DIdx);
-
-  const auto make_config = [](std::initializer_list<image_t> image_ids,
-                              std::initializer_list<point3D_t> variable_ids) {
-    BundleAdjustmentConfig config;
-    for (const image_t image_id : image_ids) {
-      config.AddImage(image_id);
-    }
-    for (const point3D_t point3D_id : variable_ids) {
-      config.AddVariablePoint(point3D_id);
-    }
-    return config;
-  };
+  ASSERT_EQ(point2D_idxs.size(), 3);
 
   // Corrupting an image outside the BA config should not trigger a failure.
   {
@@ -1655,91 +1636,70 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
     copy.Image(3).ResetFramePtr();
     EXPECT_FALSE(copy.IsValid());
 
-    BundleAdjustmentConfig config = make_config({1, 2}, {});
+    BundleAdjustmentConfig config;
+    config.AddImage(1);
+    config.AddImage(2);
     config.SetConstantRigFromWorldPose(copy.Image(1).FrameId());
 
-    BundleAdjustmentOptions options;
-    auto bundle_adjuster =
-        CreateDefaultCeresBundleAdjuster(options, config, copy);
+    auto bundle_adjuster = CreateDefaultCeresBundleAdjuster(
+        BundleAdjustmentOptions(), config, copy);
     EXPECT_NE(bundle_adjuster->Solve()->termination_type,
               BundleAdjustmentTerminationType::FAILURE);
   }
 
-  const auto expect_invalid = [&](const auto& corrupt,
-                                  const BundleAdjustmentConfig& config) {
+  const auto expect_invalid = [&](std::initializer_list<image_t> image_ids,
+                                  std::initializer_list<point3D_t> variable_ids,
+                                  const auto& corrupt) {
     Reconstruction copy = reconstruction;
     corrupt(copy);
-    BundleAdjustmentOptions options;
-    EXPECT_THROW(CreateDefaultCeresBundleAdjuster(options, config, copy),
+    BundleAdjustmentConfig config;
+    for (const image_t id : image_ids) {
+      config.AddImage(id);
+    }
+    for (const point3D_t id : variable_ids) {
+      config.AddVariablePoint(id);
+    }
+    EXPECT_THROW(CreateDefaultCeresBundleAdjuster(
+                     BundleAdjustmentOptions(), config, copy),
                  std::invalid_argument);
   };
 
-  // Missing frame pointer on a configured image.
-  expect_invalid([](Reconstruction& copy) { copy.Image(1).ResetFramePtr(); },
-                 make_config({1, 2}, {}));
-
-  // Mismatched camera pointer on a configured image.
+  // Missing frame pointer or frame pose on a configured image.
   expect_invalid(
-      [&](Reconstruction& copy) {
-        copy.Image(1).SetCameraPtr(
-            &reconstruction.Camera(copy.Image(1).CameraId()));
-      },
-      make_config({1, 2}, {}));
+      {1, 2}, {}, [](Reconstruction& copy) { copy.Image(1).ResetFramePtr(); });
+  expect_invalid({1, 2}, {}, [](Reconstruction& copy) {
+    copy.DeRegisterFrame(copy.Image(1).FrameId());
+  });
 
-  // Mismatched camera pointer on an external image reached via VariablePoints.
-  expect_invalid(
-      [&](Reconstruction& copy) {
-        copy.Image(2).SetCameraPtr(
-            &reconstruction.Camera(copy.Image(2).CameraId()));
-      },
-      make_config({1}, {shared_point3D_id}));
+  // Mismatched camera pointer on configured and external images.
+  const auto mismatch_camera = [&](const image_t image_id) {
+    return [&, image_id](Reconstruction& copy) {
+      copy.Image(image_id).SetCameraPtr(
+          &reconstruction.Camera(copy.Image(image_id).CameraId()));
+    };
+  };
+  expect_invalid({1, 2}, {}, mismatch_camera(1));
+  expect_invalid({1}, {shared_point3D_id}, mismatch_camera(2));
 
-  // Broken point3D -> point2D track reference on an external image.
-  expect_invalid(
-      [&](Reconstruction& copy) {
-        copy.Image(2).ResetPoint3DForPoint2D(image2_point2D_idx);
-      },
-      make_config({1}, {shared_point3D_id}));
+  // Broken point3D -> point2D track reference on external and configured
+  // images.
+  const auto reset_obs = [&](const image_t image_id) {
+    return [&, image_id](Reconstruction& copy) {
+      copy.Image(image_id).ResetPoint3DForPoint2D(point2D_idxs.at(image_id));
+    };
+  };
+  expect_invalid({1}, {shared_point3D_id}, reset_obs(2));
+  expect_invalid({1, 2}, {shared_point3D_id}, reset_obs(1));
 
-  // Broken point3D -> point2D track reference on a configured image.
-  expect_invalid(
-      [&](Reconstruction& copy) {
-        copy.Image(1).ResetPoint3DForPoint2D(image1_point2D_idx);
-      },
-      make_config({1, 2}, {shared_point3D_id}));
-
-  // Stale point2D -> point3D reference on a configured image while an external
-  // observation still exists. The observation count matches the track length,
-  // so only the per-element track check detects it.
-  expect_invalid(
-      [&](Reconstruction& copy) {
-        copy.Point3D(shared_point3D_id)
-            .track.DeleteElement(1, image1_point2D_idx);
-      },
-      make_config({1, 2}, {shared_point3D_id}));
-
-  // Same as above on image-only BA: the point would otherwise become variable
-  // while silently dropping its external observation.
-  expect_invalid(
-      [&](Reconstruction& copy) {
-        copy.Point3D(shared_point3D_id)
-            .track.DeleteElement(2, image2_point2D_idx);
-      },
-      make_config({1, 2}, {}));
-
-  // Stale point2D -> point3D reference exceeding track length on image-only BA.
-  expect_invalid(
-      [&](Reconstruction& copy) {
-        copy.Point3D(shared_point3D_id).track.DeleteElement(0);
-      },
-      make_config({1, 2, 3}, {}));
-
-  // Missing frame pose on a configured image.
-  expect_invalid(
-      [](Reconstruction& copy) {
-        copy.DeRegisterFrame(copy.Image(1).FrameId());
-      },
-      make_config({1, 2}, {}));
+  // Stale point2D -> point3D reference across variable-point BA, image-only BA
+  // matching track length (would drop external obs), and exceeding track
+  // length.
+  const auto drop_track_el = [&](Reconstruction& copy) {
+    copy.Point3D(shared_point3D_id).track.DeleteElement(1, point2D_idxs.at(1));
+  };
+  expect_invalid({1, 2}, {shared_point3D_id}, drop_track_el);
+  expect_invalid({1, 2}, {}, drop_track_el);
+  expect_invalid({1, 2, 3}, {}, drop_track_el);
 }
 
 }  // namespace
