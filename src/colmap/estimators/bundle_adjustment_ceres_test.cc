@@ -1618,140 +1618,128 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
   SynthesizeDataset(synthetic_dataset_options, &reconstruction);
 
   point3D_t shared_point3D_id = kInvalidPoint3DId;
+  point2D_t image1_point2D_idx = kInvalidPoint2DIdx;
   point2D_t image2_point2D_idx = kInvalidPoint2DIdx;
   for (const auto& [point3D_id, point3D] : reconstruction.Points3D()) {
     if (point3D.track.Length() == 3) {
+      shared_point3D_id = point3D_id;
       for (const auto& track_el : point3D.track.Elements()) {
-        if (track_el.image_id == 2) {
-          shared_point3D_id = point3D_id;
+        if (track_el.image_id == 1) {
+          image1_point2D_idx = track_el.point2D_idx;
+        } else if (track_el.image_id == 2) {
           image2_point2D_idx = track_el.point2D_idx;
-          break;
         }
       }
-      if (shared_point3D_id != kInvalidPoint3DId) {
-        break;
-      }
+      break;
     }
   }
   ASSERT_NE(shared_point3D_id, kInvalidPoint3DId);
+  ASSERT_NE(image1_point2D_idx, kInvalidPoint2DIdx);
   ASSERT_NE(image2_point2D_idx, kInvalidPoint2DIdx);
+
+  const auto make_config = [](std::initializer_list<image_t> image_ids,
+                              std::initializer_list<point3D_t> variable_ids) {
+    BundleAdjustmentConfig config;
+    for (const image_t image_id : image_ids) {
+      config.AddImage(image_id);
+    }
+    for (const point3D_t point3D_id : variable_ids) {
+      config.AddVariablePoint(point3D_id);
+    }
+    return config;
+  };
 
   // Corrupting an image outside the BA config should not trigger a failure.
   {
-    Reconstruction reconstruction_copy = reconstruction;
-    reconstruction_copy.Image(3).ResetFramePtr();
-    EXPECT_FALSE(reconstruction_copy.IsValid());
+    Reconstruction copy = reconstruction;
+    copy.Image(3).ResetFramePtr();
+    EXPECT_FALSE(copy.IsValid());
 
-    BundleAdjustmentConfig config;
-    config.AddImage(1);
-    config.AddImage(2);
-    config.SetConstantRigFromWorldPose(reconstruction_copy.Image(1).FrameId());
+    BundleAdjustmentConfig config = make_config({1, 2}, {});
+    config.SetConstantRigFromWorldPose(copy.Image(1).FrameId());
 
     BundleAdjustmentOptions options;
     auto bundle_adjuster =
-        CreateDefaultCeresBundleAdjuster(options, config, reconstruction_copy);
+        CreateDefaultCeresBundleAdjuster(options, config, copy);
     EXPECT_NE(bundle_adjuster->Solve()->termination_type,
               BundleAdjustmentTerminationType::FAILURE);
   }
 
-  // Missing frame pointer on a configured image should throw.
-  {
-    Reconstruction reconstruction_copy = reconstruction;
-    reconstruction_copy.Image(1).ResetFramePtr();
-
-    BundleAdjustmentConfig config;
-    config.AddImage(1);
-    config.AddImage(2);
-
+  const auto expect_invalid = [&](const auto& corrupt,
+                                  const BundleAdjustmentConfig& config) {
+    Reconstruction copy = reconstruction;
+    corrupt(copy);
     BundleAdjustmentOptions options;
-    EXPECT_THROW(
-        CreateDefaultCeresBundleAdjuster(options, config, reconstruction_copy),
-        std::invalid_argument);
-  }
+    EXPECT_THROW(CreateDefaultCeresBundleAdjuster(options, config, copy),
+                 std::invalid_argument);
+  };
 
-  // Mismatched camera pointer on a configured image should throw.
-  {
-    Reconstruction reconstruction_copy = reconstruction;
-    Reconstruction other_reconstruction = reconstruction;
-    const camera_t camera_id = reconstruction_copy.Image(1).CameraId();
-    reconstruction_copy.Image(1).SetCameraPtr(
-        &other_reconstruction.Camera(camera_id));
+  // Missing frame pointer on a configured image.
+  expect_invalid([](Reconstruction& copy) { copy.Image(1).ResetFramePtr(); },
+                 make_config({1, 2}, {}));
 
-    BundleAdjustmentConfig config;
-    config.AddImage(1);
-    config.AddImage(2);
+  // Mismatched camera pointer on a configured image.
+  expect_invalid(
+      [&](Reconstruction& copy) {
+        copy.Image(1).SetCameraPtr(
+            &reconstruction.Camera(copy.Image(1).CameraId()));
+      },
+      make_config({1, 2}, {}));
 
-    BundleAdjustmentOptions options;
-    EXPECT_THROW(
-        CreateDefaultCeresBundleAdjuster(options, config, reconstruction_copy),
-        std::invalid_argument);
-  }
+  // Mismatched camera pointer on an external image reached via VariablePoints.
+  expect_invalid(
+      [&](Reconstruction& copy) {
+        copy.Image(2).SetCameraPtr(
+            &reconstruction.Camera(copy.Image(2).CameraId()));
+      },
+      make_config({1}, {shared_point3D_id}));
 
-  // Mismatched pointer on an external image reached via a variable point
-  // should throw.
-  {
-    Reconstruction reconstruction_copy = reconstruction;
-    Reconstruction other_reconstruction = reconstruction;
-    const camera_t camera_id = reconstruction_copy.Image(2).CameraId();
-    reconstruction_copy.Image(2).SetCameraPtr(
-        &other_reconstruction.Camera(camera_id));
+  // Broken point3D -> point2D track reference on an external image.
+  expect_invalid(
+      [&](Reconstruction& copy) {
+        copy.Image(2).ResetPoint3DForPoint2D(image2_point2D_idx);
+      },
+      make_config({1}, {shared_point3D_id}));
 
-    BundleAdjustmentConfig config;
-    config.AddImage(1);
-    config.AddVariablePoint(shared_point3D_id);
+  // Broken point3D -> point2D track reference on a configured image.
+  expect_invalid(
+      [&](Reconstruction& copy) {
+        copy.Image(1).ResetPoint3DForPoint2D(image1_point2D_idx);
+      },
+      make_config({1, 2}, {shared_point3D_id}));
 
-    BundleAdjustmentOptions options;
-    EXPECT_THROW(
-        CreateDefaultCeresBundleAdjuster(options, config, reconstruction_copy),
-        std::invalid_argument);
-  }
+  // Stale point2D -> point3D reference on a configured image while an external
+  // observation still exists. The observation count matches the track length,
+  // so only the per-element track check detects it.
+  expect_invalid(
+      [&](Reconstruction& copy) {
+        copy.Point3D(shared_point3D_id)
+            .track.DeleteElement(1, image1_point2D_idx);
+      },
+      make_config({1, 2}, {shared_point3D_id}));
 
-  // Broken point3D -> point2D track consistency on an external image should
-  // throw.
-  {
-    Reconstruction reconstruction_copy = reconstruction;
-    reconstruction_copy.Image(2).ResetPoint3DForPoint2D(image2_point2D_idx);
+  // Same as above on image-only BA: the point would otherwise become variable
+  // while silently dropping its external observation.
+  expect_invalid(
+      [&](Reconstruction& copy) {
+        copy.Point3D(shared_point3D_id)
+            .track.DeleteElement(2, image2_point2D_idx);
+      },
+      make_config({1, 2}, {}));
 
-    BundleAdjustmentConfig config;
-    config.AddImage(1);
-    config.AddVariablePoint(shared_point3D_id);
+  // Stale point2D -> point3D reference exceeding track length on image-only BA.
+  expect_invalid(
+      [&](Reconstruction& copy) {
+        copy.Point3D(shared_point3D_id).track.DeleteElement(0);
+      },
+      make_config({1, 2, 3}, {}));
 
-    BundleAdjustmentOptions options;
-    EXPECT_THROW(
-        CreateDefaultCeresBundleAdjuster(options, config, reconstruction_copy),
-        std::invalid_argument);
-  }
-
-  // Stale point2D -> point3D reference exceeding track length should throw.
-  {
-    Reconstruction reconstruction_copy = reconstruction;
-    reconstruction_copy.Point3D(shared_point3D_id).track.DeleteElement(0);
-
-    BundleAdjustmentConfig config;
-    config.AddImage(1);
-    config.AddImage(2);
-    config.AddImage(3);
-
-    BundleAdjustmentOptions options;
-    EXPECT_THROW(
-        CreateDefaultCeresBundleAdjuster(options, config, reconstruction_copy),
-        std::invalid_argument);
-  }
-
-  // Missing frame pose on a configured image should throw.
-  {
-    Reconstruction reconstruction_copy = reconstruction;
-    reconstruction_copy.DeRegisterFrame(reconstruction_copy.Image(1).FrameId());
-
-    BundleAdjustmentConfig config;
-    config.AddImage(1);
-    config.AddImage(2);
-
-    BundleAdjustmentOptions options;
-    EXPECT_THROW(
-        CreateDefaultCeresBundleAdjuster(options, config, reconstruction_copy),
-        std::invalid_argument);
-  }
+  // Missing frame pose on a configured image.
+  expect_invalid(
+      [](Reconstruction& copy) {
+        copy.DeRegisterFrame(copy.Image(1).FrameId());
+      },
+      make_config({1, 2}, {}));
 }
 
 }  // namespace
