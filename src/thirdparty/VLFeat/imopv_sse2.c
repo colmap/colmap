@@ -24,6 +24,29 @@ the terms of the BSD license (see the COPYING file).
 #include "imopv.h"
 #include "imopv_sse2.h"
 
+#if defined(VL_ARCH_X64)
+/* Conservative half-open byte span, including row padding. */
+static vl_bool
+_vl_imconvcol_sse2_float_span (void const *buffer,
+                              vl_size rows, vl_size columns, vl_size stride,
+                              vl_uintptr *begin, vl_uintptr *end)
+{
+  vl_uintptr const maximum = (vl_uintptr)-1 ;
+  vl_uintptr count ;
+  if (rows == 0 || columns == 0) return VL_FALSE ;
+  if (stride != 0 && rows - 1 > maximum / stride) return VL_FALSE ;
+  count = (rows - 1) * stride ;
+  if (columns > maximum - count) return VL_FALSE ;
+  count += columns ;
+  if (count > maximum / sizeof(float)) return VL_FALSE ;
+  count *= sizeof(float) ;
+  *begin = (vl_uintptr)buffer ;
+  if (count > maximum - *begin) return VL_FALSE ;
+  *end = *begin + count ;
+  return VL_TRUE ;
+}
+#endif
+
 #define FLT VL_TYPE_FLOAT
 #define VL_IMOPV_SSE2_INSTANTIATING
 #include "imopv_sse2.c"
@@ -38,6 +61,66 @@ the terms of the BSD license (see the COPYING file).
 
 #include "float.h"
 
+VL_INLINE void
+VL_XCAT3(_vl_imconvcol_v, SFX, _sse2_block)
+(T *dst, vl_size dst_stride, T const *src, vl_size src_height,
+ vl_size src_stride, T const *filt, vl_index filt_begin, vl_index filt_end,
+ int step, vl_bool transp, vl_bool zeropad, int vectors)
+{
+  vl_size const row_stride = transp ? 1 : dst_stride ;
+  vl_size const col_stride = transp ? dst_stride : 1 ;
+  vl_index y, output_y ;
+  for (y = 0, output_y = 0 ; y < (signed)src_height ; y += step, ++output_y) {
+    union {VTYPE v ; T x[VSIZE] ;} acc[4] ;
+    VTYPE v[4], c ;
+    vl_index tap = 0 ;
+    vl_index stop = filt_end > y ? VL_MIN(filt_end - y, filt_end - filt_begin + 1) : 0 ;
+    vl_index source_y ;
+    int b, lane ;
+    for (b = 0 ; b < vectors ; ++b) acc[b].v = v[b] = VSTZ() ;
+
+    if (stop > 0) {
+      if (!zeropad) {
+        for (b = 0 ; b < vectors ; ++b) v[b] = *(VTYPE*)(src + b * VSIZE) ;
+      }
+      while (tap < stop) {
+        c = VLD1(filt - tap++) ;
+        for (b = 0 ; b < vectors ; ++b) acc[b].v = VADD(acc[b].v, VMUL(v[b], c)) ;
+      }
+    }
+
+    stop = filt_end - VL_MAX(filt_begin, y - (signed)src_height + 1) + 1 ;
+    source_y = tap < stop ? VL_MAX(0, y - filt_end) : 0 ;
+    while (tap < stop) {
+      c = VLD1(filt - tap++) ;
+      for (b = 0 ; b < vectors ; ++b) {
+        v[b] = *(VTYPE*)(src + b * VSIZE + source_y * src_stride) ;
+        acc[b].v = VADD(acc[b].v, VMUL(v[b], c)) ;
+      }
+      ++source_y ;
+    }
+
+    if (zeropad) {
+      for (b = 0 ; b < vectors ; ++b) v[b] = VSTZ() ;
+    } else if (tap == 0) {
+      for (b = 0 ; b < vectors ; ++b) {
+        v[b] = *(VTYPE*)(src + b * VSIZE + (src_height - 1) * src_stride) ;
+      }
+    }
+    stop = filt_end - filt_begin + 1 ;
+    while (tap < stop) {
+      c = VLD1(filt - tap++) ;
+      for (b = 0 ; b < vectors ; ++b) acc[b].v = VADD(acc[b].v, VMUL(v[b], c)) ;
+    }
+
+    for (b = 0 ; b < vectors ; ++b) {
+      for (lane = 0 ; lane < VSIZE ; ++lane) {
+        dst[output_y * row_stride + (b * VSIZE + lane) * col_stride] = acc[b].x[lane] ;
+      }
+    }
+  }
+}
+
 /* ---------------------------------------------------------------- */
 void
 VL_XCAT3(_vl_imconvcol_v, SFX, _sse2)
@@ -48,13 +131,34 @@ VL_XCAT3(_vl_imconvcol_v, SFX, _sse2)
  int step, unsigned int flags)
 {
   vl_index x = 0 ;
-  vl_index y ;
-  vl_index dheight = (src_height - 1) / step + 1 ;
+  vl_index y, output_y ;
   vl_bool use_simd  = VALIGNED(src_stride) ;
   vl_bool transp    = flags & VL_TRANSPOSE ;
   vl_bool zeropad   = (flags & VL_PAD_MASK) == VL_PAD_BY_ZERO ;
-  double totcol = 0 ;
-  double simdcol = 0 ;
+
+#if (FLT == VL_TYPE_FLOAT) && defined(VL_ARCH_X64)
+  vl_bool separate_buffers = VL_FALSE ;
+  vl_uintptr src_begin, src_end, dst_begin, dst_end, filter_begin, filter_end ;
+  if (src_width >= 128 && src_height >= 32 && use_simd && step > 0 &&
+      filt_end >= filt_begin) {
+    vl_size const output_height = (src_height - 1) / step + 1 ;
+    /* Unsigned subtraction also handles short supports at signed limits. */
+    vl_uintptr filter_count = (vl_uintptr)filt_end - (vl_uintptr)filt_begin ;
+    if (dst_stride >= (transp ? output_height : src_width) &&
+        filter_count < (vl_uintptr)-1 &&
+        _vl_imconvcol_sse2_float_span(src, src_height, src_width, src_stride,
+                                     &src_begin, &src_end) &&
+        _vl_imconvcol_sse2_float_span(dst,
+                                     transp ? src_width : output_height,
+                                     transp ? output_height : src_width,
+                                     dst_stride, &dst_begin, &dst_end) &&
+        _vl_imconvcol_sse2_float_span(filt, 1, filter_count + 1, 0,
+                                     &filter_begin, &filter_end)) {
+      separate_buffers = (dst_end <= src_begin || src_end <= dst_begin) &&
+                         (dst_end <= filter_begin || filter_end <= dst_begin) ;
+    }
+  }
+#endif
 
   /* let filt point to the last sample of the filter */
   filt += filt_end - filt_begin ;
@@ -63,96 +167,45 @@ VL_XCAT3(_vl_imconvcol_v, SFX, _sse2)
     /* Calculate dest[x,y] = sum_p image[x,p] filt[y - p]
      * where supp(filt) = [filt_begin, filt_end] = [fb,fe].
      *
-     * CHUNK_A: y - fe <= p < 0
-     *          completes VL_MAX(fe - y, 0) samples
-     * CHUNK_B: VL_MAX(y - fe, 0) <= p < VL_MIN(y - fb, height - 1)
-     *          completes fe - VL_MAX(fb, height - y) + 1 samples
-     * CHUNK_C: completes all samples
+     * Count taps in descending filter order. Clip the upper padding
+     * to the actual filter length, address only in-range source rows, and
+     * use the last edge for lower padding even without a central sample.
      */
 
-    T const *filti ;
+    vl_index tap ;
     vl_index stop ;
 
     if ((x + VSIZE < (signed)src_width) &
         VALIGNED(src + x) & use_simd)
     {
-      /* ----------------------------------------------  Vectorized */
-      for (y = 0 ; y < (signed)src_height ; y += step)  {
-        union {VTYPE v ; T x [VSIZE] ; } acc ;
-        VTYPE v, c ;
-        T const *srci ;
-        acc.v = VSTZ () ;
-        v = VSTZ() ;
-
-        filti = filt ;
-        stop = filt_end - y ;
-        srci = src + x - stop * src_stride ;
-
-        if (stop > 0) {
-          if (zeropad) {
-            v = VSTZ () ;
-          } else {
-            v = * (VTYPE*) (src + x) ;
-          }
-          while (filti > filt - stop) {
-            c = VLD1 (filti--) ;
-            acc.v = VADD (acc.v,  VMUL (v, c)) ;
-            srci += src_stride ;
-          }
-        }
-
-        stop = filt_end - VL_MAX(filt_begin, y - (signed)src_height + 1) + 1 ;
-        while (filti > filt - stop) {
-          v = * (VTYPE*) srci ;
-          c = VLD1 (filti--) ;
-          acc.v = VADD (acc.v, VMUL (v, c)) ;
-          srci += src_stride ;
-        }
-
-        if (zeropad) v = VSTZ () ;
-
-        stop = filt_end - filt_begin + 1;
-        while (filti > filt - stop) {
-          c = VLD1 (filti--) ;
-          acc.v = VADD (acc.v, VMUL (v, c)) ;
-        }
-
-        if (transp) {
-          *dst = acc.x[0] ; dst += dst_stride ;
-          *dst = acc.x[1] ; dst += dst_stride ;
-#if(VSIZE == 4)
-          *dst = acc.x[2] ; dst += dst_stride ;
-          *dst = acc.x[3] ; dst += dst_stride ;
+      vl_index columns = VSIZE ;
+#if (FLT == VL_TYPE_FLOAT) && defined(VL_ARCH_X64)
+      /* Share broadcasts across four vectors only for disjoint layouts. */
+      if (separate_buffers && x + 4 * VSIZE < (signed)src_width) {
+        VL_XCAT3(_vl_imconvcol_v, SFX, _sse2_block)
+          (dst, dst_stride, src + x, src_height, src_stride, filt,
+           filt_begin, filt_end, step, transp, zeropad, 4) ;
+        columns = 4 * VSIZE ;
+      } else
 #endif
-          dst += 1 * 1 - VSIZE * dst_stride ;
-        } else {
-          *dst = acc.x[0] ; dst += 1 ;
-          *dst = acc.x[1] ; dst += 1 ;
-#if(VSIZE == 4)
-          *dst = acc.x[2] ; dst += 1 ;
-          *dst = acc.x[3] ; dst += 1 ;
-#endif
-          dst += 1 * dst_stride - VSIZE * 1 ;
-        }
-      } /* next y */
-      if (transp) {
-        dst += VSIZE * dst_stride - dheight * 1 ;
-      } else {
-        dst += VSIZE * 1 - dheight * dst_stride ;
+      {
+        VL_XCAT3(_vl_imconvcol_v, SFX, _sse2_block)
+          (dst, dst_stride, src + x, src_height, src_stride, filt,
+           filt_begin, filt_end, step, transp, zeropad, 1) ;
       }
-      x       += VSIZE ;
-      simdcol += VSIZE ;
-      totcol  += VSIZE ;
+      if (x + columns < (signed)src_width) {
+        dst += transp ? columns * dst_stride : columns ;
+      }
+      x += columns ;
     } else {
       /* -------------------------------------------------  Vanilla */
-      for (y = 0 ; y < (signed)src_height ; y += step) {
+      for (y = 0, output_y = 0 ; y < (signed)src_height ; y += step, ++output_y) {
         T acc = 0 ;
         T v = 0, c ;
-        T const* srci ;
+        vl_index source_y ;
 
-        filti = filt ;
-        stop = filt_end - y ;
-        srci = src + x - stop * src_stride ;
+        tap = 0 ;
+        stop = filt_end > y ? VL_MIN(filt_end - y, filt_end - filt_begin + 1) : 0 ;
 
         if (stop > 0) {
           if (zeropad) {
@@ -160,42 +213,40 @@ VL_XCAT3(_vl_imconvcol_v, SFX, _sse2)
           } else {
             v = *(src + x) ;
           }
-          while (filti > filt - stop) {
-            c = *filti-- ;
+          while (tap < stop) {
+            c = filt[-tap++] ;
             acc += v * c ;
-            srci += src_stride ;
           }
         }
 
         stop = filt_end - VL_MAX(filt_begin, y - (signed)src_height + 1) + 1 ;
-        while (filti > filt - (signed)stop) {
-          v = *srci ;
-          c = *filti-- ;
+        source_y = tap < stop ? VL_MAX(0, y - filt_end) : 0 ;
+        while (tap < stop) {
+          v = *(src + x + source_y * src_stride) ;
+          c = filt[-tap++] ;
           acc += v * c ;
-          srci += src_stride ;
+          ++source_y ;
         }
 
         if (zeropad) v = 0 ;
+        else if (tap == 0) v = src[x + (src_height - 1) * src_stride] ;
 
         stop = filt_end - filt_begin + 1 ;
-        while (filti > filt - stop) {
-          c = *filti-- ;
+        while (tap < stop) {
+          c = filt[-tap++] ;
           acc += v * c ;
         }
 
         if (transp) {
-          *dst = acc ; dst += 1 ;
+          dst[output_y] = acc ;
         } else {
-          *dst = acc ; dst += dst_stride ;
+          dst[output_y * dst_stride] = acc ;
         }
       } /* next y */
-      if (transp) {
-        dst += 1 * dst_stride - dheight * 1 ;
-      } else {
-        dst += 1 * 1 - dheight * dst_stride ;
+      if (x + 1 < (signed)src_width) {
+        dst += transp ? dst_stride : 1 ;
       }
       x      += 1 ;
-      totcol += 1 ;
     } /* next x */
   }
 }
