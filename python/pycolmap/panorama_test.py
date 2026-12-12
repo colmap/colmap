@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
+import sqlite3
+from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -178,6 +180,75 @@ def test_filter_database_by_covisibility(tmp_path: Path) -> None:
     with pycolmap.Database.open(database_path) as database:
         assert database.exists_two_view_geometry(1, 2)
         assert not database.exists_two_view_geometry(1, 3)
+
+
+def test_filter_database_by_covisibility_commits_pairs_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database_path = tmp_path / "database.db"
+    pairs = list(combinations(range(1, 5), 2))
+    matches = np.array([[0, 0]], dtype=np.uint32)
+    with pycolmap.Database.open(database_path) as database:
+        camera = pycolmap.Camera.create_from_model_name(
+            1, "SIMPLE_PINHOLE", 100.0, 100, 100
+        )
+        database.write_camera(camera)
+        for image_id, name in enumerate(
+            ["a.png", "b.png", "c.png", "unknown.png"], start=1
+        ):
+            database.write_image(
+                pycolmap.Image(
+                    image_id=image_id, name=name, camera_id=camera.camera_id
+                ),
+                use_image_id=True,
+            )
+        geometry = pycolmap.TwoViewGeometry()
+        geometry.inlier_matches = matches
+        with pycolmap.DatabaseTransaction(database):
+            for first, second in pairs:
+                database.write_matches(first, second, matches)
+                database.write_two_view_geometry(first, second, geometry)
+
+    covisibility_path = tmp_path / "covisibility.npz"
+    np.savez(
+        covisibility_path,
+        image_names=np.array(["a.png", "b.png", "c.png"]),
+        directed_overlap_counts=np.array(
+            [[1, 0, 5], [0, 1, 0], [0, 0, 1]], dtype=np.uint32
+        ),
+    )
+    visible_counts = []
+    delete_geometry = pycolmap.Database.delete_two_view_geometry
+
+    def delete_and_observe(
+        database: pycolmap.Database, first: int, second: int
+    ) -> None:
+        delete_geometry(database, first, second)
+        # A separate SQLite reader should see the original graph until all
+        # filtering completes, not intermediate subsets of verified pairs.
+        with sqlite3.connect(database_path) as reader:
+            visible_counts.append(
+                reader.execute(
+                    "SELECT COUNT(*) FROM two_view_geometries"
+                ).fetchone()[0]
+            )
+
+    monkeypatch.setattr(
+        pycolmap.Database, "delete_two_view_geometry", delete_and_observe
+    )
+    filter_database_by_covisibility(
+        database_path, covisibility_path, min_shared_points=1
+    )
+
+    assert visible_counts == [len(pairs), len(pairs)]
+    with pycolmap.Database.open(database_path) as database:
+        for first, second in pairs:
+            assert database.exists_two_view_geometry(first, second) == (
+                (first, second) not in {(1, 2), (2, 3)}
+            )
+            np.testing.assert_array_equal(
+                database.read_matches(first, second), matches
+            )
 
 
 def test_run_perspective_raises_for_empty_input_dir(tmp_path: Path) -> None:
