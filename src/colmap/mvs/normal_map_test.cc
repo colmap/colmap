@@ -2,6 +2,10 @@
 
 #include "colmap/mvs/normal_map.h"
 
+#include "colmap/util/testing.h"
+
+#include <stdexcept>
+
 #include <gtest/gtest.h>
 
 namespace colmap {
@@ -20,6 +24,29 @@ TEST(NormalMap, NonEmpty) {
   EXPECT_EQ(normal_map.GetWidth(), 1);
   EXPECT_EQ(normal_map.GetHeight(), 2);
   EXPECT_EQ(normal_map.GetDepth(), 3);
+}
+
+TEST(NormalMap, ReadRequiresThreeChannels) {
+  const auto path = CreateTestDir() / "normal.bin";
+  NormalMap map(1, 2);
+  map.Fill(-0.25f);
+  const auto before = map.GetData();
+
+  Mat<float>(3, 1, 2).Write(path);
+  EXPECT_THROW(map.Read(path), std::invalid_argument);
+  EXPECT_EQ(map.GetWidth(), 1);
+  EXPECT_EQ(map.GetHeight(), 2);
+  EXPECT_EQ(map.GetDepth(), 3);
+  EXPECT_EQ(map.GetData(), before);
+
+  NormalMap replacement(3, 1);
+  replacement.Fill(0.5f);
+  replacement.Write(path);
+  map.Read(path);
+  EXPECT_EQ(map.GetWidth(), 3);
+  EXPECT_EQ(map.GetHeight(), 1);
+  EXPECT_EQ(map.GetDepth(), 3);
+  EXPECT_EQ(map.GetData(), replacement.GetData());
 }
 
 TEST(NormalMap, Rescale) {
