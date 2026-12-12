@@ -310,6 +310,10 @@ void StereoFusion::Run() {
         " in %.3fs (%d points)", timer.ElapsedSeconds(), total_fused_points);
   }
 
+  if (task_fused_points_.size() == 1) {
+    fused_points_.swap(task_fused_points_.front());
+    fused_points_visibility_.swap(task_fused_points_visibility_.front());
+  }
   fused_points_.reserve(total_fused_points);
   fused_points_visibility_.reserve(total_fused_points);
   for (size_t thread_id = 0; thread_id < task_fused_points_.size();
