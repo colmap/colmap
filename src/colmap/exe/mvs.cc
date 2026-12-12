@@ -173,6 +173,10 @@ int RunMeshTexturer(int argc, char** argv) {
   LOG(INFO) << "Running surface texture mapping...";
   const mvs::MeshTextureMappingResult result = mvs::MeshTextureMapping(
       mesh, model.images, *options.mesh_texture_mapping);
+  if (result.texture_atlas.IsEmpty()) {
+    LOG(ERROR) << "No texture atlas was generated";
+    return EXIT_FAILURE;
+  }
 
   CreateDirIfNotExists(output_path);
 
