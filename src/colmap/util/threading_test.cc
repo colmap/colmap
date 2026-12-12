@@ -670,10 +670,45 @@ TEST(ThreadPool, WaitPropagatesMultipleExceptions) {
 
 TEST(ThreadPool, StopPropagatesException) {
   ThreadPool pool(1);
-  pool.AddTask([]() { throw std::runtime_error("Error"); });
-  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  const auto task = pool.AddTask([]() { throw std::runtime_error("Error"); });
+  EXPECT_THROW(task.get(), std::runtime_error);
   EXPECT_THROW(pool.Stop(), AggregateException);
+  EXPECT_THROW(pool.AddTask([]() {}), std::runtime_error);
   EXPECT_NO_THROW(pool.Stop());
+}
+
+TEST(ThreadPool, StopJoinsRunningAndCancelsPendingTasks) {
+  for (const bool should_throw : {false, true}) {
+    ThreadPool pool(1);
+    std::promise<void> started;
+    std::promise<std::shared_future<void>> pending_task;
+    auto pending_task_ready = pending_task.get_future();
+    const auto running = pool.AddTask([&]() {
+      started.set_value();
+      // Stop cancels the queued task before the running task finishes.
+      pending_task_ready.get().wait();
+      if (should_throw) {
+        throw std::runtime_error("Error during stop");
+      }
+      return 42;
+    });
+    started.get_future().wait();
+    bool pending_task_ran = false;
+    const auto pending = pool.AddTask([&]() { pending_task_ran = true; });
+    pending_task.set_value(pending);
+
+    if (should_throw) {
+      EXPECT_THROW(pool.Stop(), AggregateException);
+      EXPECT_THROW((void)running.get(), std::runtime_error);
+    } else {
+      EXPECT_NO_THROW(pool.Stop());
+      EXPECT_EQ(running.get(), 42);
+    }
+    EXPECT_FALSE(pending_task_ran);
+    EXPECT_THROW(pending.get(), std::future_error);
+    EXPECT_NO_THROW(pool.Stop());
+    EXPECT_NO_THROW(pool.Wait());
+  }
 }
 
 TEST(ThreadPool, FutureAndWaitPropagatesException) {
