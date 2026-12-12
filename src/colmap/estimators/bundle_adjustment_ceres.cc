@@ -343,6 +343,32 @@ void ParameterizeRigsAndFrames(const BundleAdjustmentOptions& options,
   }
 }
 
+void CheckImageConsistency(const image_t image_id,
+                           const Reconstruction& reconstruction) {
+  THROW_CHECK(reconstruction.ExistsImage(image_id));
+  const Image& image = reconstruction.Image(image_id);
+  THROW_CHECK(reconstruction.ExistsCamera(image.CameraId()));
+  const Camera* camera_ptr = image.CameraPtr();
+  THROW_CHECK_EQ(camera_ptr, &reconstruction.Camera(image.CameraId()));
+  THROW_CHECK(reconstruction.ExistsFrame(image.FrameId()));
+  const Frame* frame_ptr = image.FramePtr();
+  THROW_CHECK_EQ(frame_ptr, &reconstruction.Frame(image.FrameId()));
+  THROW_CHECK(reconstruction.ExistsRig(frame_ptr->RigId()));
+  const Rig* rig_ptr = frame_ptr->RigPtr();
+  THROW_CHECK_EQ(rig_ptr, &reconstruction.Rig(frame_ptr->RigId()));
+  THROW_CHECK(frame_ptr->HasDataId(image.DataId()));
+  THROW_CHECK(rig_ptr->HasSensor(camera_ptr->SensorId()));
+  THROW_CHECK(frame_ptr->HasPose());
+}
+
+// Checks that the 2D point in the image refers back to the given 3D point.
+void CheckTrackElementConsistency(const Image& image,
+                                  const point2D_t point2D_idx,
+                                  const point3D_t point3D_id) {
+  THROW_CHECK_LT(point2D_idx, image.NumPoints2D());
+  THROW_CHECK_EQ(image.Point2D(point2D_idx).point3D_id, point3D_id);
+}
+
 void ParameterizePoints(
     const BundleAdjustmentOptions& options,
     const BundleAdjustmentConfig& config,
@@ -351,6 +377,21 @@ void ParameterizePoints(
     ceres::Problem& problem) {
   for (const auto& [point3D_id, num_observations] : point3D_num_observations) {
     Point3D& point3D = reconstruction.Point3D(point3D_id);
+    THROW_CHECK_LE(num_observations, point3D.track.Length());
+    // Points reached only via configured images become variable if their
+    // observation count matches the track length. Verify the full track, as
+    // stale point2D -> point3D references could otherwise match the count.
+    // Variable and constant points were already verified in AddPointToProblem.
+    if (point3D.track.Length() == num_observations &&
+        !config.HasVariablePoint(point3D_id) &&
+        !config.HasConstantPoint(point3D_id)) {
+      for (const auto& track_el : point3D.track.Elements()) {
+        THROW_CHECK(config.HasImage(track_el.image_id));
+        CheckTrackElementConsistency(reconstruction.Image(track_el.image_id),
+                                     track_el.point2D_idx,
+                                     point3D_id);
+      }
+    }
     if (!options.refine_points3D || point3D.track.Length() > num_observations) {
       problem.SetParameterBlockConstant(point3D.xyz.data());
     }
@@ -539,8 +580,15 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     problem_options.loss_function_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
     problem_ = std::make_shared<ceres::Problem>(problem_options);
 
-    // Verify that reconstruction is internally consistent.
-    THROW_CHECK(reconstruction_.IsValid());
+    // Validate consistency only for images and tracks touched by this BA
+    // problem, avoiding an O(N) full-reconstruction scan on every local BA.
+    // Tracks are fully verified for variable/constant points (in
+    // AddPointToProblem) and for points that become variable through
+    // configured images (in ParameterizePoints). Constant points reached only
+    // through configured images are checked by observation count only.
+    for (const image_t image_id : config_.Images()) {
+      CheckImageConsistency(image_id, reconstruction_);
+    }
 
     const std::vector<PosePrior> active_pose_priors =
         AlignToPosePositionPriors(priors.pose_priors);
@@ -554,7 +602,7 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
                                            normalized_from_metric_};
 
     // Set up problem.
-    // Warning: AddPointsToProblem assumes that AddImageToProblem is called
+    // Warning: AddPointToProblem assumes that AddImageToProblem is called
     // first. Do not change order of instructions!
     for (const image_t image_id : config_.Images()) {
       AddImageToProblem(image_id);
@@ -748,23 +796,27 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     }
 
     size_t& num_observations = point3D_num_observations_[point3D_id];
-
-    // Is 3D point already fully contained in the problem? I.e. its entire
-    // track is contained in `variable_image_ids`, `constant_image_ids`,
-    // `constant_x_image_ids`.
-    if (num_observations == point3D.track.Length()) {
-      return;
-    }
+    const size_t num_config_observations_added = num_observations;
+    size_t num_config_track_elements = 0;
 
     for (const auto& track_el : point3D.track.Elements()) {
-      // Skip observations that were already added in `FillImages`.
+      // Observations in configured images were already added in
+      // `AddImageToProblem`; still validate their track consistency.
       if (config_.HasImage(track_el.image_id)) {
+        CheckTrackElementConsistency(reconstruction_.Image(track_el.image_id),
+                                     track_el.point2D_idx,
+                                     point3D_id);
+        num_config_track_elements += 1;
         continue;
       }
 
       num_observations += 1;
 
+      if (validated_external_image_ids_.insert(track_el.image_id).second) {
+        CheckImageConsistency(track_el.image_id, reconstruction_);
+      }
       Image& image = reconstruction_.Image(track_el.image_id);
+      CheckTrackElementConsistency(image, track_el.point2D_idx, point3D_id);
       Camera& camera = *image.CameraPtr();
       const Point2D& point2D = image.Point2D(track_el.point2D_idx);
 
@@ -796,6 +848,8 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
         config_.SetConstantCamIntrinsics(image.CameraId());
       }
     }
+
+    THROW_CHECK_EQ(num_config_observations_added, num_config_track_elements);
   }
 
   // Aligns the reconstruction to the position priors and returns the priors to
@@ -891,6 +945,7 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
   std::set<camera_t> parameterized_camera_ids_;
   std::set<image_t> parameterized_image_ids_;
   FlatHashMap<point3D_t, size_t> point3D_num_observations_;
+  FlatHashSet<image_t> validated_external_image_ids_;
 };
 
 }  // namespace
