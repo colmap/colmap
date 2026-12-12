@@ -344,10 +344,12 @@ TEST(FeatureMatcherController, SetupPropagatesMatcherCreationErrors) {
   const std::string expected_message = "requires ONNX support";
 #endif
   {
-    FeatureMatcherController controller(
-        matching_options, geometry_options, data.cache);
-    // The worker fails to create the matcher. Setup rethrows its error, and
-    // the controller then destructs without terminating.
+    auto options = matching_options;
+    options.num_threads = 2;
+    options.guided_matching = true;
+    FeatureMatcherController controller(options, geometry_options, data.cache);
+    // Setup propagates the first creation error and destruction still joins
+    // both ordinary and guided workers without throwing.
     EXPECT_THAT(ThrownMessage([&]() { controller.Setup(); }),
                 testing::HasSubstr(expected_message));
   }
