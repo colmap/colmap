@@ -158,6 +158,37 @@ TEST_P(SiftCpuExtractionTest, Nominal) {
   ValidateDescriptorNorms(descriptors);
 }
 
+TEST(ExtractSiftFeaturesCPU, ReuseExtractorForSameSizeImage) {
+  const auto make_square = [](const int offset_x) {
+    Bitmap bitmap(64, 64, false);
+    bitmap.Fill(BitmapColor<uint8_t>(0));
+    for (int y = 24; y < 40; ++y) {
+      for (int x = offset_x; x < offset_x + 16; ++x) {
+        bitmap.SetPixel(x, y, BitmapColor<uint8_t>(255));
+      }
+    }
+    return bitmap;
+  };
+  FeatureExtractionOptions options(FeatureExtractorType::SIFT);
+  options.use_gpu = false;
+  options.sift->first_octave = 0;
+  options.sift->num_octaves = 1;
+  auto reused = CreateSiftFeatureExtractor(options);
+  auto fresh = CreateSiftFeatureExtractor(options);
+
+  FeatureKeypoints keypoints;
+  FeatureDescriptors descriptors;
+  ASSERT_TRUE(reused->Extract(make_square(8), &keypoints, &descriptors));
+  ASSERT_GT(descriptors.data.rows(), 0);
+  const Bitmap second = make_square(40);
+  ASSERT_TRUE(reused->Extract(second, &keypoints, &descriptors));
+
+  FeatureDescriptors expected;
+  ASSERT_TRUE(fresh->Extract(second, &keypoints, &expected));
+  ASSERT_GT(expected.data.rows(), 0);
+  EXPECT_EQ(descriptors.data, expected.data);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     SiftCpuExtraction,
     SiftCpuExtractionTest,
