@@ -48,6 +48,9 @@ class Workspace {
 
   inline const Model& GetModel() const { return model_; }
 
+  // Borrowed references require the caller to prevent eviction, reload and
+  // workspace destruction through the last access. Use leases for reads that
+  // can overlap cache eviction.
   virtual const Bitmap& GetBitmap(int image_idx);
   virtual const DepthMap& GetDepthMap(int image_idx);
   virtual const NormalMap& GetNormalMap(int image_idx);
@@ -82,18 +85,24 @@ class CachedWorkspace : public Workspace {
 
   void Load(const std::vector<std::string>& image_names) override {}
 
-  inline void ClearCache() { cache_.Clear(); }
+  inline void ClearCache() {
+    std::lock_guard<std::mutex> lock(cache_mutex_);
+    cache_.Clear();
+  }
 
   const Bitmap& GetBitmap(int image_idx) override;
   const DepthMap& GetDepthMap(int image_idx) override;
   const NormalMap& GetNormalMap(int image_idx) override;
 
+  // These handles retain their cached image even after eviction.
+  std::shared_ptr<const Bitmap> GetBitmapLease(int image_idx);
+  std::shared_ptr<const DepthMap> GetDepthMapLease(int image_idx);
+  std::shared_ptr<const NormalMap> GetNormalMapLease(int image_idx);
+
  private:
   class CachedImage {
    public:
     CachedImage() {}
-    CachedImage(CachedImage&& other) noexcept;
-    CachedImage& operator=(CachedImage&& other) noexcept;
     inline size_t NumBytes() const { return num_bytes; }
     size_t num_bytes = 0;
     std::mutex mutex;
@@ -104,6 +113,10 @@ class CachedWorkspace : public Workspace {
    private:
     NON_COPYABLE(CachedImage)
   };
+
+  std::shared_ptr<CachedImage> GetCachedImageWithBitmap(int image_idx);
+  std::shared_ptr<CachedImage> GetCachedImageWithDepthMap(int image_idx);
+  std::shared_ptr<CachedImage> GetCachedImageWithNormalMap(int image_idx);
 
   std::mutex cache_mutex_;
   MemoryConstrainedLRUCache<int, CachedImage> cache_;
