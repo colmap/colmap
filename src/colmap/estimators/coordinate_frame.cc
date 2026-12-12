@@ -111,8 +111,9 @@ struct VanishingPointEstimator {
                         std::vector<double>* residuals) {
     residuals->resize(line_segments.size());
 
-    // Check if vanishing point is at infinity.
-    if (vanishing_point[2] == 0) {
+    // Parallel lines have a valid vanishing point with z == 0.
+    if (vanishing_point.z() == 0 && (vanishing_point.head<2>().isZero(0.0) ||
+                                     !vanishing_point.head<2>().allFinite())) {
       std::fill(residuals->begin(),
                 residuals->end(),
                 std::numeric_limits<double>::max());
