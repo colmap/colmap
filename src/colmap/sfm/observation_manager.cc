@@ -10,6 +10,7 @@
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/logging.h"
 
+#include <algorithm>
 #include <cassert>
 #include <limits>
 
@@ -81,7 +82,39 @@ void ObservationManager::AddImage(const image_t image_id) {
         << " must be added to the CorrespondenceGraph first";
   }
   const Image& image = reconstruction_.Image(image_id);
-  image_stats_.emplace(image_id, InitImageStat(image_id, image));
+  ImageStat image_stat = InitImageStat(image_id, image);
+  const auto& registered_frames = reconstruction_.RegFrameIds();
+  const bool has_matches =
+      correspondence_graph_ && image_stat.num_observations > 0;
+  std::vector<image_t> registered_image_ids;
+  if (has_matches) {
+    registered_image_ids.reserve(reconstruction_.NumRegImages());
+    for (const frame_t frame_id : registered_frames) {
+      for (const data_t& data_id : reconstruction_.Frame(frame_id).ImageIds()) {
+        // A staged image outside the pair-ID range cannot have any matches.
+        if (data_id.id < kMaxNumImages) {
+          registered_image_ids.push_back(data_id.id);
+        }
+      }
+    }
+  }
+  const auto count_registered_matches = [&](const image_t target_id) {
+    point2D_t count = 0;
+    for (const image_t registered_id : registered_image_ids) {
+      count += correspondence_graph_->NumMatchesBetweenImages(target_id,
+                                                              registered_id);
+    }
+    return count;
+  };
+  if (has_matches) {
+    image_stat.num_visible_correspondences = count_registered_matches(image_id);
+  }
+  const bool already_registered =
+      has_matches && image.HasPose() &&
+      std::find(registered_frames.begin(),
+                registered_frames.end(),
+                image.FrameId()) != registered_frames.end();
+  image_stats_.emplace(image_id, std::move(image_stat));
 
   if (correspondence_graph_) {
     // Add image pair stats for all pairs involving the new image and refresh
@@ -106,6 +139,13 @@ void ObservationManager::AddImage(const image_t image_id) {
             correspondence_graph_->NumObservationsForImage(other_image_id);
         other_stats.num_correspondences =
             correspondence_graph_->NumCorrespondencesForImage(other_image_id);
+        // A staged camera in an already registered frame will not pass
+        // through RegisterFrame again. Recount instead of crediting its
+        // matches twice if the graph already contained them.
+        if (already_registered) {
+          other_stats.num_visible_correspondences =
+              count_registered_matches(other_image_id);
+        }
       }
     }
 
