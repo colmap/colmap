@@ -118,12 +118,17 @@ class ONNXInferenceLimiter {
 // Handles model loading, input/output shape parsing, and inference.
 class ONNXModel {
  public:
+  // shrink_arena_when_memory_low: on CUDA, release the session's unused arena
+  // memory after a run when less than a third of the device memory is free.
+  // For models whose input shapes change from run to run, whose arena
+  // otherwise only grows (see CreateRunOptions).
   ONNXModel(const std::string& model_path,
             int num_threads,
             bool use_gpu,
             const std::string& gpu_index,
             std::shared_ptr<ONNXInferenceLimiter> inference_limiter = nullptr,
-            bool allow_session_replicas = true);
+            bool allow_session_replicas = true,
+            bool shrink_arena_when_memory_low = false);
 
   std::vector<Ort::Value> Run(
       const std::vector<Ort::Value>& input_tensors) const;
@@ -170,12 +175,18 @@ class ONNXModel {
   template <typename RunFn>
   std::vector<Ort::Value> RunWithLimiter(RunFn&& run_fn) const;
 
+  // Run options that release the session's unused GPU arena memory after the
+  // run, when shrink_arena_when_memory_low is set and the device is running
+  // low on memory.
+  Ort::RunOptions CreateRunOptions() const;
+
   std::string model_path_;
   int num_eff_threads_ = 1;
 #ifdef COLMAP_CUDA_ENABLED
   int cuda_device_id_ = 0;
 #endif
   bool allow_session_replicas_ = true;
+  bool shrink_arena_when_memory_low_ = false;
   std::shared_ptr<ONNXInferenceLimiter> inference_limiter_;
   Ort::Env env_;
   Ort::AllocatorWithDefaultOptions allocator_;
