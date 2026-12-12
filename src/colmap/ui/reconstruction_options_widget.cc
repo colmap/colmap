@@ -391,7 +391,24 @@ class GlobalMapperTriangulationOptionsWidget : public OptionsWidget {
   GlobalMapperTriangulationOptionsWidget(QWidget* parent,
                                          OptionManager* options)
       : OptionsWidget(parent) {
-    auto& retriangulation = options->global_mapper->mapper.retriangulation;
+    auto& mapper = options->global_mapper->mapper;
+    auto& retriangulation = mapper.retriangulation;
+    AddOptionInt(&mapper.retriangulation_num_iterations, "num_iterations");
+    AddOptionInt(&mapper.retriangulation_num_inner_iterations,
+                 "num_inner_iterations",
+                 1);
+    AddOptionDouble(&mapper.retriangulation_max_refinement_change,
+                    "max_refinement_change",
+                    0,
+                    1.0,
+                    1e-4,
+                    6);
+    AddOptionDouble(&mapper.retriangulation_max_angular_reproj_error_deg,
+                    "max_angular_reproj_error [deg]",
+                    1e-4,
+                    180.0,
+                    0.05,
+                    4);
     AddOptionDouble(&retriangulation.complete_max_reproj_error,
                     "complete_max_reproj_error [px]");
     AddOptionDouble(&retriangulation.merge_max_reproj_error,

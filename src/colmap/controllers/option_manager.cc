@@ -978,6 +978,16 @@ void OptionManager::AddGlobalMapperOptions() {
                    &global_mapper->mapper.ba_skip_joint_optimization_stage);
 
   // Retriangulation options.
+  AddDefaultOption("GlobalMapper.retriangulation_num_iterations",
+                   &global_mapper->mapper.retriangulation_num_iterations);
+  AddDefaultOption("GlobalMapper.retriangulation_num_inner_iterations",
+                   &global_mapper->mapper.retriangulation_num_inner_iterations);
+  AddDefaultOption(
+      "GlobalMapper.retriangulation_max_refinement_change",
+      &global_mapper->mapper.retriangulation_max_refinement_change);
+  AddDefaultOption(
+      "GlobalMapper.retriangulation_max_angular_reproj_error_deg",
+      &global_mapper->mapper.retriangulation_max_angular_reproj_error_deg);
   AddDefaultOption(
       "GlobalMapper.tri_complete_max_reproj_error",
       &global_mapper->mapper.retriangulation.complete_max_reproj_error);
