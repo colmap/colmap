@@ -770,6 +770,29 @@ TEST(GeometricVerifierController, VerifySkipsDuplicatePairs) {
   EXPECT_EQ(tvgs.size(), 1);
 }
 
+TEST(GeometricVerifierController, VerifySkipsMissingMatches) {
+  auto data = CreateTestData(2);
+  data.database->ClearMatches();
+  data.database->ClearTwoViewGeometries();
+  const image_t id1 = data.image_ids[0];
+  const image_t id2 = data.image_ids[1];
+  TwoViewGeometry geometry;
+  geometry.config = TwoViewGeometry::CALIBRATED;
+  geometry.inlier_matches = {{0, 0}};
+  data.database->WriteTwoViewGeometry(id1, id2, geometry);
+
+  GeometricVerifierOptions options;
+  options.num_threads = 1;
+  GeometricVerifierController controller(
+      options, TwoViewGeometryOptions(), data.cache);
+  ASSERT_TRUE(controller.Setup());
+  controller.Verify({{id1, id2}});
+
+  const auto retained = data.database->ReadTwoViewGeometry(id1, id2);
+  EXPECT_EQ(retained.config, geometry.config);
+  EXPECT_EQ(retained.inlier_matches.size(), 1);
+}
+
 TEST(GeometricVerifierController, VerifyWithExistingMatches) {
   auto data = CreateTestData(4);
   const auto pairs = AllPairs(data.image_ids);
