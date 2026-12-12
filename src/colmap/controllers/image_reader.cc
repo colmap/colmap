@@ -162,17 +162,26 @@ ImageReader::Status ImageReader::Next(Rig* rig,
       return Status::CAMERA_EXIST_DIM_ERROR;
     }
 
-    prev_camera_ = std::move(current_camera);
-    if (std::optional<Rig> rig =
-            database_->ReadRigWithSensor(prev_camera_.SensorId());
-        rig.has_value()) {
-      prev_rig_ = std::move(rig.value());
+    Rig current_rig;
+    if (std::optional<Rig> stored_rig =
+            database_->ReadRigWithSensor(current_camera.SensorId());
+        stored_rig.has_value()) {
+      current_rig = std::move(*stored_rig);
     } else {
       // For backwards compatibility with old databases, we create a rig.
-      prev_rig_ = Rig();
-      prev_rig_.AddRefSensor(prev_camera_.SensorId());
-      prev_rig_.SetRigId(database_->WriteRig(prev_rig_));
+      current_rig.AddRefSensor(current_camera.SensorId());
+      current_rig.SetRigId(database_->WriteRig(current_rig));
     }
+
+    // A preassigned image keeps its camera without changing the explicit
+    // calibration selected for subsequent new images.
+    if (static_cast<camera_t>(options_.existing_camera_id) != kInvalidCameraId) {
+      *camera = std::move(current_camera);
+      *rig = std::move(current_rig);
+      return Status::SUCCESS;
+    }
+    prev_camera_ = std::move(current_camera);
+    prev_rig_ = std::move(current_rig);
 
   } else {
     //////////////////////////////////////////////////////////////////////////////
