@@ -24,6 +24,7 @@
 #include "thirdparty/VLFeat/covdet.h"
 #include "thirdparty/VLFeat/sift.h"
 
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <map>
@@ -1252,6 +1253,18 @@ class SiftCPUFeatureMatcher : public FeatureMatcher {
                          options_.sift->max_distance,
                          options_.sift->cross_check,
                          &two_view_geometry->inlier_matches);
+
+    // A rejected pair uses the descriptor norm as its distance so it still
+    // participates in the ratio test. At a cutoff of one it can pass that
+    // cutoff, but it must never be returned as a guided match.
+    if (static_cast<float>(options_.sift->max_distance) >= 1.0f) {
+      const auto rejected = [&](const FeatureMatch& match) {
+        return guided_filter(match.point2D_idx1, match.point2D_idx2);
+      };
+      auto& matches = two_view_geometry->inlier_matches;
+      matches.erase(std::remove_if(matches.begin(), matches.end(), rejected),
+                    matches.end());
+    }
   }
 
  private:
