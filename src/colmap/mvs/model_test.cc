@@ -195,6 +195,14 @@ TEST(Model, ComputeTriangulationAngles) {
   EXPECT_NEAR(angles[0].at(1), expected_angle, 1e-5f);
   // Angles should be symmetric.
   EXPECT_FLOAT_EQ(angles[0].at(1), angles[1].at(0));
+
+  // The sorted samples are zero, zero, the midpoint angle, and a right angle.
+  model.points.push_back({2, 0, 0, {1, 0, 1}});
+  model.points.push_back({0.5f, 0.5f, 0, {1, 0}});
+  const float p75 =
+      0.75 * angles[0].at(1) + 0.25 * static_cast<float>(std::acos(0.0));
+  EXPECT_EQ(model.ComputeTriangulationAngles(75),
+            (std::vector<std::map<int, float>>{{{1, p75}}, {{0, p75}}}));
 }
 
 TEST(Model, GetMaxOverlappingImages) {
