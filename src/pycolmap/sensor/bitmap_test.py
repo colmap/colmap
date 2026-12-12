@@ -97,6 +97,13 @@ def test_bitmap_to_array_roundtrip_rgb() -> None:
     np.testing.assert_array_equal(array_in, array_out)
 
 
+def test_bitmap_to_array_empty_width() -> None:
+    bitmap = pycolmap.Bitmap(width=0, height=4, as_rgb=True)
+    array = bitmap.to_array()
+    assert array.shape == (4, 0, 3)
+    assert array.dtype == np.uint8
+
+
 def test_bitmap_from_array_linear_colorspace() -> None:
     array = np.zeros((48, 64, 3), dtype=np.uint8)
     bitmap = pycolmap.Bitmap.from_array(array, linear_colorspace=True)
