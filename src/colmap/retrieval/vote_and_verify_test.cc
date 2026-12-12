@@ -8,6 +8,8 @@
 #include "colmap/retrieval/geometry.h"
 
 #include <cmath>
+#include <initializer_list>
+#include <limits>
 
 #include <gtest/gtest.h>
 
@@ -98,6 +100,47 @@ TEST(VoteAndVerify, WrappedOrientations) {
   options.min_num_votes = kNumInliers;
   options.eff_inlier_count = false;
   EXPECT_GE(VoteAndVerify(options, data.matches), kNumInliers);
+}
+
+std::vector<FeatureGeometryMatch> IdentityMatches(
+    std::initializer_list<Eigen::Vector2f> points) {
+  std::vector<FeatureGeometryMatch> matches;
+  for (const auto& point : points) {
+    const FeatureGeometry geometry{point.x(), point.y(), 1, 0};
+    matches.push_back({geometry, geometry});
+  }
+  return matches;
+}
+
+TEST(VoteAndVerify, EffectiveInliersWithSignedCoordinates) {
+  for (const float offset : {0.0f, -100.0f}) {
+    SCOPED_TRACE(offset);
+    EXPECT_EQ(VoteAndVerify({},
+                            IdentityMatches({{offset, offset},
+                                             {offset + 1, offset},
+                                             {offset, offset + 1},
+                                             {offset + 1, offset + 1}})),
+              4);
+  }
+}
+
+TEST(VoteAndVerify, EffectiveInliersWithDegenerateBounds) {
+  EXPECT_EQ(VoteAndVerify({}, IdentityMatches({{16, 16}, {16, 17}, {16, 18}})),
+            3);
+  EXPECT_EQ(VoteAndVerify({}, IdentityMatches({{16, 16}, {16, 16}, {16, 16}})),
+            1);
+
+  VoteAndVerifyOptions options;
+  options.local_optimization = false;
+  constexpr float kSmall = std::numeric_limits<float>::min();
+  constexpr float kLarge = std::numeric_limits<float>::max();
+  EXPECT_EQ(
+      VoteAndVerify(options,
+                    IdentityMatches({{0, 0}, {kSmall, 0}, {2 * kSmall, 0}})),
+      3);
+  EXPECT_EQ(VoteAndVerify(options,
+                          IdentityMatches({{0, -kLarge}, {0, 0}, {0, kLarge}})),
+            3);
 }
 
 }  // namespace
