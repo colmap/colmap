@@ -10,6 +10,7 @@
 
 #include <fstream>
 #include <locale>
+#include <tuple>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -305,6 +306,10 @@ TEST(ApplyRigConfig, WithDifferingDatabaseAndReconstructionIds) {
   camera1.ref_sensor = true;
   auto& camera2 = config.cameras.emplace_back();
   camera2.image_prefix = "camera1_";
+  camera2.camera =
+      Camera::CreateFromModelId(2, CameraModelId::kOpenCV, 2.0, 1024, 768);
+  camera2.camera->source = CameraSource::USER;
+  const Camera unchanged_camera = differing_reconstruction.Camera(2);
 
   ApplyRigConfig(configs, *database, &differing_reconstruction);
   EXPECT_EQ(database->NumRigs(), 1);
@@ -312,7 +317,126 @@ TEST(ApplyRigConfig, WithDifferingDatabaseAndReconstructionIds) {
   EXPECT_EQ(differing_reconstruction.NumRigs(), 1);
   EXPECT_EQ(differing_reconstruction.NumFrames(), 5);
   EXPECT_EQ(differing_reconstruction.NumRegFrames(), 5);
+  EXPECT_EQ(differing_reconstruction.Camera(2), unchanged_camera);
+  Camera expected_camera = *camera2.camera;
+  expected_camera.camera_id = 3;
+  EXPECT_EQ(differing_reconstruction.Camera(3), expected_camera);
+  EXPECT_EQ(database->ReadCamera(2), camera2.camera);
 }
+
+class ApplyRigConfigSharedCamera
+    : public ::testing::TestWithParam<std::tuple<bool, bool>> {};
+
+TEST_P(ApplyRigConfigSharedCamera, PreservesIntrinsics) {
+  const auto [left_explicit, left_first] = GetParam();
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  Reconstruction reconstruction;
+  const auto make_camera = [](camera_t id, double focal) {
+    return Camera::CreateFromModelId(
+        id, CameraModelId::kSimplePinhole, focal, 64, 48);
+  };
+
+  for (const camera_t id : {1, 2, 3}) {
+    database->WriteCamera(make_camera(id, 80), /*use_camera_id=*/true);
+  }
+  reconstruction.AddCameraWithTrivialRig(make_camera(10, 100));
+  reconstruction.AddCameraWithTrivialRig(make_camera(20, 100));
+  const auto add_image = [&](image_t id,
+                             const char* name,
+                             camera_t database_camera_id,
+                             camera_t reconstruction_camera_id) {
+    Image image;
+    image.SetImageId(id);
+    image.SetName(name);
+    image.SetCameraId(database_camera_id);
+    database->WriteImage(image, /*use_image_id=*/true);
+    image.SetCameraId(reconstruction_camera_id);
+    reconstruction.AddImageWithTrivialFrame(std::move(image), Rigid3d());
+  };
+  add_image(1, "ref_1", 1, 10);
+  add_image(2, "ref_2", 1, 10);
+  add_image(3, left_first ? "left_1" : "left_2", 2, 20);
+  add_image(4, left_first ? "right_2" : "right_1", 3, 20);
+
+  RigConfig config;
+  config.cameras.resize(3);
+  config.cameras[0].image_prefix = "ref_";
+  config.cameras[0].ref_sensor = true;
+  config.cameras[1].image_prefix = "left_";
+  if (left_explicit) {
+    config.cameras[1].camera = make_camera(2, 200);
+  }
+  config.cameras[2].image_prefix = "right_";
+  config.cameras[2].camera = make_camera(3, 300);
+
+  ApplyRigConfig({config}, *database, &reconstruction);
+  EXPECT_DOUBLE_EQ(database->ReadCamera(2).FocalLength(),
+                   left_explicit ? 200 : 100);
+  EXPECT_DOUBLE_EQ(database->ReadCamera(3).FocalLength(), 300);
+  EXPECT_DOUBLE_EQ(reconstruction.Camera(20).FocalLength(),
+                   left_explicit ? 100 : 300);
+}
+
+INSTANTIATE_TEST_SUITE_P(,
+                         ApplyRigConfigSharedCamera,
+                         ::testing::Combine(::testing::Values(true, false),
+                                            ::testing::Values(true, false)));
+
+class ApplyRigConfigReusedDatabaseCamera
+    : public ::testing::TestWithParam<std::tuple<bool, bool>> {};
+
+TEST_P(ApplyRigConfigReusedDatabaseCamera, KeepsLastExplicitIntrinsics) {
+  const auto [second_explicit, reverse_order] = GetParam();
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  Reconstruction reconstruction;
+  for (const camera_t id : {1, 2}) {
+    Camera camera = Camera::CreateFromModelId(
+        id, CameraModelId::kSimplePinhole, 100, 64, 48);
+    camera.source = CameraSource::USER;
+    database->WriteCamera(camera, /*use_camera_id=*/true);
+    reconstruction.AddCameraWithTrivialRig(std::move(camera));
+  }
+  image_t image_id = 0;
+  for (const char* name : {"first_1", "second_1", "anchor_1"}) {
+    Image image;
+    image.SetImageId(++image_id);
+    image.SetName(name);
+    image.SetCameraId(image_id == 3 ? 2 : 1);
+    database->WriteImage(image, /*use_image_id=*/true);
+    reconstruction.AddImageWithTrivialFrame(std::move(image), Rigid3d());
+  }
+
+  std::vector<RigConfig> configs(2);
+  auto& first = configs[0].cameras.emplace_back();
+  first.ref_sensor = true;
+  first.image_prefix = "first_";
+  first.camera = reconstruction.Camera(1);
+  first.camera->params[0] = 300;
+  configs[1].cameras.resize(2);
+  configs[1].cameras[0].ref_sensor = true;
+  configs[1].cameras[0].image_prefix = "anchor_";
+  auto& second = configs[1].cameras[1];
+  second.image_prefix = "second_";
+  if (second_explicit) {
+    second.camera = reconstruction.Camera(1);
+    second.camera->params[0] = 200;
+  }
+  if (reverse_order) {
+    std::swap(configs[0], configs[1]);
+  }
+
+  ApplyRigConfig(configs, *database, &reconstruction);
+  EXPECT_EQ(reconstruction.NumRegFrames(), 2);
+  const double expected_focal = second_explicit && !reverse_order ? 200 : 300;
+  EXPECT_DOUBLE_EQ(database->ReadCamera(1).FocalLength(), expected_focal);
+  EXPECT_DOUBLE_EQ(reconstruction.Camera(1).FocalLength(), expected_focal);
+}
+
+INSTANTIATE_TEST_SUITE_P(,
+                         ApplyRigConfigReusedDatabaseCamera,
+                         ::testing::Values(std::make_tuple(false, false),
+                                           std::make_tuple(true, false),
+                                           std::make_tuple(true, true)));
 
 TEST(ApplyRigConfig, WithPartialReconstruction) {
   auto database = Database::Open(kInMemorySqliteDatabasePath);
