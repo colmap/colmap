@@ -2,6 +2,7 @@
 
 #include "colmap/mvs/model.h"
 
+#include "colmap/math/math.h"
 #include "colmap/scene/synthetic.h"
 #include "colmap/sensor/bitmap.h"
 #include "colmap/util/file.h"
@@ -10,6 +11,7 @@
 
 #include <cmath>
 #include <fstream>
+#include <limits>
 
 #include <gtest/gtest.h>
 
@@ -211,14 +213,22 @@ TEST(Model, GetMaxOverlappingImages) {
   for (int i = 0; i < 10; ++i) {
     model.points.emplace_back(Model::Point{0.5f, 0.0f, 5.0f + i, {0, 1}});
   }
-  model.points.emplace_back(Model::Point{1.0f, 0.0f, 10.0f, {0, 2}});
+  // Cameras 0 and 2 both observe this point along the same ray direction.
+  model.points.emplace_back(Model::Point{3.0f, 0.0f, 0.0f, {0, 2}});
 
-  const std::vector<std::vector<int>> overlapping =
-      model.GetMaxOverlappingImages(2, 0.0);
-  EXPECT_EQ(overlapping.size(), 3);
-  // Image 0 should have image 1 as top overlap.
-  EXPECT_FALSE(overlapping[0].empty());
-  EXPECT_EQ(overlapping[0][0], 1);
+  const std::vector<std::vector<int>> all_neighbors = {{1, 2}, {0}, {0}};
+  EXPECT_EQ(model.GetMaxOverlappingImages(2, 0.0), all_neighbors);
+
+  const double positive_threshold =
+      RadToDeg(static_cast<double>(std::numeric_limits<float>::denorm_min()));
+  ASSERT_GT(static_cast<float>(DegToRad(positive_threshold)), 0.0f);
+  const std::vector<std::vector<int>> nonzero_angle_neighbors = {{1}, {0}, {}};
+  EXPECT_EQ(model.GetMaxOverlappingImages(2, positive_threshold),
+            nonzero_angle_neighbors);
+
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  model.points.back() = Model::Point{nan, nan, nan, {0, 2}};
+  EXPECT_EQ(model.GetMaxOverlappingImages(2, 0.0), nonzero_angle_neighbors);
 }
 
 }  // namespace
