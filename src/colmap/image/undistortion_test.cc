@@ -699,6 +699,26 @@ TEST(RectifyAndUndistortStereoImages, Nominal) {
   Bitmap distorted_image2(100, 100, true);
   distorted_image2.Fill(BitmapColor<uint8_t>(0, 255, 0));  // Green image
 
+  const int left_orientation = 6;
+  const int right_orientation = 3;
+  distorted_image1.SetMetaData("Orientation", "int", &left_orientation);
+  distorted_image2.SetMetaData("Orientation", "int", &right_orientation);
+  distorted_image1.SetMetaData("Artist", "left");
+  distorted_image2.SetMetaData("Artist", "right");
+  const float focal_35mm = 30.0f;
+  const float focal_mm = 60.0f;
+  const float focal_plane_pixels_per_mm = 2.0f;
+  const int focal_plane_mm = 4;
+  distorted_image1.SetMetaData(
+      "Exif:FocalLengthIn35mmFilm", "float", &focal_35mm);
+  distorted_image2.SetMetaData("Exif:FocalLength", "float", &focal_mm);
+  distorted_image2.SetMetaData(
+      "Exif:FocalPlaneXResolution", "float", &focal_plane_pixels_per_mm);
+  distorted_image2.SetMetaData(
+      "Exif:FocalPlaneResolutionUnit", "int", &focal_plane_mm);
+  ASSERT_TRUE(distorted_image1.ExifFocalLength().has_value());
+  ASSERT_TRUE(distorted_image2.ExifFocalLength().has_value());
+
   // Create relative pose between cameras (typical stereo baseline).
   const Rigid3d cam2_from_cam1(
       Eigen::Quaterniond(EulerAnglesToRotationMatrix(0.0, 0.05, 0.0)),
@@ -725,6 +745,12 @@ TEST(RectifyAndUndistortStereoImages, Nominal) {
   EXPECT_EQ(undistorted_camera.height, undistorted_image1.Height());
   EXPECT_EQ(undistorted_image1.Width(), undistorted_image2.Width());
   EXPECT_EQ(undistorted_image1.Height(), undistorted_image2.Height());
+  EXPECT_FALSE(undistorted_image1.ExifOrientation().has_value());
+  EXPECT_FALSE(undistorted_image2.ExifOrientation().has_value());
+  EXPECT_FALSE(undistorted_image1.ExifFocalLength().has_value());
+  EXPECT_FALSE(undistorted_image2.ExifFocalLength().has_value());
+  EXPECT_EQ(undistorted_image1.GetMetaData("Artist"), "left");
+  EXPECT_EQ(undistorted_image2.GetMetaData("Artist"), "right");
 }
 
 }  // namespace
