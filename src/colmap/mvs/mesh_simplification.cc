@@ -321,21 +321,24 @@ PlyMesh SimplifyMesh(const PlyMesh& mesh,
   // Boundary preservation quadrics (Section 6, geometric discontinuity only).
   if (options.boundary_weight > 0) {
     LOG(INFO) << "Computing boundary preservation quadrics...";
-    // Build edge-to-face mapping.
-    NodeHashMap<Edge, std::vector<size_t>, PairHash> edge_faces;
+    // Retain the sole incident face; num_faces marks repeated edges.
+    NodeHashMap<Edge, size_t, PairHash> edge_faces;
     edge_faces.reserve(num_faces * 3 / 2);
     for (size_t fi = 0; fi < num_faces; ++fi) {
       if (face_removed[fi]) continue;
       const auto& f = face_indices[fi];
       for (int j = 0; j < 3; ++j) {
-        edge_faces[MakeEdge(f[j], f[(j + 1) % 3])].push_back(fi);
+        const auto [it, inserted] =
+            edge_faces.try_emplace(MakeEdge(f[j], f[(j + 1) % 3]), fi);
+        if (!inserted) {
+          it->second = num_faces;
+        }
       }
     }
 
-    for (const auto& [edge, faces_list] : edge_faces) {
-      if (faces_list.size() != 1) continue;
+    for (const auto& [edge, fi] : edge_faces) {
+      if (fi == num_faces) continue;
 
-      const size_t fi = faces_list[0];
       const auto& f = face_indices[fi];
       const Eigen::Vector3d& p0 = vertex_data[f[0]].position;
       const Eigen::Vector3d& p1 = vertex_data[f[1]].position;
@@ -390,6 +393,9 @@ PlyMesh SimplifyMesh(const PlyMesh& mesh,
                                                   options.interpolate_colors);
     }
   }
+
+  // The edge list is no longer needed once all candidates are computed.
+  std::vector<Edge>().swap(unique_edges);
 
   // Step 4: Initialize priority queue from the computed candidates in O(n).
   using MinHeap = std::priority_queue<CollapseCandidate,
