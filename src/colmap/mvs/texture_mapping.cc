@@ -798,15 +798,18 @@ void ApplyGlobalColorCorrection(
   const int ah = layout.atlas_height;
   const double beta = options.color_correction_regularization;
 
-  std::vector<std::array<double, 3>> offsets(total_vars, {0.0, 0.0, 0.0});
+  std::array<Eigen::VectorXd, 3> offsets;
+  for (Eigen::VectorXd& channel : offsets) {
+    channel = Eigen::VectorXd::Zero(total_vars);
+  }
 
-  // Estimate triplet count: 4 per seam vertex pair + 1 per variable.
-  const size_t estimated_triplets = seam_edges.size() * 8 + total_vars;
-
-  for (int ch = 0; ch < 3; ++ch) {
+  // Assemble and factor the shared system once. Retain only the offsets
+  // for rasterization.
+  {
+    // Estimate triplet count: 4 per seam vertex pair + 1 per variable.
+    const size_t estimated_triplets = seam_edges.size() * 8 + total_vars;
     std::vector<Eigen::Triplet<double>> triplets;
     triplets.reserve(estimated_triplets);
-    Eigen::VectorXd rhs = Eigen::VectorXd::Zero(total_vars);
 
     for (const SeamEdge& se : seam_edges) {
       const int ri_l = face_to_region[se.face_l];
@@ -842,19 +845,17 @@ void ApplyGlobalColorCorrection(
           continue;
         }
 
-        const double f_l = (ch == 0)   ? color_l->r
-                           : (ch == 1) ? color_l->g
-                                       : color_l->b;
-        const double f_r = (ch == 0)   ? color_r->r
-                           : (ch == 1) ? color_r->g
-                                       : color_r->b;
-
         triplets.emplace_back(var_l, var_l, 1.0);
         triplets.emplace_back(var_r, var_r, 1.0);
         triplets.emplace_back(var_l, var_r, -1.0);
         triplets.emplace_back(var_r, var_l, -1.0);
-        rhs(var_l) += (f_r - f_l);
-        rhs(var_r) += (f_l - f_r);
+        const std::array<double, 3> left = {color_l->r, color_l->g, color_l->b};
+        const std::array<double, 3> right = {
+            color_r->r, color_r->g, color_r->b};
+        for (size_t ch = 0; ch < offsets.size(); ++ch) {
+          offsets[ch](var_l) += right[ch] - left[ch];
+          offsets[ch](var_r) += left[ch] - right[ch];
+        }
       }
     }
 
@@ -872,14 +873,12 @@ void ApplyGlobalColorCorrection(
       return;
     }
 
-    const Eigen::VectorXd x = solver.solve(rhs);
-    if (solver.info() != Eigen::Success) {
-      LOG(WARNING) << "Color correction: failed to solve system";
-      return;
-    }
-
-    for (size_t i = 0; i < total_vars; ++i) {
-      offsets[i][ch] = x(i);
+    for (Eigen::VectorXd& channel : offsets) {
+      channel = solver.solve(channel).eval();
+      if (solver.info() != Eigen::Success) {
+        LOG(WARNING) << "Color correction: failed to solve system";
+        return;
+      }
     }
   }
 
@@ -896,7 +895,9 @@ void ApplyGlobalColorCorrection(
       std::array<std::array<double, 3>, 3> vert_offsets;
       for (int vi = 0; vi < 3; ++vi) {
         const size_t var_id = region_vert_maps[ri].vert_to_var[idx[vi]];
-        vert_offsets[vi] = offsets[var_id];
+        for (size_t ch = 0; ch < offsets.size(); ++ch) {
+          vert_offsets[vi][ch] = offsets[ch](var_id);
+        }
       }
 
       const std::array<Eigen::Vector2f, 3> atlas_verts =
