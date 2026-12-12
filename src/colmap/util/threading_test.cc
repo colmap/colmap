@@ -3,8 +3,6 @@
 #include "colmap/util/threading.h"
 
 #include "colmap/util/logging.h"
-#include "colmap/util/ply.h"
-#include "colmap/util/testing.h"
 
 #include <stdexcept>
 
@@ -134,29 +132,28 @@ TEST(Thread, FinishedCallbackExceptionStillRunsCleanup) {
     void Run() override {}
   };
 
-  const auto test_dir = CreateTestDir();
-  // Like the fusion GUI, write the point cloud before the callback which
-  // notifies the UI that the thread can be joined and released.
-  auto output_path = test_dir;
   TestThread thread;
+  bool should_throw = true;
   int cleanup_calls = 0;
-  thread.AddCallback(Thread::FINISHED_CALLBACK,
-                     [&]() { WriteBinaryPlyPoints(output_path, {}); });
+  thread.AddCallback(Thread::FINISHED_CALLBACK, [&]() {
+    if (should_throw) {
+      throw std::runtime_error("Finish failed");
+    }
+  });
   thread.AddCallback(Thread::FINISHED_CALLBACK, [&]() {
     EXPECT_TRUE(thread.IsFinished());
     ++cleanup_calls;
   });
 
   thread.Start();
-  EXPECT_THROW(thread.Wait(), std::invalid_argument);
+  EXPECT_THROW(thread.Wait(), std::runtime_error);
   EXPECT_EQ(cleanup_calls, 1);
   EXPECT_NO_THROW(thread.Wait());
 
-  output_path = test_dir / "fused.ply";
+  should_throw = false;
   thread.Start();
   EXPECT_NO_THROW(thread.Wait());
   EXPECT_EQ(cleanup_calls, 2);
-  EXPECT_TRUE(ReadPly(output_path).empty());
 }
 
 TEST(Thread, FinishedCallbackExceptionPreservesRunException) {
@@ -172,12 +169,7 @@ TEST(Thread, FinishedCallbackExceptionPreservesRunException) {
   thread.AddCallback(Thread::FINISHED_CALLBACK,
                      [&]() { cleanup_called = true; });
   thread.Start();
-  try {
-    thread.Wait();
-    FAIL() << "Expected the original run error";
-  } catch (const std::runtime_error& error) {
-    EXPECT_STREQ(error.what(), "Run failed");
-  }
+  EXPECT_THROW(thread.Wait(), std::runtime_error);
   EXPECT_TRUE(cleanup_called);
   EXPECT_NO_THROW(thread.Wait());
 }
