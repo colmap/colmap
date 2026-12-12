@@ -1072,17 +1072,18 @@ MeshTextureMappingResult MeshTextureMapping(
     return result;
   }
 
-  LOG(INFO) << "Computing face normals...";
-  const std::vector<Eigen::Vector3f> face_normals = ComputeFaceNormals(mesh);
-
   LOG(INFO) << "Building face adjacency...";
   const FaceAdjacencyMap adjacency = BuildFaceAdjacency(mesh);
 
-  LOG(INFO) << "Selecting views for " << mesh.faces.size() << " faces from "
-            << images.size() << " images...";
-  const std::vector<int> view_per_face =
-      SelectViews(mesh, face_normals, images, adjacency, options);
-  result.face_view_ids = view_per_face;
+  {
+    LOG(INFO) << "Computing face normals...";
+    const std::vector<Eigen::Vector3f> face_normals = ComputeFaceNormals(mesh);
+    LOG(INFO) << "Selecting views for " << mesh.faces.size() << " faces from "
+              << images.size() << " images...";
+    result.face_view_ids =
+        SelectViews(mesh, face_normals, images, adjacency, options);
+  }
+  const std::vector<int>& view_per_face = result.face_view_ids;
 
   const size_t num_assigned = std::count_if(view_per_face.begin(),
                                             view_per_face.end(),
