@@ -159,15 +159,12 @@ TEST_P(SiftCpuExtractionTest, Nominal) {
 }
 
 TEST(ExtractSiftFeaturesCPU, ReuseExtractorForSameSizeImage) {
-  const auto make_blob = [](const int center_x) {
+  const auto make_square = [](const int offset_x) {
     Bitmap bitmap(64, 64, false);
-    for (int y = 0; y < bitmap.Height(); ++y) {
-      for (int x = 0; x < bitmap.Width(); ++x) {
-        const double dx = (x - center_x) / 3.2;
-        const double dy = (y - 32) / 2.6;
-        const auto value =
-            static_cast<uint8_t>(255 * std::exp(-0.5 * (dx * dx + dy * dy)));
-        bitmap.SetPixel(x, y, BitmapColor<uint8_t>(value));
+    bitmap.Fill(BitmapColor<uint8_t>(0));
+    for (int y = 24; y < 40; ++y) {
+      for (int x = offset_x; x < offset_x + 16; ++x) {
+        bitmap.SetPixel(x, y, BitmapColor<uint8_t>(255));
       }
     }
     return bitmap;
@@ -178,20 +175,18 @@ TEST(ExtractSiftFeaturesCPU, ReuseExtractorForSameSizeImage) {
   options.sift->num_octaves = 1;
   auto reused = CreateSiftFeatureExtractor(options);
   auto fresh = CreateSiftFeatureExtractor(options);
-  const Bitmap first = make_blob(16);
-  const Bitmap second = make_blob(48);
 
   FeatureKeypoints keypoints;
   FeatureDescriptors descriptors;
-  ASSERT_TRUE(reused->Extract(first, &keypoints, &descriptors));
+  ASSERT_TRUE(reused->Extract(make_square(8), &keypoints, &descriptors));
   ASSERT_GT(descriptors.data.rows(), 0);
+  const Bitmap second = make_square(40);
   ASSERT_TRUE(reused->Extract(second, &keypoints, &descriptors));
 
   FeatureDescriptors expected;
   ASSERT_TRUE(fresh->Extract(second, &keypoints, &expected));
   ASSERT_GT(expected.data.rows(), 0);
-  ASSERT_EQ(descriptors.data.rows(), expected.data.rows());
-  EXPECT_TRUE((descriptors.data.array() == expected.data.array()).all());
+  EXPECT_EQ(descriptors.data, expected.data);
 }
 
 INSTANTIATE_TEST_SUITE_P(
