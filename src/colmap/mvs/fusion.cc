@@ -301,6 +301,10 @@ void StereoFusion::Run() {
 
     num_fused_images += 1;
     fused_images_.at(image_idx) = true;
+    if (!options_.use_cache && used_images_.at(image_idx)) {
+      // Row tasks have joined, and later traversal skips fused images.
+      workspace_->ReleaseEagerImageInputs(image_idx);
+    }
 
     total_fused_points = 0;
     for (const auto& task_fused_points : task_fused_points_) {
