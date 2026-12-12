@@ -870,16 +870,18 @@ void Reconstruction::TranscribeImageIdsToDatabase(const Database& database) {
   NodeHashMap<image_t, class Image> new_images;
   new_images.reserve(NumImages());
 
-  for (auto& [_, image] : images_) {
+  for (const auto& [_, image] : images_) {
     const std::optional<class Image> database_image =
         database.ReadImageWithName(image.Name());
     if (!database_image.has_value()) {
       LOG(FATAL_THROW) << "Image with name " << image.Name()
                        << " does not exist in database";
     }
-    old_to_new_image_ids.emplace(image.ImageId(), database_image->ImageId());
-    image.SetImageId(database_image->ImageId());
-    THROW_CHECK(new_images.emplace(database_image->ImageId(), image).second);
+    const image_t new_image_id = database_image->ImageId();
+    old_to_new_image_ids.emplace(image.ImageId(), new_image_id);
+    auto [new_image_it, inserted] = new_images.emplace(new_image_id, image);
+    THROW_CHECK(inserted);
+    new_image_it->second.SetImageId(new_image_id);
   }
 
   images_ = std::move(new_images);

@@ -1158,6 +1158,17 @@ TEST(Reconstruction, TranscribeImageIdsToDatabase) {
   const point3D_t point3D_id =
       reconstruction.AddPoint3D(RandomEigenVectord<3>(), track);
 
+  const image_t first_image_id = reconstruction.Images().begin()->first;
+  auto partial_database = Database::Open(kInMemorySqliteDatabasePath);
+  partial_database->WriteCamera(camera, /*use_camera_id=*/true);
+  Image partial_image;
+  partial_image.SetName(reconstruction.Image(first_image_id).Name());
+  partial_image.SetCameraId(camera.camera_id);
+  partial_database->WriteImage(partial_image);
+  ASSERT_THROW(reconstruction.TranscribeImageIdsToDatabase(*partial_database),
+               std::invalid_argument);
+  ASSERT_EQ(reconstruction.Image(first_image_id).ImageId(), first_image_id);
+
   reconstruction.TranscribeImageIdsToDatabase(*database);
 
   // Verify image IDs were updated to match database.
