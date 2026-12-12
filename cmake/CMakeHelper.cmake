@@ -106,6 +106,9 @@ macro(COLMAP_ADD_LIBRARY)
     else()
         # Regular library (TYPE can be STATIC to override BUILD_SHARED_LIBS).
         add_library(${COLMAP_ADD_LIBRARY_NAME} ${COLMAP_ADD_LIBRARY_TYPE} ${COLMAP_ADD_LIBRARY_SRCS})
+        if(IS_LINUX AND BUILD_SHARED_LIBS)
+            set_property(TARGET ${COLMAP_ADD_LIBRARY_NAME} APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
+        endif()
         set_target_properties(${COLMAP_ADD_LIBRARY_NAME} PROPERTIES FOLDER
             ${COLMAP_TARGETS_ROOT_FOLDER}/${FOLDER_NAME})
         if(CLANG_TIDY_EXE)
