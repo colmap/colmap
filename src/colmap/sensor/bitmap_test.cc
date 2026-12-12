@@ -1110,6 +1110,24 @@ TEST(Bitmap, ReadWriteAsRGB) {
   EXPECT_EQ(read_bitmap.RowMajorData(), bitmap.CloneAsGrey().RowMajorData());
 }
 
+TEST(Bitmap, ReadGrayJpegAcrossScanlineBatches) {
+  Bitmap bitmap(9, 131, /*as_rgb=*/true);
+  auto& pixels = bitmap.RowMajorData();
+  for (size_t i = 0; i < pixels.size(); ++i) {
+    pixels[i] = static_cast<uint8_t>((37 * i + i / 13) % 256);
+  }
+  const auto path = CreateTestDir() / "scanlines.jpg";
+  ASSERT_TRUE(bitmap.Write(path));
+
+  Bitmap rgb;
+  ASSERT_TRUE(rgb.Read(path));
+  ASSERT_TRUE(bitmap.Read(path, /*as_rgb=*/false));
+  EXPECT_EQ(bitmap.Width(), 9);
+  EXPECT_EQ(bitmap.Height(), 131);
+  EXPECT_EQ(bitmap.Channels(), 1);
+  EXPECT_EQ(bitmap.RowMajorData(), rgb.CloneAsGrey().RowMajorData());
+}
+
 TEST(Bitmap, ReadWriteUnicodePath) {
   Bitmap bitmap(2, 3, /*as_rgb=*/true);
   bitmap.SetPixel(0, 0, BitmapColor<uint8_t>(10, 20, 30));
