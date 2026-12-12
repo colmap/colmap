@@ -18,6 +18,15 @@
 namespace colmap {
 namespace {
 
+int RunCommand(int (*fn)(int, char**), std::vector<std::string> args) {
+  std::vector<char*> argv;
+  argv.reserve(args.size());
+  for (auto& arg : args) {
+    argv.push_back(arg.data());
+  }
+  return fn(argv.size(), argv.data());
+}
+
 TEST(ImageRegistrator, Nominal) {
   const auto test_path = CreateTestDir();
   const auto database_path = test_path / "database.db";
@@ -128,6 +137,64 @@ TEST(ImageRegistrator, RegistersImageWithDisconnectedRegisteredImage) {
   output_reconstruction.Read(output_path);
   EXPECT_EQ(output_reconstruction.NumRegImages(), 3);
   EXPECT_TRUE(output_reconstruction.Image(image_to_register_id).HasPose());
+}
+
+TEST(ImageDeleter, MissingPathsFailBeforeReadingInput) {
+  const auto test_path = CreateTestDir();
+  const auto empty_input_path = test_path / "empty_input";
+  const auto existing_output_path = test_path / "existing_output";
+  const auto missing_path = test_path / "missing";
+  CreateDirIfNotExists(empty_input_path);
+  CreateDirIfNotExists(existing_output_path);
+
+  EXPECT_EQ(RunCommand(RunImageDeleter,
+                       {
+                           "image_deleter",
+                           "--input_path",
+                           empty_input_path.string(),
+                           "--output_path",
+                           missing_path.string(),
+                       }),
+            EXIT_FAILURE);
+
+  EXPECT_EQ(RunCommand(RunImageDeleter,
+                       {
+                           "image_deleter",
+                           "--input_path",
+                           missing_path.string(),
+                           "--output_path",
+                           existing_output_path.string(),
+                       }),
+            EXIT_FAILURE);
+}
+
+TEST(ImageFilterer, MissingPathsFailBeforeReadingInput) {
+  const auto test_path = CreateTestDir();
+  const auto empty_input_path = test_path / "empty_input";
+  const auto existing_output_path = test_path / "existing_output";
+  const auto missing_path = test_path / "missing";
+  CreateDirIfNotExists(empty_input_path);
+  CreateDirIfNotExists(existing_output_path);
+
+  EXPECT_EQ(RunCommand(RunImageFilterer,
+                       {
+                           "image_filterer",
+                           "--input_path",
+                           empty_input_path.string(),
+                           "--output_path",
+                           missing_path.string(),
+                       }),
+            EXIT_FAILURE);
+
+  EXPECT_EQ(RunCommand(RunImageFilterer,
+                       {
+                           "image_filterer",
+                           "--input_path",
+                           missing_path.string(),
+                           "--output_path",
+                           existing_output_path.string(),
+                       }),
+            EXIT_FAILURE);
 }
 
 }  // namespace
