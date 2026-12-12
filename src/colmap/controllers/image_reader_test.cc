@@ -233,14 +233,16 @@ TEST(ImageReaderTest, SingleCameraPerFolder) {
   options.single_camera_per_folder = true;
   CreateDirIfNotExists(options.image_path);
   CreateDirIfNotExists(options.image_path / "folder1");
-  CreateDirIfNotExists(options.image_path / "folder2");
+  const auto nested_folder = options.image_path / "folder1" / "detail";
+  CreateDirIfNotExists(nested_folder);
 
-  // Create 2 images in each folder
-  Bitmap test_bitmap(10, 20, true);
-  test_bitmap.Write(options.image_path / "folder1" / "0.png");
-  test_bitmap.Write(options.image_path / "folder1" / "1.png");
-  test_bitmap.Write(options.image_path / "folder2" / "0.png");
-  test_bitmap.Write(options.image_path / "folder2" / "1.png");
+  // Sorted traversal returns to folder1 after reading detail/b.png.
+  Bitmap parent_bitmap(80, 60, true);
+  Bitmap child_bitmap(120, 90, true);
+  ASSERT_TRUE(parent_bitmap.Write(options.image_path / "folder1" / "a.png"));
+  ASSERT_TRUE(child_bitmap.Write(nested_folder / "b.png"));
+  ASSERT_TRUE(parent_bitmap.Write(options.image_path / "folder1" / "z.png"));
+  ASSERT_TRUE(child_bitmap.Write(options.image_path / "folder1" / "zz.png"));
 
   ImageReader image_reader(options, database.get());
   EXPECT_EQ(image_reader.NumImages(), 4);
@@ -253,10 +255,14 @@ TEST(ImageReaderTest, SingleCameraPerFolder) {
   Bitmap mask;
 
   NodeHashMap<std::string, camera_t> folder_cameras;
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < 3; ++i) {
     const auto status =
         image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
     ASSERT_EQ(status, ImageReader::Status::SUCCESS);
+    EXPECT_EQ(camera.width, bitmap.Width());
+    EXPECT_EQ(camera.height, bitmap.Height());
+    EXPECT_EQ(image.CameraId(), camera.camera_id);
+    EXPECT_TRUE(rig.HasSensor(camera.SensorId()));
     const std::string folder = GetParentDir(image.Name()).string();
     if (folder_cameras.count(folder) == 0) {
       folder_cameras[folder] = camera.camera_id;
@@ -265,6 +271,9 @@ TEST(ImageReaderTest, SingleCameraPerFolder) {
     }
   }
 
+  EXPECT_EQ(
+      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+      ImageReader::Status::CAMERA_SINGLE_DIM_ERROR);
   // Should have 2 cameras (one per folder)
   EXPECT_EQ(database->NumCameras(), 2);
 }
