@@ -148,6 +148,68 @@ TEST(FundamentalSevenPointEstimator, Nominal) {
   }
 }
 
+TEST(FundamentalSevenPointEstimator, RectifiedLowerDegreeConstraint) {
+  // A valid non-planar scene viewed by a rectified stereo pair. Its seven
+  // epipolar equations have rank seven, but the determinant's cubic term
+  // vanishes for the null-space basis selected by the QR decomposition.
+  const std::vector<Eigen::Vector3d> points3D = {{1, 0, 7},
+                                                 {-1, -3, 2},
+                                                 {-2, -4, 4},
+                                                 {3, -4, 6},
+                                                 {3, 0, 9},
+                                                 {-4, 3, 3},
+                                                 {0, 0, 9}};
+  const Rigid3d cam2_from_cam1(Eigen::Quaterniond::Identity(),
+                               Eigen::Vector3d(-1, 0, 0));
+  std::vector<Eigen::Vector2d> points1;
+  std::vector<Eigen::Vector2d> points2;
+  for (const auto& point : points3D) {
+    points1.push_back(point.hnormalized());
+    points2.push_back((cam2_from_cam1 * point).hnormalized());
+  }
+
+  FundamentalMatrixSevenPointEstimator estimator;
+  std::vector<Eigen::Matrix3d> models;
+  estimator.Estimate(points1, points2, &models);
+  ASSERT_FALSE(models.empty());
+  EXPECT_LE(models.size(), 3);
+  const Eigen::Matrix3d expected_F =
+      EssentialMatrixFromPose(cam2_from_cam1).normalized();
+  bool recovered_expected = false;
+  for (const auto& model : models) {
+    ASSERT_TRUE(model.allFinite());
+    EXPECT_NEAR(model.determinant(), 0, 1e-12);
+    for (size_t i = 0; i < points1.size(); ++i) {
+      EXPECT_NEAR(
+          points2[i].homogeneous().dot(model * points1[i].homogeneous()),
+          0,
+          1e-12);
+    }
+    if (std::min((model - expected_F).norm(), (model + expected_F).norm()) <
+        1e-8) {
+      recovered_expected = true;
+      const std::vector<Eigen::Vector3d> held_out_points = {
+          {-1, 1, 3}, {2, 4, 7}, {3, -1, 10}};
+      for (const auto& point : held_out_points) {
+        EXPECT_LT(ComputeSquaredSampsonError(
+                      point.hnormalized().homogeneous(),
+                      (cam2_from_cam1 * point).hnormalized().homogeneous(),
+                      model),
+                  1e-14);
+      }
+    }
+  }
+  EXPECT_TRUE(recovered_expected);
+}
+
+TEST(FundamentalSevenPointEstimator, DegenerateCorrespondences) {
+  const std::vector<Eigen::Vector2d> points(7, Eigen::Vector2d::Zero());
+  FundamentalMatrixSevenPointEstimator estimator;
+  std::vector<Eigen::Matrix3d> models;
+  estimator.Estimate(points, points, &models);
+  EXPECT_TRUE(models.empty());
+}
+
 TEST(FundamentalMatrixEightPointEstimator, Reference) {
   const double points1_raw[] = {1.839035,
                                 1.924743,

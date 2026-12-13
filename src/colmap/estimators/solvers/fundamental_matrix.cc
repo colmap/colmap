@@ -112,10 +112,6 @@ void FundamentalMatrixSevenPointEstimator::Estimate(
 
   Eigen::Vector4d coeffs;
   coeffs(0) = f1(0) * t0 - f1(1) * t1 + f1(2) * t2;
-  if (std::abs(coeffs(0)) < 1e-16) {
-    return;
-  }
-
   coeffs(1) = f2(0) * t0 - f2(1) * t1 + f2(2) * t2 -
               f2(3) * (f1(1) * f1(8) - f1(2) * f1(7)) +
               f2(4) * (f1(0) * f1(8) - f1(2) * f1(6)) -
@@ -131,6 +127,31 @@ void FundamentalMatrixSevenPointEstimator::Estimate(
               f1(7) * (f2(0) * f2(5) - f2(2) * f2(3)) +
               f1(8) * (f2(0) * f2(4) - f2(1) * f2(3));
   coeffs(3) = f2(0) * t3 - f2(1) * t4 + f2(2) * t5;
+
+  if (std::abs(coeffs(0)) < 1e-16) {
+    if (coeffs.tail<3>().cwiseAbs().maxCoeff() < 1e-16) {
+      return;
+    }
+    // The projective pencil has a root at infinity, plus the finite roots
+    // of its remaining quadratic (or linear) determinant constraint.
+    models->reserve(3);
+    const Eigen::Matrix<double, 9, 1> F_infinity = f1.normalized();
+    models->push_back(Eigen::Map<const Eigen::Matrix3d>(F_infinity.data()));
+    Eigen::VectorXd real;
+    Eigen::VectorXd imag;
+    if (FindQuadraticPolynomialRoots(coeffs.tail<3>(), &real, &imag)) {
+      for (Eigen::Index i = 0; i < real.size(); ++i) {
+        if (imag(i) != 0 || !std::isfinite(real(i))) {
+          continue;
+        }
+        const Eigen::Matrix<double, 9, 1> F =
+            std::abs(real(i)) > 1 ? (f1 + f2 / real(i)).normalized()
+                                  : (f1 * real(i) + f2).normalized();
+        models->push_back(Eigen::Map<const Eigen::Matrix3d>(F.data()));
+      }
+    }
+    return;
+  }
 
   coeffs.tail<3>() /= coeffs(0);
 
