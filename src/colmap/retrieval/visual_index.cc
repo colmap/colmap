@@ -649,7 +649,6 @@ class FaissVisualIndex : public VisualIndex {
 
   // The search structure on the quantized descriptor space.
   std::unique_ptr<faiss::IndexIVF> index_;
-  std::unique_ptr<faiss::Index> quantizer_;
 
   // The inverted index of the database.
   InvertedIndexType inverted_index_;
