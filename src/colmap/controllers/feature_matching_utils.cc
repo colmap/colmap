@@ -562,8 +562,6 @@ void FeatureMatcherController::Match(
 
   FlatHashSet<image_pair_t> image_pair_ids;
   image_pair_ids.reserve(image_pairs.size());
-  enum class PartialResult { kMatches, kGeometry };
-  FlatHashMap<image_pair_t, PartialResult> partial_results;
 
   size_t num_outputs = 0;
   for (const auto& [image_id1, image_id2] : image_pairs) {
@@ -611,12 +609,12 @@ void FeatureMatcherController::Match(
     data.image_id2 = image_id2;
 
     if (exists_matches) {
-      partial_results.emplace(pair_id, PartialResult::kMatches);
+      data.existing_result = FeatureMatcherData::ExistingResult::kMatches;
       data.matches = cache_->GetMatches(image_id1, image_id2);
       THROW_CHECK(verifier_queue_.Push(std::move(data)));
     } else {
-      if (exists_two_view_geometry) {
-        partial_results.emplace(pair_id, PartialResult::kGeometry);
+      if (exists_two_view_geometry && !skip_geometric_verification_) {
+        data.existing_result = FeatureMatcherData::ExistingResult::kGeometry;
       }
       THROW_CHECK(matcher_queue_.Push(std::move(data)));
     }
@@ -634,11 +632,10 @@ void FeatureMatcherController::Match(
 
     if (output.error) {
       if (!error) {
-        // Abort: drop the pairs queued for matching, which then never produce
-        // an output, and wait for the pairs that are already being processed.
-        // Keep draining jobs already queued for verification.
+        // Drop queued matching and verification jobs and drain work in flight.
         error = output.error;
         num_outputs -= matcher_queue_.Clear();
+        num_outputs -= verifier_queue_.Clear();
       }
       continue;
     }
@@ -649,17 +646,11 @@ void FeatureMatcherController::Match(
     }
 
     // Replace partial results only after the workers finish successfully.
-    if (!partial_results.empty()) {
-      const auto partial = partial_results.find(
-          ImagePairToPairId(output.image_id1, output.image_id2));
-      if (partial != partial_results.end()) {
-        if (partial->second == PartialResult::kMatches) {
-          cache_->DeleteMatches(output.image_id1, output.image_id2);
-        } else {
-          cache_->DeleteTwoViewGeometry(output.image_id1, output.image_id2);
-        }
-        partial_results.erase(partial);
-      }
+    if (output.existing_result == FeatureMatcherData::ExistingResult::kMatches) {
+      cache_->DeleteMatches(output.image_id1, output.image_id2);
+    } else if (output.existing_result ==
+               FeatureMatcherData::ExistingResult::kGeometry) {
+      cache_->DeleteTwoViewGeometry(output.image_id1, output.image_id2);
     }
     cache_->WriteMatches(output.image_id1, output.image_id2, output.matches);
 
