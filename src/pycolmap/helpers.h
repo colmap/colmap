@@ -192,7 +192,6 @@ std::string CreateSummary(const T& self, bool write_type) {
   std::ostringstream ss;
   auto pyself = py::cast(self);
   const std::string prefix = "    ";
-  bool after_subsummary = false;
   ss << pyself.attr("__class__").attr("__name__").template cast<std::string>()
      << ":";
   for (auto& handle : pyself.attr("__dir__")()) {
@@ -207,10 +206,7 @@ std::string CreateSummary(const T& self, bool write_type) {
     if (AttributeIsFunction(name, attribute)) {
       continue;
     }
-    ss << "\n";
-    if (!after_subsummary) {
-      ss << prefix;
-    }
+    ss << "\n" << prefix;
     ss << name.template cast<std::string>();
     if (py::hasattr(attribute, "summary")) {
       std::string summ = attribute.attr("summary")
@@ -225,7 +221,6 @@ std::string CreateSummary(const T& self, bool write_type) {
         const std::string type_str =
             py::str(py::type::of(attribute).attr("__name__"));
         ss << ": " << type_str;
-        after_subsummary = true;
       }
       std::string value = py::repr(attribute);
       if (value.length() > 80 && py::hasattr(attribute, "__len__")) {
@@ -234,7 +229,6 @@ std::string CreateSummary(const T& self, bool write_type) {
             "%c ... %d elements ... %c", value.front(), length, value.back());
       }
       ss << " = " << value;
-      after_subsummary = false;
     }
   }
   return ss.str();
