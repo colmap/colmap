@@ -104,6 +104,76 @@ TEST(Thread, WaitRethrowsException) {
   EXPECT_THROW(thread.Wait(), std::runtime_error);
 }
 
+TEST(Thread, StartedCallbackExceptionSkipsRunAndFinishes) {
+  class TestThread : public Thread {
+   public:
+    bool run_called = false;
+    void Run() override { run_called = true; }
+  };
+
+  TestThread thread;
+  bool finished_callback_called = false;
+  thread.AddCallback(Thread::STARTED_CALLBACK,
+                     []() { throw std::runtime_error("Start failed"); });
+  thread.AddCallback(Thread::FINISHED_CALLBACK,
+                     [&]() { finished_callback_called = true; });
+  thread.Start();
+  EXPECT_FALSE(thread.CheckValidSetup());
+  EXPECT_THROW(thread.Wait(), std::runtime_error);
+  EXPECT_FALSE(thread.run_called);
+  EXPECT_TRUE(thread.IsFinished());
+  EXPECT_TRUE(finished_callback_called);
+  EXPECT_NO_THROW(thread.Wait());
+}
+
+TEST(Thread, FinishedCallbackExceptionStillRunsCleanup) {
+  class TestThread : public Thread {
+   public:
+    void Run() override {}
+  };
+
+  TestThread thread;
+  bool should_throw = true;
+  int cleanup_calls = 0;
+  thread.AddCallback(Thread::FINISHED_CALLBACK, [&]() {
+    if (should_throw) {
+      throw std::runtime_error("Finish failed");
+    }
+  });
+  thread.AddCallback(Thread::FINISHED_CALLBACK, [&]() {
+    EXPECT_TRUE(thread.IsFinished());
+    ++cleanup_calls;
+  });
+
+  thread.Start();
+  EXPECT_THROW(thread.Wait(), std::runtime_error);
+  EXPECT_EQ(cleanup_calls, 1);
+  EXPECT_NO_THROW(thread.Wait());
+
+  should_throw = false;
+  thread.Start();
+  EXPECT_NO_THROW(thread.Wait());
+  EXPECT_EQ(cleanup_calls, 2);
+}
+
+TEST(Thread, FinishedCallbackExceptionPreservesRunException) {
+  class TestThread : public Thread {
+   public:
+    void Run() override { throw std::runtime_error("Run failed"); }
+  };
+
+  TestThread thread;
+  bool cleanup_called = false;
+  thread.AddCallback(Thread::FINISHED_CALLBACK,
+                     []() { throw std::logic_error("Finish failed"); });
+  thread.AddCallback(Thread::FINISHED_CALLBACK,
+                     [&]() { cleanup_called = true; });
+  thread.Start();
+  EXPECT_THROW(thread.Wait(), std::runtime_error);
+  EXPECT_TRUE(cleanup_called);
+  EXPECT_NO_THROW(thread.Wait());
+}
+
 TEST(Thread, Pause) {
   class TestThread : public Thread {
    public:
