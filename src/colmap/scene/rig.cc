@@ -18,19 +18,16 @@ void CopyCameraIntrinsics(const Camera& src, Camera& dst) {
   dst.source = src.source;
 }
 
-// Different configured intrinsics cannot both be applied to one camera.
-void StageReconstructionCameraOverride(
-    camera_t camera_id,
-    const Camera& camera,
-    FlatHashMap<camera_t, const Camera*>& overrides) {
-  const auto [it, inserted] = overrides.try_emplace(camera_id, &camera);
-  if (!inserted && it->second != nullptr &&
-      (it->second->model_id != camera.model_id ||
-       it->second->params != camera.params ||
-       it->second->source != camera.source)) {
-    it->second = nullptr;
-    LOG(WARNING) << "Keeping intrinsics for reconstruction camera " << camera_id
-                 << " because its configured overrides disagree";
+void AddCameraOverride(camera_t camera_id,
+                       const Camera& camera,
+                       FlatHashMap<camera_t, Camera>& overrides) {
+  const auto [it, inserted] = overrides.try_emplace(camera_id, camera);
+  if (!inserted) {
+    const Camera& existing = it->second;
+    THROW_CHECK(existing.model_id == camera.model_id &&
+                existing.params == camera.params &&
+                existing.source == camera.source)
+        << "Conflicting explicit calibrations for camera " << camera_id;
   }
 }
 
@@ -44,7 +41,7 @@ void UpdateRigAndCameraCalibsFromReconstruction(
     const Reconstruction& reconstruction,
     const std::map<std::string, std::vector<const Image*>>&
         frame_name_to_images,
-    const FlatHashMap<camera_t, const Camera*>& database_overrides,
+    FlatHashMap<camera_t, Camera>& database_overrides,
     Rig& rig,
     Database& database) {
   const auto update_camera = [&](const Image& image, const Image& calibration) {
@@ -52,9 +49,11 @@ void UpdateRigAndCameraCalibsFromReconstruction(
     camera.camera_id = image.CameraId();
     const auto override = database_overrides.find(camera.camera_id);
     if (override != database_overrides.end()) {
-      CopyCameraIntrinsics(*override->second, camera);
+      CopyCameraIntrinsics(override->second, camera);
+      override->second = std::move(camera);
+    } else {
+      database.UpdateCamera(camera);
     }
-    database.UpdateCamera(camera);
   };
   NodeHashMap<camera_t,
               std::pair<std::vector<Eigen::Quaterniond>, Eigen::Vector3d>>
@@ -336,9 +335,6 @@ std::vector<RigConfig> ReadRigConfig(
 void ApplyRigConfig(const std::vector<RigConfig>& configs,
                     Database& database,
                     Reconstruction* reconstruction) {
-  database.ClearFrames();
-  database.ClearRigs();
-
   const std::vector<Image> images = database.ReadAllImages();
   NodeHashMap<std::string, const Image*> image_name_to_image;
   if (reconstruction != nullptr) {
@@ -347,11 +343,40 @@ void ApplyRigConfig(const std::vector<RigConfig>& configs,
       image_name_to_image.emplace(image.Name(), &image);
     }
   }
-  std::set<image_t> configured_image_ids;
-  FlatHashMap<camera_t, const Camera*> database_overrides;
-  FlatHashSet<std::pair<camera_t, camera_t>, PairHash>
-      reconstruction_override_targets;
+  // Check explicit calibrations in both ID spaces before touching the database.
+  FlatHashMap<camera_t, Camera> database_overrides;
+  FlatHashMap<camera_t, Camera> reconstruction_overrides;
+  for (const RigConfig& config : configs) {
+    for (const auto& rig_camera : config.cameras) {
+      if (!rig_camera.camera) {
+        continue;
+      }
+      for (const Image& image : images) {
+        if (!StringStartsWith(image.Name(), rig_camera.image_prefix)) {
+          continue;
+        }
+        AddCameraOverride(
+            image.CameraId(), *rig_camera.camera, database_overrides);
+        const auto it = image_name_to_image.find(image.Name());
+        if (it != image_name_to_image.end()) {
+          AddCameraOverride(it->second->CameraId(),
+                            *rig_camera.camera,
+                            reconstruction_overrides);
+        }
+      }
+    }
+  }
 
+  for (auto& [camera_id, override] : database_overrides) {
+    Camera camera = database.ReadCamera(camera_id);
+    CopyCameraIntrinsics(override, camera);
+    override = std::move(camera);
+  }
+
+  database.ClearFrames();
+  database.ClearRigs();
+
+  std::set<image_t> configured_image_ids;
   for (const RigConfig& config : configs) {
     Rig rig;
 
@@ -376,19 +401,6 @@ void ApplyRigConfig(const std::vector<RigConfig>& configs,
                    "camera_id's.";
           } else {
             camera_id = image.CameraId();
-            if (config_camera.camera.has_value()) {
-              database_overrides[image.CameraId()] = &*config_camera.camera;
-              Camera database_camera = database.ReadCamera(image.CameraId());
-              CopyCameraIntrinsics(*config_camera.camera, database_camera);
-              database.UpdateCamera(database_camera);
-            }
-          }
-          if (config_camera.camera.has_value()) {
-            const auto it = image_name_to_image.find(image.Name());
-            if (it != image_name_to_image.end()) {
-              reconstruction_override_targets.emplace(image.CameraId(),
-                                                      it->second->CameraId());
-            }
           }
         }
       }
@@ -470,21 +482,12 @@ void ApplyRigConfig(const std::vector<RigConfig>& configs,
     frame.SetFrameId(database.WriteFrame(frame));
   }
 
+  for (const auto& [_, camera] : database_overrides) {
+    database.UpdateCamera(camera);
+  }
   if (reconstruction != nullptr) {
-    // Resolve each database camera's final override before checking for
-    // conflicts between distinct database cameras in the reconstruction.
-    FlatHashMap<camera_t, const Camera*> reconstruction_overrides;
-    for (const auto& [database_camera_id, reconstruction_camera_id] :
-         reconstruction_override_targets) {
-      StageReconstructionCameraOverride(
-          reconstruction_camera_id,
-          *database_overrides.at(database_camera_id),
-          reconstruction_overrides);
-    }
     for (const auto& [camera_id, camera] : reconstruction_overrides) {
-      if (camera != nullptr) {
-        CopyCameraIntrinsics(*camera, reconstruction->Camera(camera_id));
-      }
+      CopyCameraIntrinsics(camera, reconstruction->Camera(camera_id));
     }
     UpdateRigsAndFramesFromDatabase(
         database, image_name_to_image, reconstruction);
