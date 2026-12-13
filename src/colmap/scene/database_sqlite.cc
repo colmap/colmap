@@ -533,10 +533,6 @@ void MaybeThrowDeprecatedPosePriorError(bool is_deprecated_image_prior) {
 
 class SqliteDatabase : public Database {
  public:
-  SqliteDatabase() = delete;
-  explicit SqliteDatabase(const std::filesystem::path& path)
-      : path_(path), database_(nullptr) {}
-
   // Open and close database. The same database should not be opened
   // concurrently in multiple threads or processes.
   //
@@ -544,7 +540,7 @@ class SqliteDatabase : public Database {
   // path.string() would convert to the active code page and throw for
   // characters it cannot represent, so the path is converted via u8string().
   static std::shared_ptr<Database> Open(const std::filesystem::path& path) {
-    auto database = std::make_shared<SqliteDatabase>(path);
+    auto database = std::make_shared<SqliteDatabase>();
 
     // u8string() returns std::string in C++17 and std::u8string in C++20.
     const auto utf8_path = path.u8string();
@@ -2711,8 +2707,6 @@ class SqliteDatabase : public Database {
 
     return max;
   }
-
-  const std::filesystem::path path_;
 
   sqlite3* database_ = nullptr;
 

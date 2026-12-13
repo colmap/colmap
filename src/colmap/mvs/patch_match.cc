@@ -230,7 +230,6 @@ void PatchMatchController::ReadProblems() {
       DegToRad(options_.min_triangulation_angle);
 
   std::string ref_image_name;
-  FlatHashSet<int> ref_image_idxs;
 
   struct ProblemConfig {
     std::string ref_image_name;
@@ -250,8 +249,6 @@ void PatchMatchController::ReadProblems() {
       ref_image_name = config_line;
       continue;
     }
-
-    ref_image_idxs.insert(model.GetImageIdx(ref_image_name));
 
     ProblemConfig problem_config;
     problem_config.ref_image_name = ref_image_name;

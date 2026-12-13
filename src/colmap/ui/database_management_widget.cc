@@ -454,6 +454,8 @@ ImageTab::ImageTab(QWidget* parent,
                    CameraTab* camera_tab,
                    OptionManager* options)
     : QWidget(parent), camera_tab_(camera_tab), options_(options) {
+  // Retain the member for binary compatibility.
+  static_cast<void>(camera_tab_);
   QGridLayout* grid = new QGridLayout(this);
 
   info_label_ = new QLabel(this);
