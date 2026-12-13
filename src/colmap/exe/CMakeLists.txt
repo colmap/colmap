@@ -30,6 +30,7 @@ set(COLMAP_EXE_SRCS
     image.h image.cc
     sfm.h sfm.cc
     model.h model.cc
+    utils.h
 )
 set(COLMAP_EXE_PUBLIC_LIBS
     colmap_controllers

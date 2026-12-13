@@ -13,6 +13,7 @@
 #include "colmap/estimators/solvers/similarity_transform.h"
 #include "colmap/estimators/view_graph_calibration.h"
 #include "colmap/exe/gui.h"
+#include "colmap/exe/utils.h"
 #include "colmap/scene/reconstruction.h"
 #include "colmap/sfm/observation_manager.h"
 #include "colmap/util/cancellation.h"
@@ -212,13 +213,8 @@ int RunColorExtractor(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (!ExistsDir(input_path)) {
-    LOG(ERROR) << "`input_path` is not a directory";
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory";
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
@@ -583,13 +579,8 @@ int RunPointFiltering(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (!ExistsDir(input_path)) {
-    LOG(ERROR) << "`input_path` is not a directory";
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory";
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 

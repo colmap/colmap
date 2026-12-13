@@ -6,6 +6,7 @@
 #include "colmap/controllers/reconstruction_clustering.h"
 #include "colmap/estimators/alignment.h"
 #include "colmap/estimators/coordinate_frame.h"
+#include "colmap/exe/utils.h"
 #include "colmap/geometry/bbox.h"
 #include "colmap/geometry/gps.h"
 #include "colmap/math/math.h"
@@ -257,13 +258,8 @@ int RunModelAligner(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (!ExistsDir(input_path)) {
-    LOG(ERROR) << "`input_path` is not a directory";
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory";
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
@@ -470,13 +466,8 @@ int RunModelClusterer(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (!ExistsDir(input_path)) {
-    LOG(ERROR) << "`input_path` is not a directory";
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory";
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
@@ -629,15 +620,13 @@ int RunModelConverter(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (!ExistsDir(input_path)) {
-    LOG(ERROR) << "`input_path` is not a directory";
+  if (!CheckDirExists(input_path, "input_path")) {
     return EXIT_FAILURE;
   }
 
   StringToLower(&output_type);
-  if ((output_type == "bin" || output_type == "txt") &&
-      !ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory";
+  if ((output_type == "bin" || output_type == "txt" || output_type == "cam") &&
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
@@ -695,13 +684,8 @@ int RunModelCropper(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (!ExistsDir(input_path)) {
-    LOG(ERROR) << "`input_path` is not a directory";
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory";
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
@@ -769,18 +753,9 @@ int RunModelMerger(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (!ExistsDir(input_path1)) {
-    LOG(ERROR) << "`input_path1` is not a directory";
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(input_path2)) {
-    LOG(ERROR) << "`input_path2` is not a directory";
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory";
+  if (!CheckDirExists(input_path1, "input_path1") ||
+      !CheckDirExists(input_path2, "input_path2") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
@@ -839,13 +814,8 @@ int RunModelOrientationAligner(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (!ExistsDir(input_path)) {
-    LOG(ERROR) << "`input_path` is not a directory";
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory";
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
@@ -944,13 +914,8 @@ int RunModelSplitter(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (!ExistsDir(input_path)) {
-    LOG(ERROR) << "`input_path` is not a directory";
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory";
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
@@ -1112,15 +1077,27 @@ int RunModelTransformer(int argc, char** argv) {
   }
 
   const bool is_dense = HasFileExtension(input_path, ".ply");
-  if (!is_dense) {
+  if (is_dense) {
+    if (!CheckFileExists(input_path, "input_path")) {
+      return EXIT_FAILURE;
+    }
+    if (ExistsDir(output_path)) {
+      LOG(ERROR) << "`output_path` is a directory, expected a PLY file";
+      return EXIT_FAILURE;
+    }
+    const auto output_parent_path = GetParentDir(output_path);
+    if (!output_parent_path.empty() &&
+        !CheckDirExists(output_parent_path, "output_path parent")) {
+      return EXIT_FAILURE;
+    }
+  } else {
     if (!ExistsDir(input_path)) {
       LOG(ERROR)
           << "Invalid model input; not a PLY file or sparse reconstruction "
              "directory.";
       return EXIT_FAILURE;
     }
-    if (!ExistsDir(output_path)) {
-      LOG(ERROR) << "`output_path` is not a directory";
+    if (!CheckDirExists(output_path, "output_path")) {
       return EXIT_FAILURE;
     }
   }

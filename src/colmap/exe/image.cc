@@ -5,6 +5,7 @@
 #include "colmap/controllers/incremental_pipeline.h"
 #include "colmap/controllers/option_manager.h"
 #include "colmap/controllers/undistorters.h"
+#include "colmap/exe/utils.h"
 #include "colmap/scene/reconstruction.h"
 #include "colmap/sfm/incremental_mapper.h"
 #include "colmap/sfm/observation_manager.h"
@@ -74,13 +75,8 @@ int RunImageDeleter(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (!ExistsDir(input_path)) {
-    LOG(ERROR) << "`input_path` is not a directory";
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory";
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
@@ -162,13 +158,8 @@ int RunImageFilterer(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (!ExistsDir(input_path)) {
-    LOG(ERROR) << "`input_path` is not a directory";
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory";
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
@@ -256,13 +247,8 @@ int RunImageRegistrator(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (!ExistsDir(input_path)) {
-    LOG(ERROR) << "`input_path` is not a directory";
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory";
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
