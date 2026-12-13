@@ -42,7 +42,7 @@ jobs:
             e2eTests: false,
             checkCodeFormat: false,
             coverageEnabled: false,
-            ccacheMaxSize: 100M,
+            ccacheMaxSize: 200M,
           },
           {
             os: ubuntu-24.04,
@@ -55,7 +55,7 @@ jobs:
             e2eTests: false,
             checkCodeFormat: true,
             coverageEnabled: true,
-            ccacheMaxSize: 120M,
+            ccacheMaxSize: 220M,
           },
           {
             os: ubuntu-22.04,
@@ -68,7 +68,7 @@ jobs:
             e2eTests: true,
             checkCodeFormat: true,
             coverageEnabled: false,
-            ccacheMaxSize: 100M,
+            ccacheMaxSize: 200M,
           },
           {
             os: ubuntu-22.04,
@@ -81,7 +81,7 @@ jobs:
             e2eTests: false,
             checkCodeFormat: false,
             coverageEnabled: false,
-            ccacheMaxSize: 120M,
+            ccacheMaxSize: 220M,
           },
           {
             os: ubuntu-24.04,
@@ -94,7 +94,7 @@ jobs:
             e2eTests: false,
             checkCodeFormat: false,
             coverageEnabled: false,
-            ccacheMaxSize: 120M,
+            ccacheMaxSize: 220M,
           },
           {
             os: ubuntu-24.04,
@@ -107,7 +107,7 @@ jobs:
             e2eTests: false,
             checkCodeFormat: false,
             coverageEnabled: false,
-            ccacheMaxSize: 150M,
+            ccacheMaxSize: 250M,
           },
         ]
 

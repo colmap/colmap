@@ -52,9 +52,6 @@ class CorrespondenceGraph {
   // Number of added images.
   inline size_t NumImagePairs() const;
 
-  // Get the number of 2D points in an image, including unmatched points.
-  size_t NumPoints2DForImage(image_t image_id) const;
-
   // Get the number of observations in an image. An observation is an image
   // point that has at least one correspondence.
   inline point2D_t NumObservationsForImage(image_t image_id) const;
@@ -159,6 +156,9 @@ class CorrespondenceGraph {
     // The two-view geometry of the image pair without matches.
     struct TwoViewGeometry two_view_geometry;
   };
+
+  CorrespondenceRange FindCorrespondencesInImage(const Image& image,
+                                                 point2D_t point2D_idx) const;
 
   bool finalized_ = false;
   // image_pairs_ is only inserted into during graph construction and is

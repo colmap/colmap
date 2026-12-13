@@ -18,11 +18,6 @@ CorrespondenceGraph::NumMatchesBetweenAllImages() const {
   return num_matches_between_images;
 }
 
-size_t CorrespondenceGraph::NumPoints2DForImage(const image_t image_id) const {
-  const Image& image = images_.at(image_id);
-  return finalized_ ? image.flat_corr_begs.size() - 1 : image.corrs.size();
-}
-
 std::vector<image_pair_t> CorrespondenceGraph::ImagePairs() const {
   std::vector<image_pair_t> image_pairs;
   image_pairs.reserve(image_pairs_.size());
@@ -182,7 +177,12 @@ void CorrespondenceGraph::AddTwoViewGeometry(
 CorrespondenceGraph::CorrespondenceRange
 CorrespondenceGraph::FindCorrespondences(const image_t image_id,
                                          const point2D_t point2D_idx) const {
-  const Image& image = images_.at(image_id);
+  return FindCorrespondencesInImage(images_.at(image_id), point2D_idx);
+}
+
+CorrespondenceGraph::CorrespondenceRange
+CorrespondenceGraph::FindCorrespondencesInImage(
+    const Image& image, const point2D_t point2D_idx) const {
   if (!finalized_) {
     const auto& corrs = image.corrs.at(point2D_idx);
     return CorrespondenceRange{corrs.data(), corrs.data() + corrs.size()};
@@ -284,12 +284,31 @@ void CorrespondenceGraph::ExtractMatchesBetweenImages(
   matches.reserve(num_correspondences);
 
   const Image& image1 = images_.at(image_id1);
+  const auto& offsets = image1.flat_corr_begs;
+  if (finalized_ && !offsets.empty() &&
+      offsets.back() == image1.flat_corrs.size()) {
+    point2D_t point2D_idx1 = 0;
+    for (size_t idx = 0; idx < image1.flat_corrs.size(); ++idx) {
+      const auto& corr = image1.flat_corrs[idx];
+      if (corr.image_id != image_id2) {
+        continue;
+      }
+      while (offsets[point2D_idx1 + 1] <= idx) {
+        ++point2D_idx1;
+      }
+      matches.emplace_back(point2D_idx1, corr.point2D_idx);
+      if (matches.size() == num_correspondences) {
+        return;
+      }
+    }
+    return;
+  }
   const point2D_t num_points2D1 =
-      finalized_ ? image1.flat_corr_begs.size() - 1 : image1.corrs.size();
+      finalized_ ? offsets.size() - 1 : image1.corrs.size();
   for (point2D_t point2D_idx1 = 0; point2D_idx1 < num_points2D1;
        ++point2D_idx1) {
     const CorrespondenceRange range =
-        FindCorrespondences(image_id1, point2D_idx1);
+        FindCorrespondencesInImage(image1, point2D_idx1);
     for (const Correspondence* corr = range.beg; corr < range.end; ++corr) {
       if (corr->image_id == image_id2) {
         matches.emplace_back(point2D_idx1, corr->point2D_idx);
