@@ -8,6 +8,7 @@
 #include "colmap/util/string.h"
 #include "colmap/util/types.h"
 
+#include <algorithm>
 #include <vector>
 
 namespace colmap {
@@ -86,6 +87,26 @@ class CorrespondenceGraph {
   // Find range of correspondences of an image observation to all other images.
   CorrespondenceRange FindCorrespondences(image_t image_id,
                                           point2D_t point2D_idx) const;
+
+  // Count matches from this image whose other image passes the predicate.
+  template <typename Predicate>
+  point2D_t CountCorrespondencesIf(image_t image_id, Predicate include) const {
+    const Image& image = images_.at(image_id);
+    const auto count = [&](const std::vector<Correspondence>& corrs) {
+      return static_cast<point2D_t>(std::count_if(
+          corrs.begin(), corrs.end(), [&](const Correspondence& corr) {
+            return include(corr.image_id);
+          }));
+    };
+    if (finalized_) {
+      return count(image.flat_corrs);
+    }
+    point2D_t total = 0;
+    for (const auto& corrs : image.corrs) {
+      total += count(corrs);
+    }
+    return total;
+  }
 
   // Helper method to extract found correspondences into a vector.
   void ExtractCorrespondences(image_t image_id,

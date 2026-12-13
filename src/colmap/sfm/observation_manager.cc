@@ -10,7 +10,6 @@
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/logging.h"
 
-#include <algorithm>
 #include <cassert>
 #include <limits>
 
@@ -82,94 +81,67 @@ void ObservationManager::AddImage(const image_t image_id) {
         << " must be added to the CorrespondenceGraph first";
   }
   const Image& image = reconstruction_.Image(image_id);
-  ImageStat image_stat = InitImageStat(image_id, image);
-  const auto& registered_frames = reconstruction_.RegFrameIds();
-  const bool has_matches =
-      correspondence_graph_ && image_stat.num_observations > 0;
-  std::vector<image_t> registered_image_ids;
-  if (has_matches) {
-    registered_image_ids.reserve(reconstruction_.NumRegImages());
-    for (const frame_t frame_id : registered_frames) {
-      for (const data_t& data_id : reconstruction_.Frame(frame_id).ImageIds()) {
-        // A staged image outside the pair-ID range cannot have any matches.
-        if (data_id.id < kMaxNumImages) {
-          registered_image_ids.push_back(data_id.id);
-        }
-      }
-    }
+  auto& stats = image_stats_.emplace(image_id, InitImageStat(image_id, image))
+                    .first->second;
+  if (!correspondence_graph_) {
+    return;
   }
-  const auto count_registered_matches = [&](const image_t target_id) {
-    point2D_t count = 0;
-    for (const image_t registered_id : registered_image_ids) {
-      count += correspondence_graph_->NumMatchesBetweenImages(target_id,
-                                                              registered_id);
-    }
-    return count;
-  };
-  if (has_matches) {
-    image_stat.num_visible_correspondences = count_registered_matches(image_id);
-  }
-  const bool already_registered =
-      has_matches && image.HasPose() &&
-      std::find(registered_frames.begin(),
-                registered_frames.end(),
-                image.FrameId()) != registered_frames.end();
-  image_stats_.emplace(image_id, std::move(image_stat));
 
-  if (correspondence_graph_) {
-    // Add image pair stats for all pairs involving the new image and refresh
-    // the cached stats for existing images, whose observation/correspondence
-    // counts may have increased when AddTwoViewGeometry added new
-    // correspondences.
-    for (auto& [other_image_id, other_stats] : image_stats_) {
-      if (other_image_id == image_id) {
+  const auto& frame_ids = reconstruction_.RegFrameIds();
+  const FlatHashSet<frame_t> registered_frames(frame_ids.begin(),
+                                               frame_ids.end());
+  FlatHashSet<image_t> neighbors;
+  for (point2D_t point2D_idx = 0; point2D_idx < image.NumPoints2D();
+       ++point2D_idx) {
+    const auto range =
+        correspondence_graph_->FindCorrespondences(image_id, point2D_idx);
+    for (const auto* corr = range.beg; corr < range.end; ++corr) {
+      if (!reconstruction_.ExistsImage(corr->image_id)) {
         continue;
       }
-      const point2D_t num_matches =
-          correspondence_graph_->NumMatchesBetweenImages(image_id,
-                                                         other_image_id);
-      if (num_matches > 0) {
-        const image_pair_t pair_id =
-            ImagePairToPairId(image_id, other_image_id);
-        ImagePairStat image_pair_stat;
-        image_pair_stat.num_total_corrs = num_matches;
-        image_pair_stats_.emplace(pair_id, image_pair_stat);
-
-        other_stats.num_observations =
-            correspondence_graph_->NumObservationsForImage(other_image_id);
-        other_stats.num_correspondences =
-            correspondence_graph_->NumCorrespondencesForImage(other_image_id);
-        // A staged camera in an already registered frame will not pass
-        // through RegisterFrame again. Recount instead of crediting its
-        // matches twice if the graph already contained them.
-        if (already_registered) {
-          other_stats.num_visible_correspondences =
-              count_registered_matches(other_image_id);
-        }
+      neighbors.insert(corr->image_id);
+      const Image& neighbor = reconstruction_.Image(corr->image_id);
+      if (registered_frames.contains(neighbor.FrameId())) {
+        ++stats.num_visible_correspondences;
+      }
+      if (neighbor.HasPose() &&
+          neighbor.Point2D(corr->point2D_idx).HasPoint3D()) {
+        IncrementCorrespondenceHasPoint3D(image_id, point2D_idx);
       }
     }
+  }
 
-    // Propagate visibility from already-triangulated points.
-    // In the batch pipeline, the constructor handles this by iterating
-    // all registered images and propagating triangulation visibility to
-    // their correspondences. Since this image was not present during
-    // construction, it missed that propagation. We catch up here by
-    // scanning the new image for correspondences to points that are
-    // already triangulated in other images.
-    for (point2D_t point2D_idx = 0; point2D_idx < image.NumPoints2D();
-         ++point2D_idx) {
-      const auto corr_range =
-          correspondence_graph_->FindCorrespondences(image_id, point2D_idx);
-      for (const auto* corr = corr_range.beg; corr < corr_range.end; ++corr) {
-        const Image& corr_image = reconstruction_.Image(corr->image_id);
-        if (corr_image.HasPose()) {
-          const Point2D& corr_point2D = corr_image.Point2D(corr->point2D_idx);
-          if (corr_point2D.HasPoint3D()) {
-            IncrementCorrespondenceHasPoint3D(image_id, point2D_idx);
-          }
-        }
-      }
+  const bool already_registered =
+      image.HasPose() && registered_frames.contains(image.FrameId());
+  for (const image_t neighbor_id : neighbors) {
+    const auto it = image_stats_.find(neighbor_id);
+    if (it == image_stats_.end()) {
+      continue;
     }
+    const image_pair_t pair_id = ImagePairToPairId(image_id, neighbor_id);
+    ImagePairStat pair_stats;
+    pair_stats.num_total_corrs =
+        correspondence_graph_->NumMatchesBetweenImages(image_id, neighbor_id);
+    image_pair_stats_.try_emplace(pair_id, pair_stats);
+    auto& neighbor_stats = it->second;
+    neighbor_stats.num_observations =
+        correspondence_graph_->NumObservationsForImage(neighbor_id);
+    neighbor_stats.num_correspondences =
+        correspondence_graph_->NumCorrespondencesForImage(neighbor_id);
+    if (!already_registered) {
+      continue;
+    }
+
+    // The neighbor may already have counted these matches before this image
+    // was added to the manager. Recount only the neighbor's graph edges.
+    neighbor_stats.num_visible_correspondences =
+        correspondence_graph_->CountCorrespondencesIf(
+            neighbor_id, [&](image_t match_id) {
+              const auto& images = reconstruction_.Images();
+              const auto image_it = images.find(match_id);
+              return image_it != images.end() &&
+                     registered_frames.contains(image_it->second.FrameId());
+            });
   }
 }
 
