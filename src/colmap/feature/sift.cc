@@ -1179,6 +1179,9 @@ class SiftCPUFeatureMatcher : public FeatureMatcher {
     const double max_residual_double = max_error * max_error;
     const float max_residual = static_cast<float>(max_residual_double);
 
+    std::vector<Eigen::Vector3f> epipolar_lines1;
+    std::vector<Eigen::Vector3f> epipolar_lines2;
+    std::vector<Eigen::Vector2f> projected_keypoints1;
     std::function<bool(Eigen::Index, Eigen::Index)> guided_filter;
     if (use_essential_matrix) {
       guided_filter = [&](const Eigen::Index i1, const Eigen::Index i2) {
@@ -1192,13 +1195,21 @@ class SiftCPUFeatureMatcher : public FeatureMatcher {
                                                  E) > max_residual_double;
       };
     } else if (use_fundamental_matrix) {
+      epipolar_lines1.reserve(image1.keypoints->size());
+      for (const auto& keypoint : *image1.keypoints) {
+        epipolar_lines1.emplace_back(
+            F * Eigen::Vector3f(keypoint.x, keypoint.y, 1.0f));
+      }
+      epipolar_lines2.reserve(image2.keypoints->size());
+      for (const auto& keypoint : *image2.keypoints) {
+        epipolar_lines2.emplace_back(
+            F.transpose() * Eigen::Vector3f(keypoint.x, keypoint.y, 1.0f));
+      }
       guided_filter = [&](const Eigen::Index i1, const Eigen::Index i2) {
-        const auto& keypoint1 = (*image1.keypoints)[i1];
         const auto& keypoint2 = (*image2.keypoints)[i2];
-        const Eigen::Vector3f p1(keypoint1.x, keypoint1.y, 1.0f);
         const Eigen::Vector3f p2(keypoint2.x, keypoint2.y, 1.0f);
-        const Eigen::Vector3f epipolar_line1 = F * p1;
-        const Eigen::Vector3f epipolar_line2 = F.transpose() * p2;
+        const Eigen::Vector3f& epipolar_line1 = epipolar_lines1[i1];
+        const Eigen::Vector3f& epipolar_line2 = epipolar_lines2[i2];
         const float nom = p2.transpose() * epipolar_line1;
         const float denom_sq = epipolar_line1(0) * epipolar_line1(0) +
                                epipolar_line1(1) * epipolar_line1(1) +
@@ -1207,12 +1218,15 @@ class SiftCPUFeatureMatcher : public FeatureMatcher {
         return nom * nom > max_residual * denom_sq;
       };
     } else if (use_homography) {
+      projected_keypoints1.reserve(image1.keypoints->size());
+      for (const auto& keypoint : *image1.keypoints) {
+        projected_keypoints1.emplace_back(
+            (H * Eigen::Vector3f(keypoint.x, keypoint.y, 1.0f)).hnormalized());
+      }
       guided_filter = [&](const Eigen::Index i1, const Eigen::Index i2) {
-        const auto& keypoint1 = (*image1.keypoints)[i1];
         const auto& keypoint2 = (*image2.keypoints)[i2];
-        const Eigen::Vector3f p1(keypoint1.x, keypoint1.y, 1.0f);
         const Eigen::Vector2f p2(keypoint2.x, keypoint2.y);
-        return ((H * p1).hnormalized() - p2).squaredNorm() > max_residual;
+        return (projected_keypoints1[i1] - p2).squaredNorm() > max_residual;
       };
     } else {
       return;
