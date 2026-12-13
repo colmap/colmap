@@ -225,13 +225,10 @@ void ThreadPool::Stop() {
       return;
     }
 
-    CheckFinishedTasks();
-
     stopped_ = true;
 
-    // Clear the queues.
+    // Cancel pending tasks while allowing active workers to finish.
     tasks_ = {};
-    finished_task_checkers_ = {};
   }
 
   task_condition_.notify_all();
@@ -241,6 +238,9 @@ void ThreadPool::Stop() {
   }
 
   finished_condition_.notify_all();
+
+  std::unique_lock<std::mutex> lock(mutex_);
+  CheckFinishedTasks();
 }
 
 void ThreadPool::Wait() {
