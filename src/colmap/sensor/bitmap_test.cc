@@ -1117,6 +1117,8 @@ TEST(Bitmap, ReadGrayJpegAcrossScanlineBatches) {
     pixels[i] = static_cast<uint8_t>((37 * i + i / 13) % 256);
   }
   const auto path = CreateTestDir() / "scanlines.jpg";
+  const int orientation = 6;
+  bitmap.SetMetaData("Orientation", "int", &orientation);
   ASSERT_TRUE(bitmap.Write(path));
 
   Bitmap rgb;
@@ -1125,7 +1127,11 @@ TEST(Bitmap, ReadGrayJpegAcrossScanlineBatches) {
   EXPECT_EQ(bitmap.Width(), 9);
   EXPECT_EQ(bitmap.Height(), 131);
   EXPECT_EQ(bitmap.Channels(), 1);
-  EXPECT_EQ(bitmap.RowMajorData(), rgb.CloneAsGrey().RowMajorData());
+  const Bitmap expected = rgb.CloneAsGrey();
+  EXPECT_EQ(bitmap.RowMajorData(), expected.RowMajorData());
+  EXPECT_EQ(bitmap.ExifOrientation(), 6);
+  EXPECT_EQ(bitmap.GetMetaData("oiio:ColorSpace"),
+            expected.GetMetaData("oiio:ColorSpace"));
 }
 
 TEST(Bitmap, ReadWriteUnicodePath) {

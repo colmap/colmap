@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <limits>
 
 #include <OpenImageIO/color.h>
 #include <OpenImageIO/imagebufalgo.h>
@@ -82,6 +81,12 @@ bool HasEmptyIptcString(const OIIO::ParamValue& attribute) {
 std::string PathToUtf8(const std::filesystem::path& path) {
   const auto u8 = path.u8string();
   return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+void SetChannelCount(OIIO::ImageSpec& spec, const int channels) {
+  spec.nchannels = channels;
+  spec.default_channel_names();
+  spec.channelformats.clear();
 }
 
 void ConvertRGBToGray(const uint8_t* rgb,
@@ -462,36 +467,30 @@ bool Bitmap::Read(const std::filesystem::path& path,
   // Decode into locals so that failures leave the bitmap unchanged.
   const int width = image_spec.width;
   const int height = image_spec.height;
-  const bool read_gray_jpeg =
-      !as_rgb && !linearize_colorspace && file_channels == 3 &&
-      std::string_view(input->format_name()) == "jpeg" &&
-      image_spec.format == OIIO::TypeDesc::UINT8 &&
-      image_spec.channelformats.empty() && width > 0 && height > 0 &&
-      height <= std::numeric_limits<int>::max() / 3 / width &&
-      image_spec.depth == 1 && image_spec.x == 0 && image_spec.y == 0 &&
-      image_spec.z == 0 && image_spec.tile_width == 0 &&
-      image_spec.tile_height == 0 && !image_spec.deep;
-  std::vector<uint8_t> data;
+  // The JPEG input plugin exposes zero-origin, untiled UINT8 scanlines.
+  const bool read_gray_jpeg = !as_rgb && !linearize_colorspace &&
+                              file_channels == 3 &&
+                              std::string_view(input->format_name()) == "jpeg";
+  const size_t row_pixels = width;
+  std::vector<uint8_t> data(row_pixels * height *
+                            (read_gray_jpeg ? 1 : channels));
   bool read_success = true;
   if (read_gray_jpeg) {
     constexpr int kBatchRows = 64;
-    const size_t row_pixels = width;
-    data.resize(row_pixels * height);
     std::vector<uint8_t> rgb_rows(3 * row_pixels *
                                   std::min(kBatchRows, height));
     for (int begin = 0; begin < height;) {
       const int end = begin + std::min(kBatchRows, height - begin);
-      // Request the native RGB8 bytes to avoid an extra conversion buffer.
-      if (!input->read_scanlines(0,
-                                 0,
-                                 begin,
-                                 end,
-                                 0,
-                                 0,
-                                 3,
-                                 OIIO::TypeDesc::UNKNOWN,
-                                 rgb_rows.data())) {
-        read_success = false;
+      read_success = input->read_scanlines(0,
+                                           0,
+                                           begin,
+                                           end,
+                                           0,
+                                           0,
+                                           channels,
+                                           OIIO::TypeDesc::UINT8,
+                                           rgb_rows.data());
+      if (!read_success) {
         break;
       }
       ConvertRGBToGray(rgb_rows.data(),
@@ -499,10 +498,7 @@ bool Bitmap::Read(const std::filesystem::path& path,
                        data.data() + row_pixels * begin);
       begin = end;
     }
-    channels = 1;
   } else {
-    data.resize(static_cast<size_t>(width) * height * channels);
-    // Note that OIIO supports reading a subset of channels.
     read_success = input->read_image(
         0, 0, 0, channels, OIIO::TypeDesc::UINT8, data.data());
   }
@@ -516,7 +512,8 @@ bool Bitmap::Read(const std::filesystem::path& path,
   meta_data->image_spec = image_spec;
   meta_data->image_spec.nchannels = channels;
   if (read_gray_jpeg) {
-    meta_data->image_spec.default_channel_names();
+    channels = 1;
+    SetChannelCount(meta_data->image_spec, channels);
   }
 
   const bool close_success = input->close();
@@ -838,9 +835,7 @@ void Bitmap::CloneMetadata(Bitmap* target) const {
   target_meta_data->image_spec.width = target->Width();
   target_meta_data->image_spec.height = target->Height();
   if (target_meta_data->image_spec.nchannels != target->Channels()) {
-    target_meta_data->image_spec.nchannels = target->Channels();
-    target_meta_data->image_spec.default_channel_names();
-    target_meta_data->image_spec.channelformats.clear();
+    SetChannelCount(target_meta_data->image_spec, target->Channels());
   }
 }
 
