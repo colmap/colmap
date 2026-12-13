@@ -114,13 +114,17 @@ void CorrespondenceGraph::AddTwoViewGeometry(
 
       // We add valid correspondences bidirectionally, so checking from only one
       // side is sufficient to detect duplicated matches.
-      const bool duplicate =
-          std::find_if(corrs1.begin(),
-                       corrs1.end(),
-                       [image_id2, &match](const Correspondence& corr) {
-                         return corr.image_id == image_id2 &&
-                                corr.point2D_idx == match.point2D_idx2;
-                       }) != corrs1.end();
+      // A pair is added only once, and its correspondences form the suffix of
+      // each point's list. Earlier entries belong to other image pairs.
+      bool duplicate = false;
+      for (auto it = corrs1.rbegin();
+           it != corrs1.rend() && it->image_id == image_id2;
+           ++it) {
+        if (it->point2D_idx == match.point2D_idx2) {
+          duplicate = true;
+          break;
+        }
+      }
 
       if (duplicate) {
         image1.num_correspondences -= 1;
