@@ -441,6 +441,7 @@ int Execute( AuxDataFactories ... auxDataFactories )
 
 	double t=Time();
 	for( size_t i=0 ; i<polygons.size() ; i++ ) SplitPolygon( polygons[i] , vertices , &ltPolygons , &gtPolygons , &ltFlags , &gtFlags , vertexTable , Trim.value );
+	decltype( polygons )().swap( polygons );
 
 	if( IslandAreaRatio.value>0 )
 	{
