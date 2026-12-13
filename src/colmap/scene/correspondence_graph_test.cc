@@ -111,62 +111,25 @@ TEST_P(CorrespondenceGraphFinalizeTest, TwoView) {
   EXPECT_THAT(two_view_geometry01_without_matches_stored.inlier_matches,
               testing::IsEmpty());
 
-  std::vector<CorrespondenceGraph::Correspondence> corrs;
-
-  correspondence_graph.ExtractCorrespondences(0, 0, &corrs);
-  EXPECT_EQ(corrs.size(), 1);
-  EXPECT_TRUE(correspondence_graph.HasCorrespondences(0, 0));
-  EXPECT_TRUE(correspondence_graph.IsTwoViewObservation(0, 0));
-  EXPECT_EQ(corrs.at(0).image_id, 1);
-  EXPECT_EQ(corrs.at(0).point2D_idx, 0);
-
-  correspondence_graph.ExtractCorrespondences(1, 0, &corrs);
-  EXPECT_EQ(corrs.size(), 1);
-  EXPECT_TRUE(correspondence_graph.HasCorrespondences(1, 0));
-  EXPECT_TRUE(correspondence_graph.IsTwoViewObservation(1, 0));
-  EXPECT_EQ(corrs.at(0).image_id, 0);
-  EXPECT_EQ(corrs.at(0).point2D_idx, 0);
-
-  correspondence_graph.ExtractCorrespondences(0, 1, &corrs);
-  EXPECT_EQ(corrs.size(), 1);
-  EXPECT_TRUE(correspondence_graph.HasCorrespondences(0, 1));
-  EXPECT_TRUE(correspondence_graph.IsTwoViewObservation(0, 1));
-  EXPECT_EQ(corrs.at(0).image_id, 1);
-  EXPECT_EQ(corrs.at(0).point2D_idx, 2);
-
-  correspondence_graph.ExtractCorrespondences(1, 2, &corrs);
-  EXPECT_EQ(corrs.size(), 1);
-  EXPECT_TRUE(correspondence_graph.HasCorrespondences(1, 2));
-  EXPECT_TRUE(correspondence_graph.IsTwoViewObservation(1, 2));
-  EXPECT_EQ(corrs.at(0).image_id, 0);
-  EXPECT_EQ(corrs.at(0).point2D_idx, 1);
-
-  correspondence_graph.ExtractCorrespondences(0, 4, &corrs);
-  EXPECT_EQ(corrs.size(), 1);
-  EXPECT_TRUE(correspondence_graph.HasCorrespondences(0, 4));
-  EXPECT_TRUE(correspondence_graph.IsTwoViewObservation(0, 4));
-  EXPECT_EQ(corrs.at(0).image_id, 1);
-  EXPECT_EQ(corrs.at(0).point2D_idx, 8);
-
-  correspondence_graph.ExtractCorrespondences(0, 3, &corrs);
-  EXPECT_EQ(corrs.size(), 1);
-  EXPECT_TRUE(correspondence_graph.HasCorrespondences(0, 3));
-  EXPECT_EQ(corrs.at(0).image_id, 1);
-  EXPECT_EQ(corrs.at(0).point2D_idx, 7);
-
-  correspondence_graph.ExtractCorrespondences(1, 7, &corrs);
-  EXPECT_EQ(corrs.size(), 1);
-  EXPECT_TRUE(correspondence_graph.HasCorrespondences(1, 7));
-  EXPECT_TRUE(correspondence_graph.IsTwoViewObservation(1, 7));
-  EXPECT_EQ(corrs.at(0).image_id, 0);
-  EXPECT_EQ(corrs.at(0).point2D_idx, 3);
-
-  correspondence_graph.ExtractCorrespondences(1, 8, &corrs);
-  EXPECT_EQ(corrs.size(), 1);
-  EXPECT_TRUE(correspondence_graph.HasCorrespondences(1, 8));
-  EXPECT_TRUE(correspondence_graph.IsTwoViewObservation(1, 8));
-  EXPECT_EQ(corrs.at(0).image_id, 0);
-  EXPECT_EQ(corrs.at(0).point2D_idx, 4);
+  using Correspondence = CorrespondenceGraph::Correspondence;
+  std::vector<Correspondence> corrs;
+  const auto expect_correspondence = [&](const Correspondence& from,
+                                         const Correspondence& to) {
+    SCOPED_TRACE(from);
+    correspondence_graph.ExtractCorrespondences(
+        from.image_id, from.point2D_idx, &corrs);
+    ASSERT_EQ(corrs.size(), 1);
+    EXPECT_TRUE(correspondence_graph.HasCorrespondences(from.image_id,
+                                                        from.point2D_idx));
+    EXPECT_TRUE(correspondence_graph.IsTwoViewObservation(from.image_id,
+                                                          from.point2D_idx));
+    EXPECT_EQ(corrs.front().image_id, to.image_id);
+    EXPECT_EQ(corrs.front().point2D_idx, to.point2D_idx);
+  };
+  for (const auto& match : FeatureMatches{{0, 0}, {1, 2}, {3, 7}, {4, 8}}) {
+    expect_correspondence({0, match.point2D_idx1}, {1, match.point2D_idx2});
+    expect_correspondence({1, match.point2D_idx2}, {0, match.point2D_idx1});
+  }
 
   for (size_t i = 0; i < 10; ++i) {
     EXPECT_EQ(CountNumTransitiveCorrespondences(correspondence_graph, 0, i, 0),

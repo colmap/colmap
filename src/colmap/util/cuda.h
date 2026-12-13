@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <cstddef>
+
 namespace colmap {
 
 int GetNumCudaDevices();
@@ -15,5 +17,15 @@ void SetBestCudaDevice(int gpu_index);
 // (Volta, Turing). Returns false if the device cannot be queried, e.g., for an
 // invalid index or a missing driver. Always returns false for HIP builds.
 bool CudaDeviceHasComputeCapability(int gpu_index, int major);
+
+struct CudaDeviceMemory {
+  size_t free_bytes = 0;
+  size_t total_bytes = 0;
+};
+
+// Free and total memory of the CUDA device, as cudaMemGetInfo reports it,
+// i.e., including the memory other processes use. Leaves the calling thread's
+// current device unchanged.
+CudaDeviceMemory GetCudaDeviceMemory(int gpu_index);
 
 }  // namespace colmap
