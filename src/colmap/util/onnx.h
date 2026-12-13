@@ -186,7 +186,9 @@ class ONNXModel {
   int cuda_device_id_ = 0;
 #endif
   bool allow_session_replicas_ = true;
+#ifdef COLMAP_CUDA_ENABLED
   bool shrink_arena_when_memory_low_ = false;
+#endif
   std::shared_ptr<ONNXInferenceLimiter> inference_limiter_;
   Ort::Env env_;
   Ort::AllocatorWithDefaultOptions allocator_;

@@ -23,7 +23,7 @@
 #ifdef COLMAP_COREML_ENABLED
 #include <coreml_provider_factory.h>
 #endif
-#ifdef COLMAP_ONNX_ENABLED
+#if defined(COLMAP_ONNX_ENABLED) && defined(COLMAP_CUDA_ENABLED)
 #include <onnxruntime_run_options_config_keys.h>
 #endif
 
@@ -254,8 +254,13 @@ ONNXModel::ONNXModel(const std::string& model_path,
                      const bool allow_session_replicas,
                      const bool shrink_arena_when_memory_low)
     : allow_session_replicas_(allow_session_replicas),
+#ifdef COLMAP_CUDA_ENABLED
       shrink_arena_when_memory_low_(shrink_arena_when_memory_low),
+#endif
       inference_limiter_(std::move(inference_limiter)) {
+#ifndef COLMAP_CUDA_ENABLED
+  (void)shrink_arena_when_memory_low;
+#endif
   {
     static std::mutex download_mutex;
     const std::lock_guard<std::mutex> lock(download_mutex);
