@@ -37,9 +37,12 @@ FeatureDescriptorsData FeatureDescriptorsToUnsignedByte(
                                                    descriptors.cols());
   for (Eigen::Index r = 0; r < descriptors.rows(); ++r) {
     for (Eigen::Index c = 0; c < descriptors.cols(); ++c) {
-      const float scaled_value = std::round(512.0f * descriptors(r, c));
+      // Rounding before an unsigned cast only needs an offset and saturation.
+      // Add in double so values just below a half-integer do not round up.
+      const double scaled_value =
+          static_cast<double>(512.0f * descriptors(r, c)) + 0.5;
       descriptors_unsigned_byte(r, c) =
-          TruncateCast<float, uint8_t>(scaled_value);
+          TruncateCast<double, uint8_t>(scaled_value);
     }
   }
   return descriptors_unsigned_byte;
