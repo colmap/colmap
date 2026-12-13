@@ -172,53 +172,33 @@ void FeatureMatcherWorker::MatchPair(FeatureMatcher& matcher,
              !cache_->ExistsKeypoints(data.image_id2)) {
     return;
   }
-  const auto descriptors = [this, uses_descriptors](image_t image_id) {
-    return uses_descriptors ? cache_->GetDescriptors(image_id) : nullptr;
-  };
 
   const auto& camera1 =
       cache_->GetCamera(cache_->GetImage(data.image_id1).CameraId());
   const auto& camera2 =
       cache_->GetCamera(cache_->GetImage(data.image_id2).CameraId());
 
+  const auto make_image = [this, uses_descriptors](image_t image_id,
+                                                   const Camera& camera) {
+    return FeatureMatcher::Image{
+        image_id,
+        &camera,
+        cache_->GetKeypoints(image_id),
+        uses_descriptors ? cache_->GetDescriptors(image_id) : nullptr,
+        cache_->FindImagePosePriorOrNull(image_id),
+        cache_->GetImage(image_id).Name(),
+    };
+  };
+
   if (matching_options_.guided_matching) {
     matcher.MatchGuided(geometry_options_.ransac_options.max_error,
-                        {
-                            data.image_id1,
-                            &camera1,
-                            cache_->GetKeypoints(data.image_id1),
-                            descriptors(data.image_id1),
-                            cache_->FindImagePosePriorOrNull(data.image_id1),
-                            cache_->GetImage(data.image_id1).Name(),
-                        },
-                        {
-                            data.image_id2,
-                            &camera2,
-                            cache_->GetKeypoints(data.image_id2),
-                            descriptors(data.image_id2),
-                            cache_->FindImagePosePriorOrNull(data.image_id2),
-                            cache_->GetImage(data.image_id2).Name(),
-                        },
+                        make_image(data.image_id1, camera1),
+                        make_image(data.image_id2, camera2),
                         &data.two_view_geometry);
   } else {
-    matcher.Match(
-        {
-            data.image_id1,
-            &camera1,
-            cache_->GetKeypoints(data.image_id1),
-            descriptors(data.image_id1),
-            cache_->FindImagePosePriorOrNull(data.image_id1),
-            cache_->GetImage(data.image_id1).Name(),
-        },
-        {
-            data.image_id2,
-            &camera2,
-            cache_->GetKeypoints(data.image_id2),
-            descriptors(data.image_id2),
-            cache_->FindImagePosePriorOrNull(data.image_id2),
-            cache_->GetImage(data.image_id2).Name(),
-        },
-        &data.matches);
+    matcher.Match(make_image(data.image_id1, camera1),
+                  make_image(data.image_id2, camera2),
+                  &data.matches);
   }
 }
 
