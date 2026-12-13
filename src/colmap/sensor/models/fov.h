@@ -33,6 +33,36 @@ struct FOVCameraModel
     return {focal_length, focal_length, width / 2.0, height / 2.0, 1e-2};
   }
 
+ private:
+  template <typename T>
+  static inline bool ImgFromCamImpl(const T* params,
+                                    const T& u,
+                                    const T& v,
+                                    const T& w,
+                                    T* x,
+                                    T* y,
+                                    const bool check_cheirality,
+                                    const T* tan_half_omega) {
+    if (!HasProjectableDepth(w, check_cheirality)) {
+      return false;
+    }
+
+    const T f1 = params[0];
+    const T f2 = params[1];
+    const T c1 = params[2];
+    const T c2 = params[3];
+
+    // Distortion
+    DistortionImpl(&params[4], u / w, v / w, x, y, tan_half_omega);
+
+    // Transform to image coordinates
+    *x = f1 * *x + c1;
+    *y = f2 * *y + c2;
+
+    return true;
+  }
+
+ public:
   template <typename T>
   static inline bool ImgFromCam(const T* params,
                                 const T& u,
@@ -41,14 +71,7 @@ struct FOVCameraModel
                                 T* x,
                                 T* y,
                                 const bool check_cheirality = true) {
-    return ImgFromCamImpl(params,
-                          u,
-                          v,
-                          w,
-                          x,
-                          y,
-                          check_cheirality,
-                          static_cast<const T*>(nullptr));
+    return ImgFromCamImpl<T>(params, u, v, w, x, y, check_cheirality, nullptr);
   }
 
   // Prepare repeated scalar projections without changing the camera model.
@@ -98,75 +121,10 @@ struct FOVCameraModel
   template <typename T>
   static inline void Distortion(
       const T* extra_params, const T& u, const T& v, T* du, T* dv) {
-    DistortionImpl(extra_params, u, v, du, dv, static_cast<const T*>(nullptr));
-  }
-
-  template <typename T>
-  static inline void Undistortion(
-      const T* extra_params, const T u, const T v, T* du, T* dv) {
-    T omega = extra_params[0];
-
-    // Chosen arbitrarily.
-    const T kEpsilon = T(1e-4);
-
-    const T radius2 = u * u + v * v;
-    const T omega2 = omega * omega;
-
-    T factor;
-    if (omega2 < kEpsilon) {
-      // Derivation of this case with Matlab:
-      // syms radius omega;
-      // factor(radius) = tan(radius * omega) / ...
-      //                  (radius * 2*tan(omega/2));
-      // simplify(taylor(factor, omega, 'order', 3))
-      factor = (omega2 * radius2) / T(3) - omega2 / T(12) + T(1);
-    } else if (radius2 < kEpsilon) {
-      // Derivation of this case with Matlab:
-      // syms radius omega;
-      // factor(radius) = tan(radius * omega) / ...
-      //                  (radius * 2*tan(omega/2));
-      // simplify(taylor(factor, radius, 'order', 3))
-      factor = (omega * (omega * omega * radius2 + T(3))) /
-               (T(6) * ceres::tan(omega / T(2)));
-    } else {
-      const T radius = ceres::sqrt(radius2);
-      const T numerator = ceres::tan(radius * omega);
-      factor = numerator / (radius * T(2) * ceres::tan(omega / T(2)));
-    }
-
-    *du = u * factor;
-    *dv = v * factor;
+    DistortionImpl<T>(extra_params, u, v, du, dv, nullptr);
   }
 
  private:
-  template <typename T>
-  static inline bool ImgFromCamImpl(const T* params,
-                                    const T& u,
-                                    const T& v,
-                                    const T& w,
-                                    T* x,
-                                    T* y,
-                                    const bool check_cheirality,
-                                    const T* tan_half_omega) {
-    if (!HasProjectableDepth(w, check_cheirality)) {
-      return false;
-    }
-
-    const T f1 = params[0];
-    const T f2 = params[1];
-    const T c1 = params[2];
-    const T c2 = params[3];
-
-    // Distortion
-    DistortionImpl(&params[4], u / w, v / w, x, y, tan_half_omega);
-
-    // Transform to image coordinates
-    *x = f1 * *x + c1;
-    *y = f2 * *y + c2;
-
-    return true;
-  }
-
   template <typename T>
   static inline void DistortionImpl(const T* extra_params,
                                     const T& u,
@@ -209,6 +167,44 @@ struct FOVCameraModel
                                    : ceres::tan(omega / T(2));
       const T numerator = ceres::atan(radius * T(2) * tan_half_omega);
       factor = numerator / (radius * omega);
+    }
+
+    *du = u * factor;
+    *dv = v * factor;
+  }
+
+ public:
+  template <typename T>
+  static inline void Undistortion(
+      const T* extra_params, const T u, const T v, T* du, T* dv) {
+    T omega = extra_params[0];
+
+    // Chosen arbitrarily.
+    const T kEpsilon = T(1e-4);
+
+    const T radius2 = u * u + v * v;
+    const T omega2 = omega * omega;
+
+    T factor;
+    if (omega2 < kEpsilon) {
+      // Derivation of this case with Matlab:
+      // syms radius omega;
+      // factor(radius) = tan(radius * omega) / ...
+      //                  (radius * 2*tan(omega/2));
+      // simplify(taylor(factor, omega, 'order', 3))
+      factor = (omega2 * radius2) / T(3) - omega2 / T(12) + T(1);
+    } else if (radius2 < kEpsilon) {
+      // Derivation of this case with Matlab:
+      // syms radius omega;
+      // factor(radius) = tan(radius * omega) / ...
+      //                  (radius * 2*tan(omega/2));
+      // simplify(taylor(factor, radius, 'order', 3))
+      factor = (omega * (omega * omega * radius2 + T(3))) /
+               (T(6) * ceres::tan(omega / T(2)));
+    } else {
+      const T radius = ceres::sqrt(radius2);
+      const T numerator = ceres::tan(radius * omega);
+      factor = numerator / (radius * T(2) * ceres::tan(omega / T(2)));
     }
 
     *du = u * factor;
