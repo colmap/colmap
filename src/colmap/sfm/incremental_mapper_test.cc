@@ -211,7 +211,8 @@ TEST(IncrementalMapper, RegisterInitialPairPerFrame) {
     const Frame& frame2 =
         gt_reconstruction.Frame(frame_ids[same_frame ? 0 : 1]);
     const image_t image_id1 = frame1.ImageIds().begin()->id;
-    auto image_id2_it = frame2.ImageIds().begin();
+    const auto image_ids2 = frame2.ImageIds();
+    auto image_id2_it = image_ids2.begin();
     if (same_frame) {
       ++image_id2_it;
     }
