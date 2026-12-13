@@ -48,6 +48,10 @@ class Workspace {
 
   inline const Model& GetModel() const { return model_; }
 
+  // Release an eagerly loaded image after readers have joined and no later
+  // traversal can reach it. Keep the model and paths available for Load.
+  void ReleaseEagerImageInputs(int image_idx);
+
   // Borrowed references require the caller to prevent eviction, reload and
   // workspace destruction through the last access. Use leases for reads that
   // can overlap cache eviction.

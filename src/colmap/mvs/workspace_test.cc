@@ -11,6 +11,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -19,7 +20,7 @@ namespace colmap {
 namespace mvs {
 namespace {
 
-class WorkspaceFixture : public ::testing::Test {
+class WorkspaceTest : public ::testing::Test {
  protected:
   void SetUp() override {
     temp_dir_ = CreateTestDir();
@@ -69,11 +70,25 @@ class WorkspaceFixture : public ::testing::Test {
 };
 
 class ParameterizedWorkspaceTests
-    : public WorkspaceFixture,
+    : public WorkspaceTest,
       public ::testing::WithParamInterface<std::function<
           std::unique_ptr<Workspace>(const Workspace::Options&)>> {};
 
-TEST_F(WorkspaceFixture, CacheHandlesSurviveReplacement) {
+TEST_F(WorkspaceTest, ReleaseEagerInputsAllowsReload) {
+  Workspace workspace(GetOptions());
+  workspace.Load({image_name_});
+  workspace.ReleaseEagerImageInputs(0);
+  EXPECT_THROW(workspace.GetBitmap(0), std::invalid_argument);
+  EXPECT_THROW(workspace.GetDepthMap(0), std::invalid_argument);
+  EXPECT_THROW(workspace.GetNormalMap(0), std::invalid_argument);
+
+  workspace.Load({image_name_});
+  EXPECT_FALSE(workspace.GetBitmap(0).IsEmpty());
+  EXPECT_GT(workspace.GetDepthMap(0).GetNumBytes(), 0);
+  EXPECT_GT(workspace.GetNormalMap(0).GetNumBytes(), 0);
+}
+
+TEST_F(WorkspaceTest, CacheHandlesSurviveReplacement) {
   CachedWorkspace workspace(GetOptions());
   const auto bitmap = workspace.GetBitmapLease(0);
   const auto depth = workspace.GetDepthMapLease(0);
