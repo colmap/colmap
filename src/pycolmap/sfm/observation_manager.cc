@@ -107,15 +107,22 @@ void BindObservationManager(py::module& m) {
            "point3D_ids"_a,
            "Find points with insufficient triangulation angle in degrees over "
            "the explicit point-ID domain without modifying the reconstruction.")
-      .def("filter_points3D_with_large_reprojection_error",
-           &ObservationManager::FilterPoints3DWithLargeReprojectionError,
-           "max_error"_a,
-           "point3D_ids"_a,
-           "error_type"_a = ReprojectionErrorType::PIXEL,
-           "Filter observations with large reprojection error. For PIXEL and "
-           "NORMALIZED, max_error is the reprojection error; for ANGULAR, it "
-           "is the angular error in degrees. Return the number of filtered "
-           "observations.")
+      .def(
+          "filter_points3D_with_large_reprojection_error",
+          [](ObservationManager& self,
+             double max_error,
+             const FlatHashSet<point3D_t>& point3D_ids,
+             ReprojectionErrorType error_type) {
+            return self.FilterPoints3DWithLargeReprojectionError(
+                max_error, point3D_ids, error_type);
+          },
+          "max_error"_a,
+          "point3D_ids"_a,
+          "error_type"_a = ReprojectionErrorType::PIXEL,
+          "Filter observations with large reprojection error. For PIXEL and "
+          "NORMALIZED, max_error is the reprojection error; for ANGULAR, it "
+          "is the angular error in degrees. Return the number of filtered "
+          "observations.")
       .def("filter_points3D_with_small_triangulation_angle",
            &ObservationManager::FilterPoints3DWithSmallTriangulationAngle,
            "min_tri_angle"_a,

@@ -63,8 +63,8 @@ void BindGlobalMapper(py::module& m) {
                        &Opts::retriangulation_num_inner_iterations)
         .def_readwrite("retriangulation_max_refinement_change",
                        &Opts::retriangulation_max_refinement_change)
-        .def_readwrite("retriangulation_max_angular_reproj_error_deg",
-                       &Opts::retriangulation_max_angular_reproj_error_deg)
+        .def_readwrite("retriangulation_filter_max_reproj_error",
+                       &Opts::retriangulation_filter_max_reproj_error)
         .def_readwrite("ba_skip_fixed_rotation_stage",
                        &Opts::ba_skip_fixed_rotation_stage)
         .def_readwrite("ba_skip_joint_optimization_stage",

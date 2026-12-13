@@ -86,6 +86,7 @@ class DatabaseCache {
   inline const NodeHashMap<frame_t, class Frame>& Frames() const;
   inline const NodeHashMap<image_t, class Image>& Images() const;
   inline const std::vector<struct PosePrior>& PosePriors() const;
+  inline const FlatHashMap<image_t, double>& MedianKeypointScales() const;
 
   // Check whether specific object exists.
   inline bool ExistsRig(rig_t rig_id) const;
@@ -106,6 +107,7 @@ class DatabaseCache {
   NodeHashMap<camera_t, struct Camera> cameras_;
   NodeHashMap<frame_t, class Frame> frames_;
   NodeHashMap<image_t, class Image> images_;
+  FlatHashMap<image_t, double> median_keypoint_scales_;
   std::vector<struct PosePrior> pose_priors_;
   std::shared_ptr<class CorrespondenceGraph> correspondence_graph_;
 };
@@ -172,6 +174,11 @@ const NodeHashMap<image_t, class Image>& DatabaseCache::Images() const {
 
 const std::vector<struct PosePrior>& DatabaseCache::PosePriors() const {
   return pose_priors_;
+}
+
+const FlatHashMap<image_t, double>& DatabaseCache::MedianKeypointScales()
+    const {
+  return median_keypoint_scales_;
 }
 
 bool DatabaseCache::ExistsRig(const rig_t rig_id) const {

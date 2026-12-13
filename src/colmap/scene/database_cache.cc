@@ -3,11 +3,13 @@
 #include "colmap/scene/database_cache.h"
 
 #include "colmap/geometry/pose_prior.h"
+#include "colmap/math/math.h"
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/string.h"
 #include "colmap/util/timer.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace colmap {
 namespace {
@@ -46,6 +48,7 @@ void DatabaseCache::Load(const Database& database, const Options& options) {
   cameras_.clear();
   frames_.clear();
   images_.clear();
+  median_keypoint_scales_.clear();
 
   const bool has_rigs = database.NumRigs() > 0;
   const bool has_frames = database.NumFrames() > 0;
@@ -226,14 +229,27 @@ void DatabaseCache::Load(const Database& database, const Options& options) {
     // are loaded so that their keypoints are populated (e.g., for
     // triangulation on an existing reconstruction).
     images_.reserve(load_frame_ids.size());
+    median_keypoint_scales_.reserve(load_frame_ids.size());
+    std::vector<float> scales;
     for (auto& image : images) {
       if (load_frame_ids.count(image.FrameId()) == 0) {
         continue;
       }
 
       const image_t image_id = image.ImageId();
-      image.SetPoints2D(
-          FeatureKeypointsToPointsVector(database.ReadKeypoints(image_id)));
+      const FeatureKeypoints keypoints = database.ReadKeypoints(image_id);
+      scales.clear();
+      scales.reserve(keypoints.size());
+      for (const auto& keypoint : keypoints) {
+        const float scale = keypoint.ComputeScale();
+        if (std::isfinite(scale) && scale > 0.0f) {
+          scales.push_back(scale);
+        }
+      }
+      if (!scales.empty()) {
+        median_keypoint_scales_.emplace(image_id, Median(scales));
+      }
+      image.SetPoints2D(FeatureKeypointsToPointsVector(keypoints));
       images_.emplace(image_id, std::move(image));
     }
 
@@ -375,6 +391,10 @@ std::shared_ptr<DatabaseCache> DatabaseCache::CreateFromCache(
   for (const auto& [image_id, image] : database_cache.Images()) {
     if (filtered_frame_ids.count(image.FrameId()) > 0) {
       cache->images_.emplace(image_id, image);
+      if (const auto it = database_cache.median_keypoint_scales_.find(image_id);
+          it != database_cache.median_keypoint_scales_.end()) {
+        cache->median_keypoint_scales_.emplace(image_id, it->second);
+      }
       filtered_camera_ids.insert(image.CameraId());
     }
   }

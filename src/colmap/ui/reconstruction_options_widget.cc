@@ -403,12 +403,12 @@ class GlobalMapperTriangulationOptionsWidget : public OptionsWidget {
                     1.0,
                     1e-4,
                     6);
-    AddOptionDouble(&mapper.retriangulation_max_angular_reproj_error_deg,
-                    "max_angular_reproj_error [deg]",
-                    1e-4,
-                    180.0,
-                    0.05,
-                    4);
+    AddOptionDouble(&mapper.retriangulation_filter_max_reproj_error,
+                    "filter_max_reproj_error [px]",
+                    0.01,
+                    1e7,
+                    0.5,
+                    2);
     AddOptionDouble(&retriangulation.complete_max_reproj_error,
                     "complete_max_reproj_error [px]");
     AddOptionDouble(&retriangulation.merge_max_reproj_error,

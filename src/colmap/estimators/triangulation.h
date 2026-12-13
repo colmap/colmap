@@ -40,6 +40,8 @@ class TriangulationEstimator {
     // omnidirectional (EQUIRECTANGULAR) back-hemisphere rays that the 2D
     // normalized representation cannot encode.
     Eigen::Vector3d cam_ray = Eigen::Vector3d::Zero();
+    // Observation noise scale in pixels used to normalize REPROJECTION_ERROR.
+    double scale = 1.0;
   };
 
   struct PoseData {
@@ -121,11 +123,16 @@ struct EstimateTriangulationOptions {
 // Robustly estimate 3D point from observations in multiple views using RANSAC
 // and a subsequent non-linear refinement using all inliers. Returns true
 // if the estimated number of inliers has more than two views.
+//
+// If scales is non-null, options.residual_type must be REPROJECTION_ERROR and
+// scales must contain one positive finite scale (in pixels) per observation,
+// dividing each squared reprojection error by scale^2.
 bool EstimateTriangulation(const EstimateTriangulationOptions& options,
                            const std::vector<Eigen::Vector2d>& points,
                            const std::vector<Rigid3d>& cams_from_world,
                            const std::vector<Camera const*>& cameras,
                            std::vector<char>* inlier_mask,
-                           Eigen::Vector3d* xyz);
+                           Eigen::Vector3d* xyz,
+                           const std::vector<double>* scales = nullptr);
 
 }  // namespace colmap

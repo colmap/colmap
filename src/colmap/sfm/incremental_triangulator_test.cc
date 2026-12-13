@@ -6,6 +6,8 @@
 #include "colmap/scene/database_sqlite.h"
 #include "colmap/scene/synthetic.h"
 
+#include <limits>
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -322,6 +324,97 @@ TEST(IncrementalTriangulator, Retriangulate) {
   EXPECT_EQ(num_tris,
             synthetic_options.num_points3D * reconstruction.NumRegImages());
   EXPECT_EQ(reconstruction.NumPoints3D(), synthetic_options.num_points3D);
+}
+
+TEST(IncrementalTriangulator, KeypointScales) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+
+  Reconstruction reconstruction;
+  SyntheticDatasetOptions synthetic_options;
+  synthetic_options.num_rigs = 1;
+  synthetic_options.num_cameras_per_rig = 1;
+  synthetic_options.num_frames_per_rig = 6;
+  synthetic_options.num_points3D = 1;
+  SynthesizeDataset(synthetic_options, &reconstruction, database.get());
+
+  auto cache = DatabaseCache::Create(*database, DatabaseCache::Options());
+
+  const point3D_t point3D_id = reconstruction.Points3D().begin()->first;
+  const TrackElement removed_el =
+      reconstruction.Point3D(point3D_id).track.Element(0);
+  reconstruction.DeleteObservation(removed_el.image_id, removed_el.point2D_idx);
+  // Perturb observation by 15px: exceeds default 4px threshold (even after
+  // multi-view refit), but passes when the image's keypoint scale is 5.0
+  // (effective threshold 20px).
+  reconstruction.Image(removed_el.image_id)
+      .Point2D(removed_el.point2D_idx)
+      .xy.x() += 15.0;
+
+  IncrementalTriangulator::Options options;
+  options.complete_max_reproj_error = 4.0;
+  options.random_seed = 0;
+
+  IncrementalTriangulator unscaled(cache->CorrespondenceGraph(),
+                                   reconstruction);
+  EXPECT_EQ(unscaled.CompleteTracks(options, {point3D_id}), 0);
+
+  const FlatHashMap<image_t, double> scales = {{removed_el.image_id, 5.0}};
+  IncrementalTriangulator scaled(
+      cache->CorrespondenceGraph(), reconstruction, nullptr, &scales);
+  EXPECT_EQ(scaled.CompleteTracks(options, {point3D_id}), 1);
+  EXPECT_TRUE(reconstruction.Image(removed_el.image_id)
+                  .Point2D(removed_el.point2D_idx)
+                  .HasPoint3D());
+
+  // Also verify scale-normalized RANSAC triangulation in CompleteImage.
+  DeleteAllPoints3D(reconstruction);
+  {
+    IncrementalTriangulator triangulator(cache->CorrespondenceGraph(),
+                                         reconstruction);
+    EXPECT_EQ(triangulator.CompleteImage(options, removed_el.image_id), 5);
+    EXPECT_FALSE(reconstruction.Image(removed_el.image_id)
+                     .Point2D(removed_el.point2D_idx)
+                     .HasPoint3D());
+  }
+
+  DeleteAllPoints3D(reconstruction);
+  {
+    IncrementalTriangulator triangulator(
+        cache->CorrespondenceGraph(), reconstruction, nullptr, &scales);
+    EXPECT_EQ(triangulator.CompleteImage(options, removed_el.image_id), 6);
+    EXPECT_TRUE(reconstruction.Image(removed_el.image_id)
+                    .Point2D(removed_el.point2D_idx)
+                    .HasPoint3D());
+  }
+
+  // Also verify scale-adaptive MergeTracks.
+  const point3D_t split_id = reconstruction.Points3D().begin()->first;
+  SplitPoint3D(reconstruction, split_id);
+  ASSERT_EQ(reconstruction.NumPoints3D(), 2);
+  options.merge_max_reproj_error = 4.0;
+  {
+    IncrementalTriangulator triangulator(cache->CorrespondenceGraph(),
+                                         reconstruction);
+    EXPECT_EQ(triangulator.MergeAllTracks(options), 0);
+    EXPECT_EQ(reconstruction.NumPoints3D(), 2);
+  }
+  {
+    IncrementalTriangulator triangulator(
+        cache->CorrespondenceGraph(), reconstruction, nullptr, &scales);
+    EXPECT_EQ(triangulator.MergeAllTracks(options), 6);
+    EXPECT_EQ(reconstruction.NumPoints3D(), 1);
+  }
+
+  // Invalid scale entries throw upfront in constructor.
+  for (const double bad_scale :
+       {0.0, -1.0, std::numeric_limits<double>::quiet_NaN()}) {
+    const FlatHashMap<image_t, double> bad_scales = {
+        {removed_el.image_id, bad_scale}};
+    EXPECT_THROW(
+        IncrementalTriangulator(
+            cache->CorrespondenceGraph(), reconstruction, nullptr, &bad_scales),
+        std::invalid_argument);
+  }
 }
 
 }  // namespace

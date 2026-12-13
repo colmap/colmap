@@ -532,5 +532,50 @@ TEST(DatabaseCache, ConvertMixedGravityAndGPSPosePriorsToENU) {
   EXPECT_EQ(cache->PosePriors()[1].position, Eigen::Vector3d::Zero());
 }
 
+TEST(DatabaseCache, MedianKeypointScales) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const Camera camera = Camera::CreateFromModelId(
+      kInvalidCameraId, SimplePinholeCameraModel::model_id, 1, 1, 1);
+  const camera_t camera_id = database->WriteCamera(camera);
+
+  Image image1;
+  image1.SetName("image1");
+  image1.SetCameraId(camera_id);
+  const image_t image_id1 = database->WriteImage(image1);
+  database->WriteKeypoints(image_id1,
+                           FeatureKeypoints{FeatureKeypoint(0, 0, 1.0f, 0.0f),
+                                            FeatureKeypoint(1, 0, 4.0f, 0.0f),
+                                            FeatureKeypoint(2, 0, 2.0f, 0.0f),
+                                            FeatureKeypoint(3, 0, 0.0f, 0.0f)});
+
+  Image image2;
+  image2.SetName("image2");
+  image2.SetCameraId(camera_id);
+  const image_t image_id2 = database->WriteImage(image2);
+  database->WriteKeypoints(image_id2,
+                           FeatureKeypoints{FeatureKeypoint(0, 0, 2.0f, 0.0f),
+                                            FeatureKeypoint(1, 0, 6.0f, 0.0f)});
+
+  Image image3;
+  image3.SetName("image3");
+  image3.SetCameraId(camera_id);
+  const image_t image_id3 = database->WriteImage(image3);
+
+  DatabaseCache::Options options;
+  options.load_all_images = true;
+  const auto cache = DatabaseCache::Create(*database, options);
+  ASSERT_EQ(cache->MedianKeypointScales().size(), 2);
+  EXPECT_DOUBLE_EQ(cache->MedianKeypointScales().at(image_id1), 2.0);
+  EXPECT_DOUBLE_EQ(cache->MedianKeypointScales().at(image_id2), 4.0);
+  EXPECT_EQ(cache->MedianKeypointScales().count(image_id3), 0);
+
+  DatabaseCache::Options filter_options;
+  filter_options.load_all_images = true;
+  filter_options.image_names = {"image1"};
+  const auto filtered = DatabaseCache::CreateFromCache(*cache, filter_options);
+  ASSERT_EQ(filtered->MedianKeypointScales().size(), 1);
+  EXPECT_DOUBLE_EQ(filtered->MedianKeypointScales().at(image_id1), 2.0);
+}
+
 }  // namespace
 }  // namespace colmap

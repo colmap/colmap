@@ -456,14 +456,14 @@ bool GlobalMapper::IterativeBundleAdjustment(
 bool GlobalMapper::IterativeRetriangulateAndRefine(
     const IncrementalTriangulator::Options& options,
     const BundleAdjustmentOptions& ba_options,
-    double max_angular_reproj_error_deg,
+    double filter_max_reproj_error,
     double min_tri_angle_deg,
     int num_iterations,
     int num_inner_iterations,
     double max_refinement_change,
     const std::function<bool()>& on_progress) {
   THROW_CHECK_NOTNULL(reconstruction_);
-  THROW_CHECK_GT(max_angular_reproj_error_deg, 0.0);
+  THROW_CHECK_GT(filter_max_reproj_error, 0.0);
   THROW_CHECK_GE(min_tri_angle_deg, 0.0);
   THROW_CHECK_GE(num_iterations, 0);
   THROW_CHECK_GT(num_inner_iterations, 0);
@@ -478,6 +478,9 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
     return false;
   }
 
+  const FlatHashMap<image_t, double>* keypoint_scales =
+      &database_cache_->MedianKeypointScales();
+
   for (int outer_iter = 0; outer_iter < num_iterations; ++outer_iter) {
     // Delete all existing 3D points and re-establish tracks at the current
     // camera poses and intrinsics without reloading the database cache.
@@ -487,8 +490,10 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
 
     auto obs_manager = std::make_shared<ObservationManager>(
         *reconstruction_, database_cache_->CorrespondenceGraph());
-    IncrementalTriangulator triangulator(
-        database_cache_->CorrespondenceGraph(), *reconstruction_, obs_manager);
+    IncrementalTriangulator triangulator(database_cache_->CorrespondenceGraph(),
+                                         *reconstruction_,
+                                         obs_manager,
+                                         keypoint_scales);
 
     for (const image_t image_id : reg_image_ids) {
       triangulator.TriangulateImage(options, image_id);
@@ -512,14 +517,15 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
       size_t num_changed_observations =
           triangulator.CompleteAllTracks(options) +
           triangulator.MergeAllTracks(options);
-      // Filter with scale-invariant angular reprojection error so the threshold
-      // transfers consistently across image resolutions and camera models.
+      // Scale pixel thresholds by each image's median keypoint scale so
+      // filtering adapts across extraction resolutions and feature scales.
       const FlatHashSet<point3D_t> point3D_ids = reconstruction_->Point3DIds();
       num_changed_observations +=
           obs_manager->FilterPoints3DWithLargeReprojectionError(
-              max_angular_reproj_error_deg,
+              filter_max_reproj_error,
               point3D_ids,
-              ReprojectionErrorType::ANGULAR);
+              ReprojectionErrorType::PIXEL,
+              keypoint_scales);
       num_changed_observations +=
           obs_manager->FilterPoints3DWithSmallTriangulationAngle(
               min_tri_angle_deg, point3D_ids);
@@ -649,7 +655,7 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     if (!IterativeRetriangulateAndRefine(
             options.Retriangulation(),
             options.BundleAdjustment(),
-            options.retriangulation_max_angular_reproj_error_deg,
+            options.retriangulation_filter_max_reproj_error,
             options.min_tri_angle_deg,
             options.retriangulation_num_iterations,
             options.retriangulation_num_inner_iterations,

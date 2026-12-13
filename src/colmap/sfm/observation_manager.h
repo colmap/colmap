@@ -115,12 +115,15 @@ class ObservationManager {
   //                        is the angular error in degrees.
   // @param point3D_ids     The points to be filtered.
   // @param error_type      Type of error metric to use.
+  // @param keypoint_scales Optional per-image scale factors (in pixels) that
+  //                        multiply max_error when error_type is PIXEL.
   //
   // @return                The number of filtered observations.
   size_t FilterPoints3DWithLargeReprojectionError(
       double max_error,
       const FlatHashSet<point3D_t>& point3D_ids,
-      ReprojectionErrorType error_type = ReprojectionErrorType::PIXEL);
+      ReprojectionErrorType error_type = ReprojectionErrorType::PIXEL,
+      const FlatHashMap<image_t, double>* keypoint_scales = nullptr);
 
   // Find frames that should be filtered due to having no observations or
   // bogus camera parameters, without de-registering them. Pass them to

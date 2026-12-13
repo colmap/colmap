@@ -55,12 +55,13 @@ struct GlobalMapperOptions {
     }
     return options;
   }();
-  // Keep wide pixel completion/merge thresholds so high-resolution cameras can
-  // complete tracks before scale-invariant angular filtering removes outliers.
+  // Reprojection error thresholds are multiplied by each image's median
+  // keypoint scale (pixels at unit scale), adapting across extraction
+  // resolutions and feature scales.
   IncrementalTriangulator::Options retriangulation = [] {
     IncrementalTriangulator::Options opts;
-    opts.complete_max_reproj_error = 15.0;
-    opts.merge_max_reproj_error = 15.0;
+    opts.complete_max_reproj_error = 2.0;
+    opts.merge_max_reproj_error = 2.0;
     opts.min_angle = 1.0;
     return opts;
   }();
@@ -93,11 +94,11 @@ struct GlobalMapperOptions {
 
   // Control the iterative retriangulation and refinement loop (outer rounds of
   // fresh triangulation interleaved with inner loops of bundle adjustment,
-  // track completion/merging, and angular outlier filtering).
+  // track completion/merging, and adaptive keypoint-scale outlier filtering).
   int retriangulation_num_iterations = 3;
   int retriangulation_num_inner_iterations = 5;
   double retriangulation_max_refinement_change = 1e-3;
-  double retriangulation_max_angular_reproj_error_deg = 0.25;
+  double retriangulation_filter_max_reproj_error = 2.0;
 
   // Whether to skip the fixed-rotation stage in bundle adjustment.
   // By default, BA runs in two stages: first with fixed rotations (position
@@ -176,7 +177,7 @@ class GlobalMapper {
   bool IterativeRetriangulateAndRefine(
       const IncrementalTriangulator::Options& options,
       const BundleAdjustmentOptions& ba_options,
-      double max_angular_reproj_error_deg,
+      double filter_max_reproj_error,
       double min_tri_angle_deg,
       int num_iterations,
       int num_inner_iterations,

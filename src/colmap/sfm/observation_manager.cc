@@ -11,6 +11,7 @@
 #include "colmap/util/logging.h"
 
 #include <cassert>
+#include <cmath>
 #include <limits>
 
 namespace colmap {
@@ -484,7 +485,14 @@ bool ObservationManager::HasPoint3DSufficientTriangulationAngle(
 size_t ObservationManager::FilterPoints3DWithLargeReprojectionError(
     const double max_error,
     const FlatHashSet<point3D_t>& point3D_ids,
-    const ReprojectionErrorType error_type) {
+    const ReprojectionErrorType error_type,
+    const FlatHashMap<image_t, double>* keypoint_scales) {
+  if (keypoint_scales != nullptr) {
+    THROW_CHECK(error_type == ReprojectionErrorType::PIXEL);
+    for (const auto& [image_id, scale] : *keypoint_scales) {
+      THROW_CHECK(std::isfinite(scale) && scale > 0.0);
+    }
+  }
   size_t num_filtered_observations = 0;
 
   for (const auto point3D_id : point3D_ids) {
@@ -550,7 +558,15 @@ size_t ObservationManager::FilterPoints3DWithLargeReprojectionError(
           break;
       }
 
-      if (observation_error > max_error) {
+      double obs_max_error = max_error;
+      if (keypoint_scales != nullptr) {
+        if (const auto it = keypoint_scales->find(track_el.image_id);
+            it != keypoint_scales->end()) {
+          obs_max_error *= it->second;
+        }
+      }
+
+      if (observation_error > obs_max_error) {
         track_els_to_delete.push_back(track_el);
       } else {
         error_sum += observation_error;

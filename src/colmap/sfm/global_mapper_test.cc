@@ -212,5 +212,61 @@ TEST(GlobalMapperOptions, RefineSensorFromRigPropagatesToSubOptions) {
   EXPECT_FALSE(options.BundleAdjustment().refine_sensor_from_rig);
 }
 
+TEST(GlobalMapper, RetriangulationUsesMedianKeypointScales) {
+  SetPRNGSeed(0);
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_options;
+  synthetic_options.num_rigs = 1;
+  synthetic_options.num_cameras_per_rig = 1;
+  synthetic_options.num_frames_per_rig = 5;
+  synthetic_options.num_points3D = 30;
+  SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+  SyntheticNoiseOptions noise_options;
+  noise_options.point2D_stddev = 3.0;
+  SynthesizeNoise(noise_options, &gt_reconstruction, database.get());
+
+  GlobalMapperOptions options;
+  options.random_seed = 0;
+  options.retriangulation.complete_max_reproj_error = 1.0;
+  options.retriangulation.merge_max_reproj_error = 1.0;
+  options.retriangulation_filter_max_reproj_error = 1.0;
+  options.retriangulation_num_iterations = 1;
+  options.retriangulation_num_inner_iterations = 1;
+
+  auto run_retriangulate = [&](const Database& db) {
+    const auto cache = CreateDatabaseCache(db);
+    auto reconstruction = std::make_shared<Reconstruction>(gt_reconstruction);
+    GlobalMapper mapper(cache);
+    mapper.BeginReconstruction(reconstruction);
+    EXPECT_TRUE(mapper.IterativeRetriangulateAndRefine(
+        options.Retriangulation(),
+        options.BundleAdjustment(),
+        options.retriangulation_filter_max_reproj_error,
+        options.min_tri_angle_deg,
+        options.retriangulation_num_iterations,
+        options.retriangulation_num_inner_iterations,
+        options.retriangulation_max_refinement_change));
+    return reconstruction->ComputeNumObservations();
+  };
+
+  // Unit-scale keypoints (1.0) with 3px noise and 1.0 threshold filter heavily.
+  const size_t num_obs_unit_scale = run_retriangulate(*database);
+
+  // Rewrite keypoints with affine scale 10.0 (effective threshold 10px).
+  for (const auto& image : database->ReadAllImages()) {
+    FeatureKeypoints keypoints = database->ReadKeypoints(image.ImageId());
+    for (auto& kp : keypoints) {
+      kp.a11 = 10.0f;
+      kp.a12 = 0.0f;
+      kp.a21 = 0.0f;
+      kp.a22 = 10.0f;
+    }
+    database->UpdateKeypoints(image.ImageId(), keypoints);
+  }
+  const size_t num_obs_large_scale = run_retriangulate(*database);
+  EXPECT_GT(num_obs_large_scale, num_obs_unit_scale);
+}
+
 }  // namespace
 }  // namespace colmap

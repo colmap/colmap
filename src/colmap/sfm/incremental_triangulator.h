@@ -63,12 +63,14 @@ class IncrementalTriangulator {
     bool Check() const;
   };
 
-  // Create new incremental triangulator. Note that both the correspondence
-  // graph and the reconstruction objects must live as long as the triangulator.
+  // Create new incremental triangulator. Note that the correspondence graph,
+  // reconstruction, and keypoint_scales (if non-null) objects must live as
+  // long as the triangulator.
   IncrementalTriangulator(
       std::shared_ptr<const CorrespondenceGraph> correspondence_graph,
       Reconstruction& reconstruction,
-      std::shared_ptr<ObservationManager> obs_manager = nullptr);
+      std::shared_ptr<ObservationManager> obs_manager = nullptr,
+      const FlatHashMap<image_t, double>* keypoint_scales = nullptr);
 
   // Triangulate observations of image.
   //
@@ -174,6 +176,10 @@ class IncrementalTriangulator {
 
   // Class that is responsible for keeping track of 3D point statistics.
   std::shared_ptr<ObservationManager> obs_manager_;
+
+  // Optional per-image keypoint scales in pixels used to scale pixel
+  // reprojection error thresholds.
+  const FlatHashMap<image_t, double>* keypoint_scales_;
 
   // Cache for cameras with bogus parameters.
   FlatHashMap<camera_t, bool> camera_has_bogus_params_;

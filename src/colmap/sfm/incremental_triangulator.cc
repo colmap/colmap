@@ -6,25 +6,44 @@
 #include "colmap/scene/projection.h"
 #include "colmap/util/hash_containers.h"
 
+#include <cmath>
+
 namespace colmap {
 namespace {
+
+double LookupKeypointScale(const FlatHashMap<image_t, double>* keypoint_scales,
+                           const image_t image_id) {
+  if (keypoint_scales == nullptr) {
+    return 1.0;
+  }
+  const auto it = keypoint_scales->find(image_id);
+  return it != keypoint_scales->end() ? it->second : 1.0;
+}
 
 bool TriangulateTrack(
     const EstimateTriangulationOptions& options,
     const std::vector<IncrementalTriangulator::CorrData>& corrs_data,
     std::vector<char>& inlier_mask,
-    Eigen::Vector3d& xyz) {
+    Eigen::Vector3d& xyz,
+    const FlatHashMap<image_t, double>* keypoint_scales = nullptr) {
   std::vector<Eigen::Vector2d> points;
   points.resize(corrs_data.size());
   std::vector<Rigid3d> cams_from_world;
   cams_from_world.resize(corrs_data.size());
   std::vector<Camera const*> cameras;
   cameras.resize(corrs_data.size());
+  std::vector<double> scales;
+  if (keypoint_scales != nullptr) {
+    scales.resize(corrs_data.size());
+  }
   for (size_t i = 0; i < corrs_data.size(); ++i) {
     const auto& corr_data = corrs_data[i];
     points[i] = corr_data.point2D->xy;
     cams_from_world[i] = corr_data.image->CamFromWorld();
     cameras[i] = corr_data.camera;
+    if (keypoint_scales != nullptr) {
+      scales[i] = LookupKeypointScale(keypoint_scales, corr_data.image_id);
+    }
   }
 
   // Enforce exhaustive sampling for small track lengths.
@@ -34,8 +53,13 @@ bool TriangulateTrack(
     options_.ransac_options.min_num_trials = NChooseK(points.size(), 2);
   }
 
-  return EstimateTriangulation(
-      options_, points, cams_from_world, cameras, &inlier_mask, &xyz);
+  return EstimateTriangulation(options_,
+                               points,
+                               cams_from_world,
+                               cameras,
+                               &inlier_mask,
+                               &xyz,
+                               keypoint_scales != nullptr ? &scales : nullptr);
 }
 
 }  // namespace
@@ -58,10 +82,17 @@ bool IncrementalTriangulator::Options::Check() const {
 IncrementalTriangulator::IncrementalTriangulator(
     std::shared_ptr<const CorrespondenceGraph> correspondence_graph,
     Reconstruction& reconstruction,
-    std::shared_ptr<ObservationManager> obs_manager)
+    std::shared_ptr<ObservationManager> obs_manager,
+    const FlatHashMap<image_t, double>* keypoint_scales)
     : correspondence_graph_(std::move(correspondence_graph)),
       reconstruction_(reconstruction),
-      obs_manager_(std::move(obs_manager)) {
+      obs_manager_(std::move(obs_manager)),
+      keypoint_scales_(keypoint_scales) {
+  if (keypoint_scales_ != nullptr) {
+    for (const auto& [image_id, scale] : *keypoint_scales_) {
+      THROW_CHECK(std::isfinite(scale) && scale > 0.0);
+    }
+  }
   if (!obs_manager_) {
     obs_manager_ = std::make_shared<ObservationManager>(reconstruction_,
                                                         correspondence_graph_);
@@ -196,7 +227,8 @@ size_t IncrementalTriangulator::CompleteImage(const Options& options,
     // Estimate triangulation.
     Eigen::Vector3d xyz;
     std::vector<char> inlier_mask;
-    if (!TriangulateTrack(tri_options, corrs_data, inlier_mask, xyz)) {
+    if (!TriangulateTrack(
+            tri_options, corrs_data, inlier_mask, xyz, keypoint_scales_)) {
       continue;
     }
 
@@ -621,11 +653,13 @@ size_t IncrementalTriangulator::Merge(const Options& options,
           const Camera& test_camera = *test_image.CameraPtr();
           const Point2D& test_point2D =
               test_image.Point2D(test_track_el.point2D_idx);
+          const double scale =
+              LookupKeypointScale(keypoint_scales_, test_track_el.image_id);
           if (CalculateSquaredReprojectionError(test_point2D.xy,
                                                 merged_xyz,
                                                 test_image.CamFromWorld(),
                                                 test_camera) >
-              max_squared_reproj_error) {
+              max_squared_reproj_error * scale * scale) {
             merge_success = false;
             break;
           }
@@ -720,9 +754,11 @@ size_t IncrementalTriangulator::Complete(const Options& options,
           continue;
         }
 
+        const double scale =
+            LookupKeypointScale(keypoint_scales_, corr->image_id);
         if (CalculateSquaredReprojectionError(
                 point2D.xy, point3D.xyz, image.CamFromWorld(), camera) >
-            max_squared_reproj_error) {
+            max_squared_reproj_error * scale * scale) {
           continue;
         }
 

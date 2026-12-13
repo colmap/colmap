@@ -986,8 +986,8 @@ void OptionManager::AddGlobalMapperOptions() {
       "GlobalMapper.retriangulation_max_refinement_change",
       &global_mapper->mapper.retriangulation_max_refinement_change);
   AddDefaultOption(
-      "GlobalMapper.retriangulation_max_angular_reproj_error_deg",
-      &global_mapper->mapper.retriangulation_max_angular_reproj_error_deg);
+      "GlobalMapper.retriangulation_filter_max_reproj_error",
+      &global_mapper->mapper.retriangulation_filter_max_reproj_error);
   AddDefaultOption(
       "GlobalMapper.tri_complete_max_reproj_error",
       &global_mapper->mapper.retriangulation.complete_max_reproj_error);
