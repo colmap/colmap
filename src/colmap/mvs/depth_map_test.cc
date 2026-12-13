@@ -36,8 +36,13 @@ TEST(DepthMap, ReadRequiresOneChannel) {
   map.Fill(7.0f);
   const auto before = map.GetData();
 
-  Mat<float>(3, 1, 2).Write(path);
-  EXPECT_THROW(map.Read(path), std::invalid_argument);
+  Mat<float>(3, 1, 3).Write(path);
+  Mat<float> generic(1, 2, 1);
+  generic.Read(path);
+  EXPECT_EQ(generic.GetDepth(), 3);
+
+  Mat<float>& reader = map;
+  EXPECT_THROW(reader.Read(path), std::invalid_argument);
   EXPECT_EQ(map.GetWidth(), 1);
   EXPECT_EQ(map.GetHeight(), 2);
   EXPECT_EQ(map.GetDepth(), 1);
@@ -46,7 +51,7 @@ TEST(DepthMap, ReadRequiresOneChannel) {
   DepthMap replacement(3, 1, 0.0f, 1.0f);
   replacement.Fill(2.0f);
   replacement.Write(path);
-  map.Read(path);
+  reader.Read(path);
   EXPECT_EQ(map.GetWidth(), 3);
   EXPECT_EQ(map.GetHeight(), 1);
   EXPECT_EQ(map.GetDepth(), 1);

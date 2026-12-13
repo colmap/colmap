@@ -32,8 +32,9 @@ TEST(NormalMap, ReadRequiresThreeChannels) {
   map.Fill(-0.25f);
   const auto before = map.GetData();
 
-  Mat<float>(3, 1, 2).Write(path);
-  EXPECT_THROW(map.Read(path), std::invalid_argument);
+  Mat<float>(3, 1, 1).Write(path);
+  Mat<float>& reader = map;
+  EXPECT_THROW(reader.Read(path), std::invalid_argument);
   EXPECT_EQ(map.GetWidth(), 1);
   EXPECT_EQ(map.GetHeight(), 2);
   EXPECT_EQ(map.GetDepth(), 3);
@@ -42,7 +43,7 @@ TEST(NormalMap, ReadRequiresThreeChannels) {
   NormalMap replacement(3, 1);
   replacement.Fill(0.5f);
   replacement.Write(path);
-  map.Read(path);
+  reader.Read(path);
   EXPECT_EQ(map.GetWidth(), 3);
   EXPECT_EQ(map.GetHeight(), 1);
   EXPECT_EQ(map.GetDepth(), 3);
