@@ -66,6 +66,7 @@ void CorrespondenceGraph::Finalize() {
 
 void CorrespondenceGraph::AddImage(const image_t image_id,
                                    const size_t num_points) {
+  THROW_CHECK(!finalized_);
   THROW_CHECK(!ExistsImage(image_id));
   images_[image_id].corrs.resize(num_points);
 }
@@ -74,6 +75,7 @@ void CorrespondenceGraph::AddTwoViewGeometry(
     const image_t image_id1,
     const image_t image_id2,
     struct TwoViewGeometry two_view_geometry) {
+  THROW_CHECK(!finalized_);
   // Avoid self-matches - should only happen, if user provides custom matches.
   if (image_id1 == image_id2) {
     LOG(WARNING) << "Cannot use self-matches for image_id=" << image_id1;
