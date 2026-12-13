@@ -118,7 +118,7 @@ void SiftMatchGL::AllocateSiftMatch()
 #ifndef GL_R32F
 #define GL_R32F 0x822E
 #endif
-		GLuint format = GlobalUtil::_SupportNVFloat ? GL_FLOAT_R_NV : GL_R32F;
+		GLuint format = GlobalUtil::_SupportTextureRG ? GL_R32F : GL_FLOAT_R_NV;
 		_texDot.InitTexture(__max_sift, __max_sift, 0, format);
 		_texMatch[0].InitTexture(16, __max_sift / 16, 0, format);
 		_texMatch[1].InitTexture(16, __max_sift / 16, 0, format);
