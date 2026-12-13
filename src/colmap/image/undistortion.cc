@@ -473,13 +473,6 @@ void RectifyAndUndistortStereoImages(const UndistortCameraOptions& options,
                                         distorted_image2,
                                         undistorted_image2);
   distorted_image2.CloneMetadata(undistorted_image2);
-
-  // The rectified images use a common virtual camera.
-  for (Bitmap* image : {undistorted_image1, undistorted_image2}) {
-    image->RemoveMetaData("Orientation");
-    image->RemoveMetaData("Exif:FocalLengthIn35mmFilm");
-    image->RemoveMetaData("Exif:FocalLength");
-  }
 }
 
 }  // namespace colmap

@@ -757,16 +757,6 @@ void Bitmap::SetMetaData(const std::string_view& name,
                                   OIIOFromStdStringView(value));
 }
 
-void Bitmap::RemoveMetaData(const std::string_view& name) {
-  if (!meta_data_) {
-    return;
-  }
-  auto* meta_data = OIIOMetaData::Upcast(meta_data_.get());
-  meta_data->image_spec.extra_attribs.remove(OIIOFromStdStringView(name),
-                                             OIIO::TypeDesc::UNKNOWN,
-                                             /*casesensitive=*/false);
-}
-
 bool Bitmap::GetMetaData(const std::string_view& name,
                          const std::string_view& type,
                          void* value) const {
