@@ -380,6 +380,37 @@ TEST(AverageDirections, Nominal) {
               EigenMatrixNear(Eigen::Vector3d(Eigen::Vector3d::UnitX()), 1e-6));
 }
 
+TEST(AverageDirections, ZeroWeights) {
+  const std::vector<Eigen::Vector3d> directions = {Eigen::Vector3d::UnitX(),
+                                                   -Eigen::Vector3d::UnitX(),
+                                                   Eigen::Vector3d::UnitY()};
+  EXPECT_THAT(AverageDirections(directions, {3, 1, 0}),
+              EigenMatrixNear(Eigen::Vector3d::UnitX().eval(), 1e-12));
+  EXPECT_THAT(AverageDirections(directions, {0, 0, 1}),
+              EigenMatrixNear(Eigen::Vector3d::UnitY().eval(), 1e-12));
+}
+
+TEST(AverageQuaternions, ZeroWeights) {
+  const Eigen::Quaterniond rotation(
+      Eigen::AngleAxisd(0.7, Eigen::Vector3d::UnitY()));
+  const std::vector<Eigen::Quaterniond> quaternions = {
+      Eigen::Quaterniond::Identity(), rotation};
+  EXPECT_NEAR(AverageQuaternions(quaternions, {0, 1}).angularDistance(rotation),
+              0,
+              1e-12);
+}
+
+TEST(AverageDirections, InvalidWeights) {
+  const std::vector<Eigen::Vector3d> directions = {Eigen::Vector3d::UnitX()};
+  EXPECT_THROW(AverageDirections(directions, {0}), std::invalid_argument);
+  EXPECT_THROW(AverageDirections(directions, {-1}), std::invalid_argument);
+  EXPECT_THROW(
+      AverageDirections(directions, {std::numeric_limits<double>::infinity()}),
+      std::invalid_argument);
+  EXPECT_THROW(AverageDirections({directions[0], directions[0]}, {0, 0}),
+               std::invalid_argument);
+}
+
 TEST(GravityAlignedRotation, Nominal) {
   Eigen::Vector3d gravity = Eigen::Vector3d(0.5, 0.5, 0.5).normalized();
   Eigen::Matrix3d R = GravityAlignedRotation(gravity);
