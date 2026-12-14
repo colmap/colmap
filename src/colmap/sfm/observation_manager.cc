@@ -51,6 +51,8 @@ ObservationManager::ObservationManager(
 
   // If an existing model was loaded from disk and there were already images
   // registered previously, we need to initialize the observation bookkeeping.
+  const auto& reg_frame_ids = reconstruction_.RegFrameIds();
+  reg_frame_ids_.insert(reg_frame_ids.begin(), reg_frame_ids.end());
   for (const image_t image_id : reconstruction_.RegImageIds()) {
     const Image& image = reconstruction_.Image(image_id);
     for (point2D_t point2D_idx = 0; point2D_idx < image.NumPoints2D();
@@ -89,18 +91,20 @@ void ObservationManager::AddImage(const image_t image_id) {
 
   // Collect neighbor images and catch up visibility from already-registered
   // neighbors (both correspondences and already-triangulated 3D points).
+  const auto& images = reconstruction_.Images();
   FlatHashSet<image_t> neighbors;
   for (point2D_t point2D_idx = 0; point2D_idx < image.NumPoints2D();
        ++point2D_idx) {
     const auto range =
         correspondence_graph_->FindCorrespondences(image_id, point2D_idx);
     for (const auto* corr = range.beg; corr < range.end; ++corr) {
-      if (!reconstruction_.ExistsImage(corr->image_id)) {
+      const auto image_it = images.find(corr->image_id);
+      if (image_it == images.end()) {
         continue;
       }
       neighbors.insert(corr->image_id);
-      const Image& neighbor = reconstruction_.Image(corr->image_id);
-      if (neighbor.HasPose()) {
+      const Image& neighbor = image_it->second;
+      if (reg_frame_ids_.contains(neighbor.FrameId())) {
         ++stats.num_visible_correspondences;
         if (neighbor.Point2D(corr->point2D_idx).HasPoint3D()) {
           IncrementCorrespondenceHasPoint3D(image_id, point2D_idx);
@@ -582,6 +586,7 @@ void ObservationManager::RegisterFrame(const frame_t frame_id) {
     }
   }
   reconstruction_.RegisterFrame(frame_id);
+  reg_frame_ids_.insert(frame_id);
 }
 
 void ObservationManager::DeRegisterFrame(const frame_t frame_id) {
@@ -607,6 +612,7 @@ void ObservationManager::DeRegisterFrame(const frame_t frame_id) {
     }
   }
   reconstruction_.DeRegisterFrame(frame_id);
+  reg_frame_ids_.erase(frame_id);
 }
 
 std::vector<frame_t> ObservationManager::FindFramesToFilter(

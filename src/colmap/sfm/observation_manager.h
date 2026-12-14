@@ -219,6 +219,7 @@ class ObservationManager {
   // is safe and faster.
   FlatHashMap<image_pair_t, ImagePairStat> image_pair_stats_;
   FlatHashMap<image_t, ImageStat> image_stats_;
+  FlatHashSet<frame_t> reg_frame_ids_;
 };
 
 std::ostream& operator<<(std::ostream& stream,
