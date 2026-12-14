@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "colmap/geometry/pose_prior.h"
 #include "colmap/optim/ransac.h"
 #include "colmap/scene/reconstruction.h"
 #include "colmap/util/eigen_alignment.h"
@@ -16,10 +17,6 @@
 namespace colmap {
 
 struct CeresBundleAdjustmentOptions;
-struct CeresPosePriorBundleAdjustmentOptions;
-
-MAKE_ENUM_CLASS_OVERLOAD_STREAM(
-    BundleAdjustmentGauge, -1, UNSPECIFIED, TWO_CAMS_FROM_WORLD, THREE_POINTS);
 
 // Termination type for bundle adjustment, independent of solver backend.
 MAKE_ENUM_CLASS_OVERLOAD_STREAM(BundleAdjustmentTerminationType,
@@ -51,9 +48,6 @@ struct BundleAdjustmentSummary {
 class BundleAdjustmentConfig {
  public:
   BundleAdjustmentConfig() = default;
-
-  void FixGauge(BundleAdjustmentGauge gauge);
-  BundleAdjustmentGauge FixedGauge() const;
 
   size_t NumImages() const;
 
@@ -113,7 +107,6 @@ class BundleAdjustmentConfig {
   const FlatHashSet<frame_t>& ConstantRigFromWorldPoses() const;
 
  private:
-  BundleAdjustmentGauge fixed_gauge_ = BundleAdjustmentGauge::UNSPECIFIED;
   FlatHashSet<camera_t> constant_cam_intrinsics_;
   FlatHashSet<image_t> image_ids_;
   FlatHashSet<point3D_t> variable_point3D_ids_;
@@ -141,6 +134,27 @@ struct BundleAdjustmentBackendOptions {
       default;
   BundleAdjustmentBackendOptions& operator=(
       BundleAdjustmentBackendOptions&& other) = default;
+};
+
+// Solver-agnostic pose-prior options for bundle adjustment.
+struct BundleAdjustmentPosePriorOptions {
+  // Whether to use position priors on camera projection centers.
+  bool use_position = false;
+
+  // Per-axis fallback position standard deviation [m] (East, North, Up for ENU
+  // / GPS priors) used when a PosePrior lacks a finite covariance matrix, or
+  // unconditionally when overwrite_position_covariance is true.
+  Eigen::Vector3d position_stddev = Eigen::Vector3d::Ones();
+
+  // Whether to ignore per-prior covariances and overwrite them in memory with
+  // diag(position_stddev^2). Does not mutate the database.
+  bool overwrite_position_covariance = false;
+
+  // Sim3 RANSAC options for AlignReconstructionToPosePriors when aligning the
+  // reconstruction into the position-prior coordinate frame.
+  RANSACOptions position_alignment_ransac;
+
+  bool Check() const;
 };
 
 // Solver-agnostic bundle adjustment options.
@@ -173,6 +187,9 @@ struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
   // When true, only translation is refined.
   bool constant_rig_from_world_rotation = false;
 
+  // Pose-prior options.
+  BundleAdjustmentPosePriorOptions pose_prior;
+
   // Whether to print a final summary.
   bool print_summary = true;
 
@@ -184,6 +201,13 @@ struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
   std::function<bool()> check_if_stopped;
 
   bool Check() const;
+};
+
+// Container for optional scene/sensor priors passed to bundle adjustment.
+// WGS84 position priors are converted in memory to a local Cartesian ENU frame
+// anchored at the first finite WGS84 position in `pose_priors`.
+struct BundleAdjustmentPriors {
+  std::vector<PosePrior> pose_priors;
 };
 
 // Abstract base class for bundle adjustment, independent of solver backend.
@@ -203,47 +227,15 @@ class BundleAdjuster {
   BundleAdjustmentConfig config_;
 };
 
-// Factory function to create bundle adjusters.
-// Currently uses Ceres as the backend, but can be extended to support
-// other backends (e.g., Caspar) in the future.
+// Factory function to create bundle adjusters. When
+// `options.pose_prior.use_position` is enabled with at least 3 valid camera
+// position priors and at least one variable rig_from_world pose (with variable
+// rotation), `reconstruction` is Sim3d-aligned into the prior coordinate frame
+// (Cartesian, or local ENU anchored at the first finite WGS84 prior).
 std::unique_ptr<BundleAdjuster> CreateDefaultBundleAdjuster(
     const BundleAdjustmentOptions& options,
     const BundleAdjustmentConfig& config,
-    Reconstruction& reconstruction);
-
-struct PosePriorBundleAdjustmentBackendOptions {
-  // Ceres-specific options (only used when backend == CERES).
-  std::shared_ptr<CeresPosePriorBundleAdjustmentOptions> ceres;
-
-  PosePriorBundleAdjustmentBackendOptions();
-  PosePriorBundleAdjustmentBackendOptions(
-      const PosePriorBundleAdjustmentBackendOptions& other);
-  PosePriorBundleAdjustmentBackendOptions& operator=(
-      const PosePriorBundleAdjustmentBackendOptions& other);
-  PosePriorBundleAdjustmentBackendOptions(
-      PosePriorBundleAdjustmentBackendOptions&& other) = default;
-  PosePriorBundleAdjustmentBackendOptions& operator=(
-      PosePriorBundleAdjustmentBackendOptions&& other) = default;
-};
-
-// Solver-agnostic pose prior bundle adjustment options.
-struct PosePriorBundleAdjustmentOptions
-    : public PosePriorBundleAdjustmentBackendOptions {
-  // Fallback if no prior position covariance is provided.
-  double prior_position_fallback_stddev = 1.0;
-
-  // Sim3 alignment options.
-  RANSACOptions alignment_ransac_options;
-
-  bool Check() const;
-};
-
-// Factory function to create pose prior bundle adjusters.
-std::unique_ptr<BundleAdjuster> CreatePosePriorBundleAdjuster(
-    const BundleAdjustmentOptions& options,
-    const PosePriorBundleAdjustmentOptions& prior_options,
-    const BundleAdjustmentConfig& config,
-    std::vector<PosePrior> pose_priors,
-    Reconstruction& reconstruction);
+    Reconstruction& reconstruction,
+    const BundleAdjustmentPriors& priors = {});
 
 }  // namespace colmap
