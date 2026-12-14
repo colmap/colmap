@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <sstream>
 
 #include <Eigen/Core>
@@ -54,6 +55,13 @@ bool IsPlyFloatType(const std::string& type) {
   return type == "float" || type == "float32" || type == "double" ||
          type == "float64";
 }
+
+struct PlyFaceProperty {
+  std::string count_type;  // Empty for a scalar.
+  std::string value_type;
+  size_t count_bytes = 0;
+  size_t value_bytes = 0;
+};
 
 }  // namespace
 
@@ -436,13 +444,13 @@ PlyTexturedMesh ReadPlyMesh(const std::filesystem::path& path) {
   bool is_little_endian = false;
   size_t num_vertices = 0;
   size_t num_faces = 0;
-  bool has_texcoord = false;
 
-  // Track vertex properties for proper parsing.
   bool in_vertex_section = false;
   bool in_face_section = false;
-  std::string face_count_type = "uchar";
-  std::string face_index_type = "int";
+  std::vector<PlyFaceProperty> face_properties;
+  std::optional<size_t> index_list;
+  std::optional<size_t> texcoord_list;
+  bool has_named_index_list = false;
   size_t num_bytes_per_vertex = 0;
   int num_vertex_props = 0;
 
@@ -503,14 +511,25 @@ PlyTexturedMesh ReadPlyMesh(const std::filesystem::path& path) {
       }
     }
 
-    // Parse face property lists.
-    if (in_face_section && line_elems.size() >= 5 &&
-        line_elems[0] == "property" && line_elems[1] == "list") {
-      if (line_elems[4] == "texcoord") {
-        has_texcoord = true;
-      } else {
-        face_count_type = line_elems[2];
-        face_index_type = line_elems[3];
+    if (in_face_section && line_elems.size() >= 3 &&
+        line_elems[0] == "property") {
+      if (line_elems[1] != "list") {
+        face_properties.push_back({"", line_elems[1]});
+      } else if (line_elems.size() >= 5) {
+        const size_t index = face_properties.size();
+        face_properties.push_back({line_elems[2], line_elems[3]});
+        const std::string& name = line_elems[4];
+        if (name == "texcoord") {
+          texcoord_list = texcoord_list.value_or(index);
+        } else {
+          // Prefer the first standard name over the positional fallback.
+          const bool is_named =
+              name == "vertex_indices" || name == "vertex_index";
+          if (!index_list || (is_named && !has_named_index_list)) {
+            index_list = index;
+            has_named_index_list = is_named;
+          }
+        }
       }
     }
 
@@ -584,9 +603,14 @@ PlyTexturedMesh ReadPlyMesh(const std::filesystem::path& path) {
       << "PLY mesh declares too many vertices";
   THROW_CHECK_LE(num_faces, kMaxPlyFaces) << "PLY mesh declares too many faces";
 
+  const size_t index_property = index_list.value_or(face_properties.size());
+  const size_t uv_property = texcoord_list.value_or(face_properties.size());
+  THROW_CHECK(num_faces == 0 || index_property < face_properties.size())
+      << "Missing PLY face vertex index list";
+
   result.mesh.vertices.reserve(num_vertices);
   result.mesh.faces.reserve(num_faces);
-  if (has_texcoord) {
+  if (texcoord_list) {
     result.face_uvs.reserve(num_faces * 6);
   }
 
@@ -669,64 +693,68 @@ PlyTexturedMesh ReadPlyMesh(const std::filesystem::path& path) {
       }
     }
 
-    // Read binary face data
-    // Determine byte sizes of the face count and index types from the header.
-    auto PlyTypeBytes = [](const std::string& type) -> size_t {
-      if (IsPlyFloatType(type)) {
-        LOG(FATAL_THROW) << "Unsupported PLY face data type: " << type;
+    if (num_faces > 0) {
+      for (size_t p = 0; p < face_properties.size(); ++p) {
+        auto& property = face_properties[p];
+        if (!property.count_type.empty()) {
+          THROW_CHECK(!IsPlyFloatType(property.count_type))
+              << "Unsupported PLY face list count type: "
+              << property.count_type;
+          property.count_bytes = PlyScalarTypeSize(property.count_type);
+        }
+        THROW_CHECK(p != index_property || !IsPlyFloatType(property.value_type))
+            << "Unsupported PLY face index type: " << property.value_type;
+        property.value_bytes = PlyScalarTypeSize(property.value_type);
       }
-      return PlyScalarTypeSize(type);
-    };
+    }
 
-    const size_t face_count_bytes = PlyTypeBytes(face_count_type);
-    const size_t face_index_bytes = PlyTypeBytes(face_index_type);
-    // All supported unsigned type names and their aliases start with 'u'.
-    const bool face_count_is_unsigned = face_count_type[0] == 'u';
-    const bool face_index_is_unsigned = face_index_type[0] == 'u';
-
-    std::vector<char> face_buffer(std::max(face_count_bytes, face_index_bytes));
+    char face_buffer[sizeof(double)];
     for (size_t i = 0; i < num_faces; ++i) {
-      file.read(face_buffer.data(), face_count_bytes);
-      THROW_CHECK(file.good()) << "Unexpected end of PLY file at face " << i;
+      for (size_t p = 0; p < face_properties.size(); ++p) {
+        const auto& property = face_properties[p];
+        const bool is_texcoord = p == uv_property;
+        int64_t count = 1;
+        if (property.count_bytes != 0) {
+          THROW_CHECK(file.read(face_buffer, property.count_bytes))
+              << (is_texcoord ? "Missing texture coordinate count at face "
+                              : "Unexpected end of PLY file at face ")
+              << i;
+          count = ReadInt(face_buffer,
+                          property.count_bytes,
+                          property.count_type.front() == 'u');
+        }
 
-      const int64_t num_face_vertices =
-          ReadInt(face_buffer.data(), face_count_bytes, face_count_is_unsigned);
-      THROW_CHECK_EQ(num_face_vertices, 3)
-          << "Only triangular faces are supported";
-
-      int64_t indices[3];
-      for (int j = 0; j < 3; ++j) {
-        file.read(face_buffer.data(), face_index_bytes);
-        THROW_CHECK(file.good())
-            << "Unexpected end of PLY file at face " << i << " index " << j;
-        indices[j] = ReadInt(
-            face_buffer.data(), face_index_bytes, face_index_is_unsigned);
-        THROW_CHECK_GE(indices[j], 0)
-            << "Negative face vertex index at face " << i;
-        THROW_CHECK_LT(static_cast<uint64_t>(indices[j]), num_vertices)
-            << "Face vertex index out of bounds at face " << i;
-      }
-
-      result.mesh.faces.emplace_back(indices[0], indices[1], indices[2]);
-
-      if (has_texcoord) {
-        uint8_t num_texcoords;
-        THROW_CHECK(file.read(reinterpret_cast<char*>(&num_texcoords),
-                              sizeof(num_texcoords)))
-            << "Missing texture coordinate count at face " << i;
-        THROW_CHECK_EQ(num_texcoords, 6)
-            << "Expected 6 texture coordinates per triangular face";
-
-        for (int j = 0; j < 6; ++j) {
-          float uv;
-          THROW_CHECK(file.read(reinterpret_cast<char*>(&uv), sizeof(uv)))
-              << "Unexpected end of texture coordinates at face " << i;
-          if (is_little_endian) {
-            uv = LittleEndianToNative(uv);
-          } else {
-            uv = BigEndianToNative(uv);
+        if (p == index_property) {
+          THROW_CHECK_EQ(count, 3) << "Only triangular faces are supported";
+          int64_t indices[3];
+          for (int j = 0; j < 3; ++j) {
+            THROW_CHECK(file.read(face_buffer, property.value_bytes))
+                << "Unexpected end of PLY file at face " << i << " index " << j;
+            indices[j] = ReadInt(face_buffer,
+                                 property.value_bytes,
+                                 property.value_type.front() == 'u');
+            THROW_CHECK_GE(indices[j], 0)
+                << "Negative face vertex index at face " << i;
+            THROW_CHECK_LT(static_cast<uint64_t>(indices[j]), num_vertices)
+                << "Face vertex index out of bounds at face " << i;
           }
-          result.face_uvs.push_back(uv);
+          result.mesh.faces.emplace_back(indices[0], indices[1], indices[2]);
+        } else if (is_texcoord) {
+          THROW_CHECK_EQ(count, 6)
+              << "Expected 6 texture coordinates per triangular face";
+          for (int j = 0; j < 6; ++j) {
+            THROW_CHECK(file.read(face_buffer, property.value_bytes))
+                << "Unexpected end of texture coordinates at face " << i;
+            result.face_uvs.push_back(
+                ReadScalar(face_buffer, 0, property.value_type));
+          }
+        } else {
+          THROW_CHECK_GE(count, 0) << "Negative list count at face " << i;
+          const auto bytes =
+              count * static_cast<std::streamsize>(property.value_bytes);
+          file.ignore(bytes);
+          THROW_CHECK_EQ(file.gcount(), bytes)
+              << "Unexpected end of PLY file at face " << i;
         }
       }
     }
@@ -769,41 +797,46 @@ PlyTexturedMesh ReadPlyMesh(const std::filesystem::path& path) {
       }
     }
 
-    // Read ASCII face data
+    // Each line frames a face, so trailing unneeded fields can stay unread.
+    const size_t last_property =
+        std::max(index_property, texcoord_list.value_or(0));
     for (size_t i = 0; i < num_faces; ++i) {
       std::getline(file, line);
       StringTrim(&line);
       std::stringstream line_stream(line);
       SetFullPrecTextStream(line_stream);
 
-      int num_face_vertices;
-      THROW_CHECK(line_stream >> num_face_vertices);
-      THROW_CHECK_EQ(num_face_vertices, 3)
-          << "Only triangular faces are supported";
+      for (size_t p = 0; p <= last_property; ++p) {
+        int64_t count = 1;
+        if (!face_properties[p].count_type.empty()) {
+          THROW_CHECK(line_stream >> count);
+        }
 
-      int idx1, idx2, idx3;
-      THROW_CHECK(line_stream >> idx1 >> idx2 >> idx3);
-      THROW_CHECK_GE(idx1, 0) << "Negative face vertex index at face " << i;
-      THROW_CHECK_GE(idx2, 0) << "Negative face vertex index at face " << i;
-      THROW_CHECK_GE(idx3, 0) << "Negative face vertex index at face " << i;
-      THROW_CHECK_LT(idx1, static_cast<int>(num_vertices))
-          << "Face vertex index out of bounds at face " << i;
-      THROW_CHECK_LT(idx2, static_cast<int>(num_vertices))
-          << "Face vertex index out of bounds at face " << i;
-      THROW_CHECK_LT(idx3, static_cast<int>(num_vertices))
-          << "Face vertex index out of bounds at face " << i;
-      result.mesh.faces.emplace_back(idx1, idx2, idx3);
-
-      if (has_texcoord) {
-        int num_texcoords;
-        THROW_CHECK(line_stream >> num_texcoords);
-        THROW_CHECK_EQ(num_texcoords, 6)
-            << "Expected 6 texture coordinates per triangular face";
-
-        for (int j = 0; j < 6; ++j) {
-          float uv;
-          THROW_CHECK(line_stream >> uv);
-          result.face_uvs.push_back(uv);
+        if (p == index_property) {
+          THROW_CHECK_EQ(count, 3) << "Only triangular faces are supported";
+          int indices[3];
+          for (int& index : indices) {
+            THROW_CHECK(line_stream >> index);
+            THROW_CHECK_GE(index, 0)
+                << "Negative face vertex index at face " << i;
+            THROW_CHECK_LT(static_cast<size_t>(index), num_vertices)
+                << "Face vertex index out of bounds at face " << i;
+          }
+          result.mesh.faces.emplace_back(indices[0], indices[1], indices[2]);
+        } else if (p == uv_property) {
+          THROW_CHECK_EQ(count, 6)
+              << "Expected 6 texture coordinates per triangular face";
+          for (int j = 0; j < 6; ++j) {
+            float uv;
+            THROW_CHECK(line_stream >> uv);
+            result.face_uvs.push_back(uv);
+          }
+        } else {
+          THROW_CHECK_GE(count, 0) << "Negative list count at face " << i;
+          std::string value;
+          for (int64_t j = 0; j < count; ++j) {
+            THROW_CHECK(line_stream >> value);
+          }
         }
       }
     }
