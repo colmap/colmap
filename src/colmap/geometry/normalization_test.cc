@@ -114,6 +114,7 @@ TEST(CenterAndNormalizeImagePoints, LargeCoordinateOffset) {
   const std::vector<Eigen::Vector2d> points = {
       {-1, -2}, {-1, 2}, {1, -2}, {1, 2}};
   std::vector<Eigen::Vector2d> shifted_points;
+  shifted_points.reserve(points.size());
   for (const auto& point : points) {
     shifted_points.push_back(point + Eigen::Vector2d(1e12, -1e12));
   }
