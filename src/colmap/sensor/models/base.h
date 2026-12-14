@@ -518,10 +518,6 @@ struct BasePerspectiveCameraModel : public BaseCameraModel<CameraModel> {
       }
     }
 
-    *u = x(0);
-    *v = x(1);
-    if (J_out) *J_out = J;
-
     return false;
   }
 
