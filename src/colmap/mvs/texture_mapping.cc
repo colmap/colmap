@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <queue>
 #include <variant>
 
@@ -648,6 +649,11 @@ std::array<Eigen::Vector2f, 3> ComputeAtlasVerts(const RegionProjection& rp,
   return atlas_verts;
 }
 
+struct ColorCorrection {
+  std::vector<NodeHashMap<size_t, size_t>> region_vert_maps;
+  std::array<Eigen::VectorXd, 3> offsets;
+};
+
 void BakeTexture(Bitmap* atlas,
                  std::vector<bool>* baked_mask,
                  const PlyMesh& mesh,
@@ -655,7 +661,8 @@ void BakeTexture(Bitmap* atlas,
                  const std::vector<RegionProjection>& projections,
                  const AtlasLayout& layout,
                  const std::vector<Image>& images,
-                 const MeshTextureMappingOptions& options) {
+                 const MeshTextureMappingOptions& options,
+                 const ColorCorrection* correction) {
   const int aw = layout.atlas_width;
   const int ah = layout.atlas_height;
 
@@ -669,6 +676,17 @@ void BakeTexture(Bitmap* atlas,
     const Bitmap& src_bmp = img.GetBitmap();
 
     for (size_t i = 0; i < region.face_ids.size(); ++i) {
+      std::array<std::array<double, 3>, 3> vertex_offsets;
+      if (correction) {
+        const auto indices = GetFaceIndices(mesh.faces[region.face_ids[i]]);
+        for (size_t v = 0; v < indices.size(); ++v) {
+          const size_t variable =
+              correction->region_vert_maps[ri].at(indices[v]);
+          for (size_t ch = 0; ch < correction->offsets.size(); ++ch) {
+            vertex_offsets[v][ch] = correction->offsets[ch](variable);
+          }
+        }
+      }
       const std::array<Eigen::Vector2f, 3> atlas_verts =
           ComputeAtlasVerts(rp, placement, i);
 
@@ -722,7 +740,23 @@ void BakeTexture(Bitmap* atlas,
             continue;
           }
 
-          atlas->SetPixel(px, py, color->Cast<uint8_t>());
+          // Keep the bake's byte quantization before applying the offset.
+          auto pixel_color = color->Cast<uint8_t>();
+          if (correction) {
+            std::array<double, 3> offset;
+            for (size_t ch = 0; ch < offset.size(); ++ch) {
+              offset[ch] = bary.x() * vertex_offsets[0][ch] +
+                           bary.y() * vertex_offsets[1][ch] +
+                           bary.z() * vertex_offsets[2][ch];
+            }
+            pixel_color.r = static_cast<uint8_t>(
+                std::clamp(pixel_color.r + offset[0], 0.0, 255.0));
+            pixel_color.g = static_cast<uint8_t>(
+                std::clamp(pixel_color.g + offset[1], 0.0, 255.0));
+            pixel_color.b = static_cast<uint8_t>(
+                std::clamp(pixel_color.b + offset[2], 0.0, 255.0));
+          }
+          atlas->SetPixel(px, py, pixel_color);
           (*baked_mask)[static_cast<size_t>(py) * aw + px] = true;
         }
       }
@@ -730,16 +764,13 @@ void BakeTexture(Bitmap* atlas,
   }
 }
 
-void ApplyGlobalColorCorrection(
-    Bitmap* atlas,
+std::optional<ColorCorrection> ComputeGlobalColorCorrection(
     const PlyMesh& mesh,
     const std::vector<FaceRegion>& regions,
     const std::vector<RegionProjection>& projections,
-    const AtlasLayout& layout,
     const std::vector<Image>& images,
     const FaceAdjacencyMap& adjacency,
     const std::vector<int>& view_per_face,
-    const std::vector<bool>& baked_mask,
     const MeshTextureMappingOptions& options) {
   struct SeamEdge {
     size_t face_l;
@@ -780,13 +811,12 @@ void ApplyGlobalColorCorrection(
     }
   }
 
-  if (seam_edges.empty()) return;
+  if (seam_edges.empty()) return std::nullopt;
 
   // Build per-region vertex-to-variable mapping.
-  struct RegionVertexMap {
-    NodeHashMap<size_t, size_t> vert_to_var;
-  };
-  std::vector<RegionVertexMap> region_vert_maps(regions.size());
+  ColorCorrection correction;
+  correction.region_vert_maps.resize(regions.size());
+  auto& region_vert_maps = correction.region_vert_maps;
 
   std::vector<int> face_to_region(num_faces, -1);
   size_t total_vars = 0;
@@ -795,20 +825,18 @@ void ApplyGlobalColorCorrection(
       face_to_region[fi] = static_cast<int>(ri);
       const std::array<size_t, 3> idx = GetFaceIndices(mesh.faces[fi]);
       for (int vi = 0; vi < 3; ++vi) {
-        if (region_vert_maps[ri].vert_to_var.count(idx[vi]) == 0) {
-          region_vert_maps[ri].vert_to_var[idx[vi]] = total_vars++;
+        if (region_vert_maps[ri].count(idx[vi]) == 0) {
+          region_vert_maps[ri][idx[vi]] = total_vars++;
         }
       }
     }
   }
 
-  if (total_vars == 0) return;
+  if (total_vars == 0) return std::nullopt;
 
-  const int aw = layout.atlas_width;
-  const int ah = layout.atlas_height;
   const double beta = options.color_correction_regularization;
 
-  std::array<Eigen::VectorXd, 3> offsets;
+  auto& offsets = correction.offsets;
   for (Eigen::VectorXd& channel : offsets) {
     channel = Eigen::VectorXd::Zero(total_vars);
   }
@@ -827,10 +855,10 @@ void ApplyGlobalColorCorrection(
       if (ri_l < 0 || ri_r < 0) continue;
 
       for (const size_t sv : {se.vert_a, se.vert_b}) {
-        const auto it_l = region_vert_maps[ri_l].vert_to_var.find(sv);
-        const auto it_r = region_vert_maps[ri_r].vert_to_var.find(sv);
-        if (it_l == region_vert_maps[ri_l].vert_to_var.end() ||
-            it_r == region_vert_maps[ri_r].vert_to_var.end()) {
+        const auto it_l = region_vert_maps[ri_l].find(sv);
+        const auto it_r = region_vert_maps[ri_r].find(sv);
+        if (it_l == region_vert_maps[ri_l].end() ||
+            it_r == region_vert_maps[ri_r].end()) {
           continue;
         }
 
@@ -880,87 +908,18 @@ void ApplyGlobalColorCorrection(
     solver.compute(A);
     if (solver.info() != Eigen::Success) {
       LOG(WARNING) << "Color correction: failed to factorize system";
-      return;
+      return std::nullopt;
     }
 
     for (Eigen::VectorXd& channel : offsets) {
       channel = solver.solve(channel).eval();
       if (solver.info() != Eigen::Success) {
         LOG(WARNING) << "Color correction: failed to solve system";
-        return;
+        return std::nullopt;
       }
     }
   }
-
-  // Apply offsets to the atlas.
-  for (size_t ri = 0; ri < regions.size(); ++ri) {
-    const FaceRegion& region = regions[ri];
-    const RegionProjection& rp = projections[ri];
-    const PackRect& placement = layout.placements[ri];
-
-    for (size_t i = 0; i < region.face_ids.size(); ++i) {
-      const size_t fi = region.face_ids[i];
-      const std::array<size_t, 3> idx = GetFaceIndices(mesh.faces[fi]);
-
-      std::array<std::array<double, 3>, 3> vert_offsets;
-      for (int vi = 0; vi < 3; ++vi) {
-        const size_t var_id = region_vert_maps[ri].vert_to_var[idx[vi]];
-        for (size_t ch = 0; ch < offsets.size(); ++ch) {
-          vert_offsets[vi][ch] = offsets[ch](var_id);
-        }
-      }
-
-      const std::array<Eigen::Vector2f, 3> atlas_verts =
-          ComputeAtlasVerts(rp, placement, i);
-
-      const int min_px = std::max(
-          0,
-          static_cast<int>(std::floor(std::min(
-              {atlas_verts[0].x(), atlas_verts[1].x(), atlas_verts[2].x()}))));
-      const int min_py = std::max(
-          0,
-          static_cast<int>(std::floor(std::min(
-              {atlas_verts[0].y(), atlas_verts[1].y(), atlas_verts[2].y()}))));
-      const int max_px = std::min(
-          aw - 1,
-          static_cast<int>(std::ceil(std::max(
-              {atlas_verts[0].x(), atlas_verts[1].x(), atlas_verts[2].x()}))));
-      const int max_py = std::min(
-          ah - 1,
-          static_cast<int>(std::ceil(std::max(
-              {atlas_verts[0].y(), atlas_verts[1].y(), atlas_verts[2].y()}))));
-
-      for (int py = min_py; py <= max_py; ++py) {
-        for (int px = min_px; px <= max_px; ++px) {
-          if (!baked_mask[static_cast<size_t>(py) * aw + px]) continue;
-
-          const Eigen::Vector2f pixel_center(px + 0.5f, py + 0.5f);
-          const Eigen::Vector3f bary = Barycentric(
-              pixel_center, atlas_verts[0], atlas_verts[1], atlas_verts[2]);
-          if (bary.x() < -0.01f || bary.y() < -0.01f || bary.z() < -0.01f) {
-            continue;
-          }
-
-          std::array<double, 3> offset_interp = {0, 0, 0};
-          for (int c = 0; c < 3; ++c) {
-            offset_interp[c] = bary.x() * vert_offsets[0][c] +
-                               bary.y() * vert_offsets[1][c] +
-                               bary.z() * vert_offsets[2][c];
-          }
-
-          auto color =
-              atlas->GetPixel(px, py).value_or(BitmapColor<uint8_t>(0));
-          color.r = static_cast<uint8_t>(
-              std::clamp(color.r + offset_interp[0], 0.0, 255.0));
-          color.g = static_cast<uint8_t>(
-              std::clamp(color.g + offset_interp[1], 0.0, 255.0));
-          color.b = static_cast<uint8_t>(
-              std::clamp(color.b + offset_interp[2], 0.0, 255.0));
-          atlas->SetPixel(px, py, color);
-        }
-      }
-    }
-  }
+  return correction;
 }
 
 void InpaintAtlas(Bitmap* atlas,
@@ -1122,32 +1081,33 @@ MeshTextureMappingResult MeshTextureMapping(
   result.face_uvs =
       ComputeFaceUVs(regions, projections, layout, mesh.faces.size());
 
-  LOG(INFO) << "Baking texture...";
-  result.texture_atlas =
-      Bitmap(layout.atlas_width, layout.atlas_height, /*as_rgb=*/true);
-  result.texture_atlas.Fill(BitmapColor<uint8_t>(0));
   std::vector<bool> baked_mask;
-  BakeTexture(&result.texture_atlas,
-              &baked_mask,
-              mesh,
-              regions,
-              projections,
-              layout,
-              images,
-              options);
+  {
+    std::optional<ColorCorrection> correction;
+    if (options.apply_color_correction) {
+      LOG(INFO) << "Computing global color correction...";
+      correction = ComputeGlobalColorCorrection(mesh,
+                                                regions,
+                                                projections,
+                                                images,
+                                                adjacency,
+                                                view_per_face,
+                                                options);
+    }
 
-  if (options.apply_color_correction) {
-    LOG(INFO) << "Applying global color correction...";
-    ApplyGlobalColorCorrection(&result.texture_atlas,
-                               mesh,
-                               regions,
-                               projections,
-                               layout,
-                               images,
-                               adjacency,
-                               view_per_face,
-                               baked_mask,
-                               options);
+    LOG(INFO) << "Baking texture...";
+    result.texture_atlas =
+        Bitmap(layout.atlas_width, layout.atlas_height, /*as_rgb=*/true);
+    result.texture_atlas.Fill(BitmapColor<uint8_t>(0));
+    BakeTexture(&result.texture_atlas,
+                &baked_mask,
+                mesh,
+                regions,
+                projections,
+                layout,
+                images,
+                options,
+                correction ? &*correction : nullptr);
   }
 
   if (options.inpaint_radius > 0) {
