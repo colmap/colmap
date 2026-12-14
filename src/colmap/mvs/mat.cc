@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <fstream>
+#include <limits>
 #include <vector>
 
 namespace colmap {
@@ -55,7 +56,15 @@ void Mat<float>::Write(const std::filesystem::path& path) const {
   THROW_CHECK_FILE_OPEN(file, path);
   SetFullPrecTextStream(file);
   file << width_ << "&" << height_ << "&" << depth_ << "&";
-  WriteBinaryLittleEndian<float>(&file, {data_.data(), data_.size()});
+  constexpr auto kMaxFloats =
+      static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max()) /
+      sizeof(float);
+  if (IsLittleEndian() && !data_.empty() && data_.size() <= kMaxFloats) {
+    file.write(reinterpret_cast<const char*>(data_.data()),
+               static_cast<std::streamsize>(data_.size() * sizeof(float)));
+  } else {
+    WriteBinaryLittleEndian<float>(&file, {data_.data(), data_.size()});
+  }
   file.close();
 }
 

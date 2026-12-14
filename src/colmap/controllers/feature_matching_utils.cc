@@ -172,53 +172,33 @@ void FeatureMatcherWorker::MatchPair(FeatureMatcher& matcher,
              !cache_->ExistsKeypoints(data.image_id2)) {
     return;
   }
-  const auto descriptors = [this, uses_descriptors](image_t image_id) {
-    return uses_descriptors ? cache_->GetDescriptors(image_id) : nullptr;
-  };
 
   const auto& camera1 =
       cache_->GetCamera(cache_->GetImage(data.image_id1).CameraId());
   const auto& camera2 =
       cache_->GetCamera(cache_->GetImage(data.image_id2).CameraId());
 
+  const auto make_image = [this, uses_descriptors](image_t image_id,
+                                                   const Camera& camera) {
+    return FeatureMatcher::Image{
+        image_id,
+        &camera,
+        cache_->GetKeypoints(image_id),
+        uses_descriptors ? cache_->GetDescriptors(image_id) : nullptr,
+        cache_->FindImagePosePriorOrNull(image_id),
+        cache_->GetImage(image_id).Name(),
+    };
+  };
+
   if (matching_options_.guided_matching) {
     matcher.MatchGuided(geometry_options_.ransac_options.max_error,
-                        {
-                            data.image_id1,
-                            &camera1,
-                            cache_->GetKeypoints(data.image_id1),
-                            descriptors(data.image_id1),
-                            cache_->FindImagePosePriorOrNull(data.image_id1),
-                            cache_->GetImage(data.image_id1).Name(),
-                        },
-                        {
-                            data.image_id2,
-                            &camera2,
-                            cache_->GetKeypoints(data.image_id2),
-                            descriptors(data.image_id2),
-                            cache_->FindImagePosePriorOrNull(data.image_id2),
-                            cache_->GetImage(data.image_id2).Name(),
-                        },
+                        make_image(data.image_id1, camera1),
+                        make_image(data.image_id2, camera2),
                         &data.two_view_geometry);
   } else {
-    matcher.Match(
-        {
-            data.image_id1,
-            &camera1,
-            cache_->GetKeypoints(data.image_id1),
-            descriptors(data.image_id1),
-            cache_->FindImagePosePriorOrNull(data.image_id1),
-            cache_->GetImage(data.image_id1).Name(),
-        },
-        {
-            data.image_id2,
-            &camera2,
-            cache_->GetKeypoints(data.image_id2),
-            descriptors(data.image_id2),
-            cache_->FindImagePosePriorOrNull(data.image_id2),
-            cache_->GetImage(data.image_id2).Name(),
-        },
-        &data.matches);
+    matcher.Match(make_image(data.image_id1, camera1),
+                  make_image(data.image_id2, camera2),
+                  &data.matches);
   }
 }
 
@@ -394,12 +374,26 @@ FeatureMatcherController::FeatureMatcherController(
     }
 #endif
     matchers_.reserve(gpu_indices.size() * num_workers_per_gpu);
+#ifdef COLMAP_CUDA_ENABLED
+    FlatHashMap<int, std::shared_ptr<SharedFeatureMatcher>> shared_matchers;
+#endif
     for (const auto& gpu_index : gpu_indices) {
       worker_matching_options.gpu_index = std::to_string(gpu_index);
       std::shared_ptr<SharedFeatureMatcher> shared_matcher;
-      if (num_workers_per_gpu > 1) {
-        shared_matcher = std::make_shared<SharedFeatureMatcher>();
+      bool is_shared_creator = true;
+#ifdef COLMAP_CUDA_ENABLED
+      if (matching_options_.type == FeatureMatcherType::FLEXGLUE) {
+        // ONNX maps negative indices to device 0. Share models, cached
+        // features and the inference limit without dropping any workers.
+        const int device = std::max(0, gpu_index);
+        auto [it, inserted] = shared_matchers.try_emplace(device);
+        if (inserted) {
+          it->second = std::make_shared<SharedFeatureMatcher>();
+        }
+        shared_matcher = it->second;
+        is_shared_creator = inserted;
       }
+#endif
       for (int w = 0; w < num_workers_per_gpu; ++w) {
         matchers_.emplace_back(std::make_unique<FeatureMatcherWorker>(
             worker_matching_options,
@@ -408,7 +402,7 @@ FeatureMatcherController::FeatureMatcherController(
             &matcher_queue_,
             matcher_output_queue,
             shared_matcher,
-            /*is_shared_creator=*/w == 0));
+            /*is_shared_creator=*/is_shared_creator && w == 0));
       }
     }
   } else {
@@ -525,21 +519,29 @@ bool FeatureMatcherController::Setup() {
     guided_matcher->Start();
   }
 
-  // If a worker failed to set up because it threw (e.g., a model that cannot be
-  // loaded), Wait rethrows the exception here. The worker has finished, so Wait
-  // returns immediately, and the destructor's Wait no longer throws.
-  for (auto& matcher : matchers_) {
-    if (!matcher->CheckValidSetup()) {
-      matcher->Wait();
-      return false;
+  // Wait on every failed worker so its exception cannot escape the destructor.
+  std::exception_ptr error;
+  bool valid_setup = true;
+  for (auto* workers : {&matchers_, &guided_matchers_}) {
+    for (auto& worker : *workers) {
+      if (worker->CheckValidSetup()) {
+        continue;
+      }
+      valid_setup = false;
+      try {
+        worker->Wait();
+      } catch (...) {
+        if (!error) {
+          error = std::current_exception();
+        }
+      }
     }
   }
-
-  for (auto& guided_matcher : guided_matchers_) {
-    if (!guided_matcher->CheckValidSetup()) {
-      guided_matcher->Wait();
-      return false;
-    }
+  if (error) {
+    std::rethrow_exception(error);
+  }
+  if (!valid_setup) {
+    return false;
   }
 
   is_setup_ = true;
