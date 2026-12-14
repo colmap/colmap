@@ -87,9 +87,8 @@ void ObservationManager::AddImage(const image_t image_id) {
     return;
   }
 
-  const auto& frame_ids = reconstruction_.RegFrameIds();
-  const FlatHashSet<frame_t> registered_frames(frame_ids.begin(),
-                                               frame_ids.end());
+  // Collect neighbor images and catch up visibility from already-registered
+  // neighbors (both correspondences and already-triangulated 3D points).
   FlatHashSet<image_t> neighbors;
   for (point2D_t point2D_idx = 0; point2D_idx < image.NumPoints2D();
        ++point2D_idx) {
@@ -101,18 +100,15 @@ void ObservationManager::AddImage(const image_t image_id) {
       }
       neighbors.insert(corr->image_id);
       const Image& neighbor = reconstruction_.Image(corr->image_id);
-      if (registered_frames.contains(neighbor.FrameId())) {
+      if (neighbor.HasPose()) {
         ++stats.num_visible_correspondences;
-      }
-      if (neighbor.HasPose() &&
-          neighbor.Point2D(corr->point2D_idx).HasPoint3D()) {
-        IncrementCorrespondenceHasPoint3D(image_id, point2D_idx);
+        if (neighbor.Point2D(corr->point2D_idx).HasPoint3D()) {
+          IncrementCorrespondenceHasPoint3D(image_id, point2D_idx);
+        }
       }
     }
   }
 
-  const bool already_registered =
-      image.HasPose() && registered_frames.contains(image.FrameId());
   for (const image_t neighbor_id : neighbors) {
     const auto it = image_stats_.find(neighbor_id);
     if (it == image_stats_.end()) {
@@ -128,20 +124,6 @@ void ObservationManager::AddImage(const image_t image_id) {
         correspondence_graph_->NumObservationsForImage(neighbor_id);
     neighbor_stats.num_correspondences =
         correspondence_graph_->NumCorrespondencesForImage(neighbor_id);
-    if (!already_registered) {
-      continue;
-    }
-
-    // The neighbor may already have counted these matches before this image
-    // was added to the manager. Recount only the neighbor's graph edges.
-    neighbor_stats.num_visible_correspondences =
-        correspondence_graph_->CountCorrespondencesIf(
-            neighbor_id, [&](image_t match_id) {
-              const auto& images = reconstruction_.Images();
-              const auto image_it = images.find(match_id);
-              return image_it != images.end() &&
-                     registered_frames.contains(image_it->second.FrameId());
-            });
   }
 }
 
