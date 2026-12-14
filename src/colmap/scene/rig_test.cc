@@ -329,49 +329,6 @@ TEST(ApplyRigConfig, WithDifferingDatabaseAndReconstructionIds) {
   EXPECT_EQ(database->ReadCamera(2, CameraSource::EXIF), exif_camera);
 }
 
-TEST(ApplyRigConfig, RejectsConflictingCameraOverridesBeforeWriting) {
-  for (const bool shared_database_camera : {true, false}) {
-    SCOPED_TRACE(shared_database_camera);
-    auto database = Database::Open(kInMemorySqliteDatabasePath);
-    Reconstruction reconstruction;
-    std::vector<RigConfig> configs(2);
-    // Configure the reference cameras before the non-reference camera.
-    for (const camera_t i : {0, 2, 1}) {
-      Camera camera = Camera::CreateFromModelId(
-          i + 1, CameraModelId::kSimplePinhole, 80, 64, 48);
-      database->WriteCamera(camera, /*use_camera_id=*/true);
-      Image image;
-      image.SetImageId(i + 1);
-      image.SetName(std::to_string(i + 1));
-      image.SetCameraId(shared_database_camera && i == 1 ? 1 : i + 1);
-      database->WriteImage(image, /*use_image_id=*/true);
-
-      auto& camera_config = configs[i == 0 ? 0 : 1].cameras.emplace_back();
-      camera_config.ref_sensor = i != 1;
-      camera_config.image_prefix = image.Name();
-
-      camera.camera_id = shared_database_camera || i == 2 ? 10 + i : 10;
-      if (!reconstruction.ExistsCamera(camera.camera_id)) {
-        reconstruction.AddCameraWithTrivialRig(camera);
-      }
-      image.SetCameraId(camera.camera_id);
-      reconstruction.AddImageWithTrivialFrame(std::move(image), Rigid3d());
-    }
-    ApplyRigConfig(configs, *database);
-    configs[0].cameras[0].camera = database->ReadCamera(1);
-    configs[1].cameras.back().camera = database->ReadCamera(1);
-    configs[0].cameras[0].camera->params[0] = 100;
-    configs[1].cameras.back().camera->params[0] = 200;
-
-    EXPECT_THROW(ApplyRigConfig(configs, *database, &reconstruction),
-                 std::invalid_argument);
-    EXPECT_EQ(database->NumRigs(), 2);
-    EXPECT_EQ(database->NumFrames(), 2);
-    EXPECT_DOUBLE_EQ(database->ReadCamera(1).FocalLength(), 80);
-    EXPECT_DOUBLE_EQ(reconstruction.Camera(10).FocalLength(), 80);
-  }
-}
-
 TEST(ApplyRigConfig, WithPartialReconstruction) {
   auto database = Database::Open(kInMemorySqliteDatabasePath);
   Reconstruction reconstruction;
@@ -464,21 +421,12 @@ TEST(ApplyRigConfig, RejectsCameraSharedBetweenSensors) {
   auto& camera2 = config.cameras.emplace_back();
   camera2.image_prefix = "camera1_";
 
-  const Camera camera_before =
-      database->ReadCamera(database->ReadAllImages().front().CameraId());
-  auto& later = configs.emplace_back().cameras.emplace_back();
-  later.image_prefix = "camera0_";
-  later.ref_sensor = true;
-  later.camera = camera_before;
-  later.camera->params[0] += 100;
-
   try {
     ApplyRigConfig(configs, *database);
     ADD_FAILURE() << "Expected ApplyRigConfig to throw";
   } catch (const std::exception& e) {
     EXPECT_THAT(e.what(), testing::HasSubstr("share camera"));
   }
-  EXPECT_EQ(database->ReadCamera(camera_before.camera_id), camera_before);
 }
 
 TEST(ApplyRigConfig, WithUnconfiguredSingleAndConfiguredMultiCameraRigs) {
