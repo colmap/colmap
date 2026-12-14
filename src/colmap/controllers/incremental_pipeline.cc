@@ -216,6 +216,9 @@ BundleAdjustmentOptions IncrementalPipelineOptions::GlobalBundleAdjustment()
   options.refine_extra_params = ba_refine_extra_params;
   options.refine_sensor_from_rig = ba_refine_sensor_from_rig;
   options.pose_prior.use_position = use_prior_position;
+  options.pose_prior.position_stddev = prior_position_stddev;
+  options.pose_prior.overwrite_position_covariance =
+      overwrite_prior_position_covariance;
   options.pose_prior.position_alignment_ransac.random_seed = random_seed;
   if (options.ceres) {
     options.ceres->solver_options.function_tolerance =
@@ -318,7 +321,6 @@ bool IncrementalPipelineOptions::Check() const {
   CHECK_OPTION_LT(ba_max_num_images_direct_dense_gpu_solver,
                   ba_max_num_images_direct_sparse_gpu_solver);
   CHECK_OPTION_GE(snapshot_frames_freq, 0);
-  CHECK_OPTION_GT(prior_position_loss_scale, 0.);
   CHECK_OPTION_GE(num_threads, -1);
   CHECK_OPTION_GE(random_seed, -1);
 #ifndef CASPAR_ENABLED
@@ -327,6 +329,7 @@ bool IncrementalPipelineOptions::Check() const {
 #endif
   CHECK_OPTION(Mapper().Check());
   CHECK_OPTION(Triangulation().Check());
+  CHECK_OPTION(GlobalBundleAdjustment().Check());
   return true;
 }
 
