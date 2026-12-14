@@ -646,7 +646,8 @@ void FeatureMatcherController::Match(
     }
 
     // Replace partial results only after the workers finish successfully.
-    if (output.existing_result == FeatureMatcherData::ExistingResult::kMatches) {
+    if (output.existing_result ==
+        FeatureMatcherData::ExistingResult::kMatches) {
       cache_->DeleteMatches(output.image_id1, output.image_id2);
     } else if (output.existing_result ==
                FeatureMatcherData::ExistingResult::kGeometry) {

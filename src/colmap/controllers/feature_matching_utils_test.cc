@@ -715,7 +715,8 @@ TEST(FeatureMatcherController, MatchSkipGeometricVerificationTwice) {
   controller.Match(pairs);
   EXPECT_TRUE(data.database->ExistsMatches(image_id1, image_id2));
   ASSERT_TRUE(data.database->ExistsTwoViewGeometry(image_id1, image_id2));
-  const auto retained = data.database->ReadTwoViewGeometry(image_id1, image_id2);
+  const auto retained =
+      data.database->ReadTwoViewGeometry(image_id1, image_id2);
   EXPECT_EQ(retained.config, imported_geometry.config);
   EXPECT_EQ(retained.inlier_matches, imported_geometry.inlier_matches);
 }
