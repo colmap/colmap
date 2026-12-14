@@ -2,7 +2,6 @@
 
 #include "colmap/scene/database_cache.h"
 
-#include "colmap/geometry/pose_prior.h"
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/string.h"
 #include "colmap/util/timer.h"
@@ -261,10 +260,6 @@ void DatabaseCache::Load(const Database& database, const Options& options) {
 
   pose_priors_ = database.ReadAllPosePriors();
 
-  if (options.convert_pose_priors_to_enu) {
-    ConvertPosePriorsToENU(pose_priors_);
-  }
-
   LOG(INFO) << StringPrintf(
       " %d in %.3fs", pose_priors_.size(), timer.ElapsedSeconds());
 
@@ -404,9 +399,6 @@ std::shared_ptr<DatabaseCache> DatabaseCache::CreateFromCache(
 
   // Copy pose priors.
   cache->pose_priors_ = database_cache.PosePriors();
-  if (options.convert_pose_priors_to_enu) {
-    ConvertPosePriorsToENU(cache->pose_priors_);
-  }
 
   // Build filtered correspondence graph with all images from connected frames.
   cache->correspondence_graph_ = std::make_shared<class CorrespondenceGraph>();

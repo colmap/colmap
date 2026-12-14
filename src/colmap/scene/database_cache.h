@@ -37,9 +37,6 @@ class DatabaseCache {
     // correspondences. If false (default), only images that participate in at
     // least one valid match pair are loaded.
     bool load_all_images = false;
-
-    // Whether to convert pose priors to ENU coordinate system.
-    bool convert_pose_priors_to_enu = false;
   };
 
   DatabaseCache();
