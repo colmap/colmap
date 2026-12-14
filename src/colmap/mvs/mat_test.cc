@@ -2,6 +2,12 @@
 
 #include "colmap/mvs/mat.h"
 
+#include "colmap/util/file.h"
+#include "colmap/util/testing.h"
+
+#include <string>
+#include <vector>
+
 #include <gtest/gtest.h>
 
 namespace colmap {
@@ -66,6 +72,35 @@ TEST(Mat, Fill) {
   mat.Set(1, 0, 0, 10);
   mat.Set(1, 0, 1, 10);
   mat.Set(1, 0, 2, 10);
+}
+
+TEST(Mat, WritePreservesPlanarFloatBytes) {
+  Mat<float> mat(2, 1, 2);
+  mat.Set(0, 0, 0, 1.0f);
+  mat.Set(0, 1, 0, 2.0f);
+  mat.Set(0, 0, 1, -0.0f);
+  mat.Set(0, 1, 1, -1.0f);
+  const auto path = CreateTestDir() / "mat.bin";
+  mat.Write(path);
+
+  constexpr char kExpected[] =
+      "2&1&2&"
+      "\x00\x00\x80\x3f"
+      "\x00\x00\x00\x40"
+      "\x00\x00\x00\x80"
+      "\x00\x00\x80\xbf";
+  std::vector<char> bytes;
+  ReadBinaryBlob(path, &bytes);
+  EXPECT_EQ(std::string(bytes.begin(), bytes.end()),
+            std::string(kExpected, sizeof(kExpected) - 1));
+}
+
+TEST(Mat, WriteEmptyPreservesHeader) {
+  const auto path = CreateTestDir() / "empty.bin";
+  Mat<float>(0, 2, 3).Write(path);
+  std::vector<char> bytes;
+  ReadBinaryBlob(path, &bytes);
+  EXPECT_EQ(std::string(bytes.begin(), bytes.end()), "0&2&3&");
 }
 
 }  // namespace

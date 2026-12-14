@@ -25,14 +25,6 @@ std::string BundleAdjustmentSummary::BriefReport() const {
 // BundleAdjustmentConfig
 ////////////////////////////////////////////////////////////////////////////////
 
-void BundleAdjustmentConfig::FixGauge(BundleAdjustmentGauge gauge) {
-  fixed_gauge_ = gauge;
-}
-
-BundleAdjustmentGauge BundleAdjustmentConfig::FixedGauge() const {
-  return fixed_gauge_;
-}
-
 size_t BundleAdjustmentConfig::NumImages() const { return image_ids_.size(); }
 
 size_t BundleAdjustmentConfig::NumPoints() const {
@@ -280,84 +272,30 @@ BundleAdjustmentBackendOptions& BundleAdjustmentBackendOptions::operator=(
   return *this;
 }
 
+bool BundleAdjustmentPosePriorOptions::Check() const {
+  CHECK_OPTION(position_stddev.allFinite() &&
+               (position_stddev.array() > 0).all());
+  return true;
+}
+
 bool BundleAdjustmentOptions::Check() const {
+  CHECK_OPTION(pose_prior.Check());
+  CHECK_OPTION(!pose_prior.use_position ||
+               backend != BundleAdjustmentBackend::CASPAR);
   return THROW_CHECK_NOTNULL(ceres)->Check();
 }
 
 std::unique_ptr<BundleAdjuster> CreateDefaultBundleAdjuster(
     const BundleAdjustmentOptions& options,
     const BundleAdjustmentConfig& config,
-    Reconstruction& reconstruction) {
+    Reconstruction& reconstruction,
+    const BundleAdjustmentPriors& priors) {
   switch (options.backend) {
     case BundleAdjustmentBackend::CERES:
-      return CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+      return CreateDefaultCeresBundleAdjuster(
+          options, config, reconstruction, priors);
     case BundleAdjustmentBackend::CASPAR:
       return CreateDefaultCasparBundleAdjuster(options, config, reconstruction);
-  }
-  LOG(FATAL_THROW) << "Unknown bundle adjustment backend: "
-                   << static_cast<int>(options.backend);
-  return nullptr;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-// PosePriorBundleAdjustmentOptions
-////////////////////////////////////////////////////////////////////////////////
-
-PosePriorBundleAdjustmentBackendOptions::
-    PosePriorBundleAdjustmentBackendOptions()
-    : ceres(std::make_shared<CeresPosePriorBundleAdjustmentOptions>()) {}
-
-PosePriorBundleAdjustmentBackendOptions::
-    PosePriorBundleAdjustmentBackendOptions(
-        const PosePriorBundleAdjustmentBackendOptions& other) {
-  if (other.ceres) {
-    ceres =
-        std::make_shared<CeresPosePriorBundleAdjustmentOptions>(*other.ceres);
-  }
-}
-
-PosePriorBundleAdjustmentBackendOptions&
-PosePriorBundleAdjustmentBackendOptions::operator=(
-    const PosePriorBundleAdjustmentBackendOptions& other) {
-  if (this == &other) {
-    return *this;
-  }
-  if (other.ceres) {
-    ceres =
-        std::make_shared<CeresPosePriorBundleAdjustmentOptions>(*other.ceres);
-  } else {
-    ceres.reset();
-  }
-  return *this;
-}
-
-bool PosePriorBundleAdjustmentOptions::Check() const {
-  CHECK_OPTION_GT(prior_position_fallback_stddev, 0);
-  return THROW_CHECK_NOTNULL(ceres)->Check();
-}
-
-std::unique_ptr<BundleAdjuster> CreatePosePriorBundleAdjuster(
-    const BundleAdjustmentOptions& options,
-    const PosePriorBundleAdjustmentOptions& prior_options,
-    const BundleAdjustmentConfig& config,
-    std::vector<PosePrior> pose_priors,
-    Reconstruction& reconstruction) {
-  switch (options.backend) {
-    case BundleAdjustmentBackend::CERES:
-      return CreatePosePriorCeresBundleAdjuster(options,
-                                                prior_options,
-                                                config,
-                                                std::move(pose_priors),
-                                                reconstruction);
-    case BundleAdjustmentBackend::CASPAR:
-#ifdef CASPAR_ENABLED
-      LOG(FATAL_THROW) << "Caspar BA backend does not support pose priors";
-#else
-      LOG(FATAL_THROW)
-          << "Caspar BA backend selected but COLMAP was built without "
-             "CASPAR_ENABLED; rebuild with -DCASPAR_ENABLED=ON to use it";
-#endif
-      return nullptr;
   }
   LOG(FATAL_THROW) << "Unknown bundle adjustment backend: "
                    << static_cast<int>(options.backend);

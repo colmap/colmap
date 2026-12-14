@@ -3,12 +3,15 @@
 #include "colmap/scene/reconstruction_io.h"
 
 #include "colmap/scene/synthetic.h"
+#include "colmap/util/endian.h"
 #include "colmap/util/testing.h"
 
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <locale>
 #include <sstream>
+#include <stdexcept>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -368,6 +371,21 @@ TEST_P(ParameterizedReaderWriterTests, RoundtripImageNamesWithWhitespace) {
   EXPECT_EQ(orig.Images(), test.Images());
 }
 
+TEST(ReconstructionBinary, ReadImagesRejectsUnterminatedNames) {
+  std::stringstream stream;
+  WriteBinaryLittleEndian<uint64_t>(&stream, 1);  // num_reg_images
+  WriteBinaryLittleEndian<image_t>(&stream, 1);
+  for (int i = 0; i < 7; ++i) {
+    WriteBinaryLittleEndian<double>(&stream, 0);  // cam_from_world
+  }
+  WriteBinaryLittleEndian<camera_t>(&stream, 1);
+  stream << "image.png";  // Missing '\0' terminator.
+  Reconstruction reconstruction;
+  EXPECT_THAT([&] { ReadImagesBinary(reconstruction, stream); },
+              testing::ThrowsMessage<std::invalid_argument>(
+                  testing::HasSubstr("Image name must be null-terminated")));
+}
+
 INSTANTIATE_TEST_SUITE_P(
     ReaderWriterTests,
     ParameterizedReaderWriterTests,
@@ -394,8 +412,7 @@ TEST(ExportNVM, Nominal) {
   EXPECT_TRUE(std::filesystem::exists(nvm_path));
 }
 
-TEST(ExportNVM, UnsupportedCameraModel) {
-  Reconstruction reconstruction;
+void SynthesizeFullOpenCVReconstruction(Reconstruction* reconstruction) {
   SyntheticDatasetOptions synthetic_dataset_options;
   synthetic_dataset_options.num_rigs = 1;
   synthetic_dataset_options.num_cameras_per_rig = 1;
@@ -404,12 +421,45 @@ TEST(ExportNVM, UnsupportedCameraModel) {
   synthetic_dataset_options.camera_model_id = FullOpenCVCameraModel::model_id;
   synthetic_dataset_options.camera_params = {
       1280, 1280, 512, 384, 0.05, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+  SynthesizeDataset(synthetic_dataset_options, reconstruction);
+}
+
+TEST(ExportNVM, UnsupportedCameraModel) {
+  Reconstruction reconstruction;
+  SynthesizeFullOpenCVReconstruction(&reconstruction);
 
   const auto test_dir = CreateTestDir();
   const auto nvm_path = test_dir / "export.nvm";
 
   EXPECT_FALSE(ExportNVM(reconstruction, nvm_path));
+}
+
+TEST(ExportNVM, FeatureCoordinatesRelativeToImageCenter) {
+  Reconstruction reconstruction;
+  Camera camera = Camera::CreateFromModelId(
+      1, SimplePinholeCameraModel::model_id, 700, 640, 481);
+  // The NVM origin is the image center, not the principal point.
+  camera.SetPrincipalPointX(300);
+  camera.SetPrincipalPointY(260);
+  reconstruction.AddCameraWithTrivialRig(camera);
+  Image image;
+  image.SetImageId(1);
+  image.SetCameraId(1);
+  image.SetName("1.jpg");
+  image.SetPoints2D({Eigen::Vector2d(350, 220.5)});
+  reconstruction.AddImageWithTrivialFrame(image, Rigid3d());
+  Track track;
+  track.AddElement(1, 0);
+  reconstruction.AddPoint3D(Eigen::Vector3d(0, 0, 5), track);
+
+  const auto nvm_path = CreateTestDir() / "export.nvm";
+  ASSERT_TRUE(ExportNVM(reconstruction, nvm_path));
+  std::ifstream file(nvm_path);
+  const std::vector<std::string> tokens{
+      std::istream_iterator<std::string>(file), {}};
+  ASSERT_GE(tokens.size(), 2);
+  EXPECT_EQ(std::stod(tokens[tokens.size() - 2]), 30);
+  EXPECT_EQ(std::stod(tokens[tokens.size() - 1]), -20);
 }
 
 TEST(ExportCam, Nominal) {
@@ -437,15 +487,7 @@ TEST(ExportCam, Nominal) {
 
 TEST(ExportCam, UnsupportedCameraModel) {
   Reconstruction reconstruction;
-  SyntheticDatasetOptions synthetic_dataset_options;
-  synthetic_dataset_options.num_rigs = 1;
-  synthetic_dataset_options.num_cameras_per_rig = 1;
-  synthetic_dataset_options.num_frames_per_rig = 1;
-  synthetic_dataset_options.num_points3D = 5;
-  synthetic_dataset_options.camera_model_id = FullOpenCVCameraModel::model_id;
-  synthetic_dataset_options.camera_params = {
-      1280, 1280, 512, 384, 0.05, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+  SynthesizeFullOpenCVReconstruction(&reconstruction);
 
   const auto test_dir = CreateTestDir();
 
@@ -474,15 +516,7 @@ TEST(ExportRecon3D, Nominal) {
 
 TEST(ExportRecon3D, UnsupportedCameraModel) {
   Reconstruction reconstruction;
-  SyntheticDatasetOptions synthetic_dataset_options;
-  synthetic_dataset_options.num_rigs = 1;
-  synthetic_dataset_options.num_cameras_per_rig = 1;
-  synthetic_dataset_options.num_frames_per_rig = 1;
-  synthetic_dataset_options.num_points3D = 5;
-  synthetic_dataset_options.camera_model_id = FullOpenCVCameraModel::model_id;
-  synthetic_dataset_options.camera_params = {
-      1280, 1280, 512, 384, 0.05, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+  SynthesizeFullOpenCVReconstruction(&reconstruction);
 
   const auto test_dir = CreateTestDir();
 
@@ -510,15 +544,7 @@ TEST(ExportBundler, Nominal) {
 
 TEST(ExportBundler, UnsupportedCameraModel) {
   Reconstruction reconstruction;
-  SyntheticDatasetOptions synthetic_dataset_options;
-  synthetic_dataset_options.num_rigs = 1;
-  synthetic_dataset_options.num_cameras_per_rig = 1;
-  synthetic_dataset_options.num_frames_per_rig = 1;
-  synthetic_dataset_options.num_points3D = 5;
-  synthetic_dataset_options.camera_model_id = FullOpenCVCameraModel::model_id;
-  synthetic_dataset_options.camera_params = {
-      1280, 1280, 512, 384, 0.05, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+  SynthesizeFullOpenCVReconstruction(&reconstruction);
 
   const auto test_dir = CreateTestDir();
   const auto bundler_path = test_dir / "bundle.out";
@@ -563,6 +589,8 @@ TEST(ExportVRML, Nominal) {
       reconstruction, images_path, points3D_path, image_scale, image_rgb);
   EXPECT_TRUE(std::filesystem::exists(images_path));
   EXPECT_TRUE(std::filesystem::exists(points3D_path));
+  EXPECT_THAT(ReadFileAsString(images_path),
+              testing::StartsWith("#VRML V2.0 utf8\n"));
 }
 
 // Custom numpunct facet that uses comma as decimal separator, for testing
