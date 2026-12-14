@@ -401,9 +401,19 @@ void DenseReconstructionWidget::Fusion() {
         auto fused_points_visibility =
             fuser->GetController()->GetFusedPointsVisibility();
         const auto output_path = workspace_path / kFusedFileName;
-        WriteBinaryPlyPoints(output_path, fused_points);
-        mvs::WritePointsVisibility(AddFileExtension(output_path, ".vis"),
-                                   fused_points_visibility);
+        try {
+          WriteBinaryPlyPoints(output_path, fused_points);
+          mvs::WritePointsVisibility(AddFileExtension(output_path, ".vis"),
+                                     fused_points_visibility);
+        } catch (const std::exception& e) {
+          QMetaObject::invokeMethod(
+              this,
+              [this, message = QString::fromStdString(e.what())]() {
+                QMessageBox::critical(this, "", message);
+              },
+              Qt::QueuedConnection);
+          return;
+        }
         main_window_->model_viewer_widget_->point_cloud =
             std::move(fused_points);
         write_fused_points_action_->trigger();
@@ -437,9 +447,12 @@ void DenseReconstructionWidget::PoissonMeshing() {
   if (ExistsFile(workspace_path / kFusedFileName)) {
     thread_control_widget_->StartFunction(
         "Poisson Meshing...", [this, workspace_path]() {
-          mvs::PoissonMeshing(*options_->poisson_meshing,
-                              workspace_path / kFusedFileName,
-                              workspace_path / kPoissonMeshedFileName);
+          THROW_CHECK(
+              mvs::PoissonMeshing(*options_->poisson_meshing,
+                                  workspace_path / kFusedFileName,
+                                  workspace_path / kPoissonMeshedFileName))
+              << "Poisson meshing failed: "
+              << workspace_path / kPoissonMeshedFileName;
           LoadAndDisplayMesh(workspace_path / kPoissonMeshedFileName);
         });
   }

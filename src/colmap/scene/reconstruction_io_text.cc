@@ -396,6 +396,8 @@ void WriteRigsText(const Reconstruction& reconstruction,
   std::ofstream file(path, std::ios::trunc);
   THROW_CHECK_FILE_OPEN(file, path);
   WriteRigsText(reconstruction, file);
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void WriteCamerasText(const Reconstruction& reconstruction,
@@ -435,6 +437,8 @@ void WriteCamerasText(const Reconstruction& reconstruction,
   std::ofstream file(path, std::ios::trunc);
   THROW_CHECK_FILE_OPEN(file, path);
   WriteCamerasText(reconstruction, file);
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void WriteFramesText(const Reconstruction& reconstruction,
@@ -484,6 +488,8 @@ void WriteFramesText(const Reconstruction& reconstruction,
   std::ofstream file(path, std::ios::trunc);
   THROW_CHECK_FILE_OPEN(file, path);
   WriteFramesText(reconstruction, file);
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void WriteImagesText(const Reconstruction& reconstruction,
@@ -550,6 +556,8 @@ void WriteImagesText(const Reconstruction& reconstruction,
   std::ofstream file(path, std::ios::trunc);
   THROW_CHECK_FILE_OPEN(file, path);
   WriteImagesText(reconstruction, file);
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void WritePoints3DText(const Reconstruction& reconstruction,
@@ -598,6 +606,8 @@ void WritePoints3DText(const Reconstruction& reconstruction,
   std::ofstream file(path, std::ios::trunc);
   THROW_CHECK_FILE_OPEN(file, path);
   WritePoints3DText(reconstruction, file);
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 }  // namespace colmap

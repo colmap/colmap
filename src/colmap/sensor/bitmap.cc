@@ -8,9 +8,11 @@
 #include "colmap/util/oiio_utils.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 #include <OpenImageIO/color.h>
+#include <OpenImageIO/filesystem.h>
 #include <OpenImageIO/imagebufalgo.h>
 #include <OpenImageIO/imageio.h>
 
@@ -498,7 +500,9 @@ bool Bitmap::Read(const std::filesystem::path& path,
 bool Bitmap::Write(const std::filesystem::path& path,
                    const bool delinearize_colorspace) const {
   const std::string utf8_path = PathToUtf8(path);
-  const auto output = OIIO::ImageOutput::create(utf8_path);
+  std::unique_ptr<FILE, int (*)(FILE*)> file(nullptr, std::fclose);
+  std::unique_ptr<OIIO::Filesystem::IOFile> proxy;
+  auto output = OIIO::ImageOutput::create(utf8_path);
   if (!output) {
     std::cerr << "Could not create an ImageOutput for " << path
               << ", error = " << OIIO::geterror() << "\n";
@@ -544,6 +548,23 @@ bool Bitmap::Write(const std::filesystem::path& path,
     }
   }
 
+  // Keep ownership of the file: OIIO's IOFile discards fclose errors.
+  // OIIO 3 supports TIFF directory rereads through an IOProxy.
+  const bool is_tiff = std::string_view(output->format_name()) == "tiff";
+  if (output->supports("ioproxy") &&
+      (!is_tiff || OIIO_VERSION >= OIIO_MAKE_VERSION(3, 0, 0))) {
+    file.reset(OIIO::Filesystem::fopen(utf8_path, is_tiff ? "w+b" : "wb"));
+    if (!file) {
+      VLOG(3) << "Could not open " << path;
+      return false;
+    }
+    proxy = std::make_unique<OIIO::Filesystem::IOFile>(
+        file.get(), OIIO::Filesystem::IOProxy::Write);
+    if (!output->set_ioproxy(proxy.get())) {
+      return false;
+    }
+  }
+
   if (!output->open(utf8_path, meta_data.image_spec)) {
     VLOG(3) << "Could not open " << path << ", error = " << output->geterror()
             << "\n";
@@ -560,6 +581,17 @@ bool Bitmap::Write(const std::filesystem::path& path,
     VLOG(3) << "Error closing " << path << ", error = " << output->geterror()
             << "\n";
     return false;
+  }
+
+  output.reset();
+  proxy.reset();
+  if (file) {
+    const bool write_success = std::ferror(file.get()) == 0;
+    const bool close_success = std::fclose(file.release()) == 0;
+    if (!write_success || !close_success) {
+      VLOG(3) << "Error closing " << path;
+      return false;
+    }
   }
 
   return true;

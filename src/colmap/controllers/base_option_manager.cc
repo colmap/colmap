@@ -374,6 +374,7 @@ void BaseOptionManager::Write(const std::filesystem::path& path) const {
   SetFullPrecTextStream(file);
   boost::property_tree::write_ini(file, pt);
   file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 }  // namespace colmap
