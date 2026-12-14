@@ -939,8 +939,6 @@ int RunModelSplitter(int argc, char** argv) {
 
     double x1, y1, z1, x2, y2, z2;
     std::string tile_key;
-    std::vector<Eigen::AlignedBox3d> bounds;
-    tile_keys.clear();
     file >> tile_key >> x1 >> y1 >> z1 >> x2 >> y2 >> z2;
     while (!file.fail()) {
       tile_keys.push_back(tile_key);

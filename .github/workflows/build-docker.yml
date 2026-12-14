@@ -13,10 +13,17 @@ on:
 env:
   IS_RELEASE: ${{ github.event_name == 'release' || startsWith(github.ref, 'refs/tags') }}
   CCACHE_DIR: build/.ccache
-  CCACHE_MAXSIZE: 100M
+  CCACHE_MAXSIZE: 200M
 
 jobs:
   build:
+    # Skip auxiliary releases (mirrored dependencies, models, datasets), which
+    # are not COLMAP releases and must not trigger builds or deployments.
+    if: >-
+      github.event_name != 'release' ||
+      !(startsWith(github.ref_name, 'deps-') ||
+        startsWith(github.ref_name, 'models-') ||
+        startsWith(github.ref_name, 'datasets-'))
     name: ubuntu-24.04
     runs-on: ubuntu-24.04
     permissions:
