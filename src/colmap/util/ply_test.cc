@@ -546,6 +546,35 @@ TEST(Ply, ReadPlyMeshWithoutTexcoords) {
   EXPECT_TRUE(loaded.texture_file.empty());
 }
 
+TEST(Ply, ReadTextPlyMeshRequiresEachDeclaredRecord) {
+  const auto test_file = CreateTestDir() / "mesh.ply";
+  const auto write_mesh = [&test_file](const int num_vertices,
+                                       const int num_faces) {
+    std::ofstream file(test_file, std::ios::binary);
+    file << "ply\n"
+         << "format ascii 1.0\n"
+         << "element vertex " << num_vertices << "\n"
+         << "property float x\n"
+         << "property float y\n"
+         << "property float z\n"
+         << "element face " << num_faces << "\n"
+         << "property list uchar int vertex_index\n"
+         << "end_header\n"
+         << "0 0 0\n1 0 0\n0 1 0";
+    if (num_faces > 0) {
+      file << "\n3 0 1 2";
+    }
+  };
+  write_mesh(3, 1);
+  EXPECT_EQ(ReadPlyMesh(test_file).mesh.faces.size(), 1);
+  write_mesh(3, 2);
+  EXPECT_THROW(ReadPlyMesh(test_file), std::invalid_argument);
+  write_mesh(3, 0);
+  EXPECT_EQ(ReadPlyMesh(test_file).mesh.vertices.size(), 3);
+  write_mesh(4, 0);
+  EXPECT_THROW(ReadPlyMesh(test_file), std::invalid_argument);
+}
+
 TEST(Ply, ReadTextPlyMeshWithVertexColors) {
   const auto test_file =
       WriteTextPlyMesh("mesh_colors.ply",
