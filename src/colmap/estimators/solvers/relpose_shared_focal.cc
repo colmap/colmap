@@ -179,13 +179,11 @@ bool RelativePoseSharedFocalEstimator::Refine(const std::vector<X_t>& points1,
   }
 
   // Nonlinear pixel-space Sampson refinement of the joint 6-DoF (5-DoF pose
-  // plus shared focal) via colmap::TinySolver (fixed-size, allocation-free,
-  // autodiff), applying the shared-focal relative pose manifold. Plain least
-  // squares: the points are assumed to be the inlier set, so robustness comes
-  // from the RANSAC inlier selection.
+  // plus shared focal) via colmap::TinySolver, applying the shared-focal
+  // relative pose manifold. Plain least squares: the points are assumed to be
+  // the inlier set, with robustness supplied by RANSAC's inlier selection.
   TinyFocalSampsonErrorCostFunctor functor(points1, points2);
-  TinyFocalSampsonErrorCostFunctor::AutoDiffFunction f(functor);
-  using Solver = TinySolver<decltype(f), RelativePoseSharedFocalManifold>;
+  using Solver = TinySolver<decltype(functor), RelativePoseSharedFocalManifold>;
   Solver solver;
   Solver::Options options;
   options.max_num_iterations = 25;
@@ -193,7 +191,7 @@ bool RelativePoseSharedFocalEstimator::Refine(const std::vector<X_t>& points1,
   Eigen::Matrix<double, 8, 1> x;
   x.head<7>() = RelPoseParamsFromRigid3d(cam2_from_cam1);
   x[7] = std::log(model->focal);
-  if (solver.Solve(f, &x, options).status == Solver::NUMERICAL_FAILURE) {
+  if (solver.Solve(functor, &x, options).status == Solver::NUMERICAL_FAILURE) {
     return false;
   }
 
