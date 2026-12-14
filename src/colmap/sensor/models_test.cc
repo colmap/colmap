@@ -307,6 +307,52 @@ void TestModel(const std::vector<double>& params) {
   // models/jacobian_test.cc.
 }
 
+template <typename CameraModel>
+void TestUndistortionJacobianAtReturnedPoint() {
+  SCOPED_TRACE(CameraModel::model_name);
+  constexpr int kNumParams = CameraModel::num_params;
+  using Jet = ceres::Jet<double, kNumParams + 2>;
+  std::vector<double> params = CameraModel::InitializeParams(1000, 1000, 800);
+  for (size_t i = 0; i < CameraModel::num_extra_params; ++i) {
+    params[CameraModel::extra_params_idxs[i]] =
+        i == 0 ? -0.05 : 0.001 / (i + 1);
+  }
+  Jet params_jet[kNumParams];
+  for (int i = 0; i < kNumParams; ++i) {
+    params_jet[i] = Jet(params[i], i);
+  }
+  for (const Eigen::Vector2d& xy : {Eigen::Vector2d(100, 0),
+                                    Eigen::Vector2d(500, 400),
+                                    Eigen::Vector2d(900, 800)}) {
+    SCOPED_TRACE(xy.transpose());
+    const Jet x(xy.x(), kNumParams);
+    const Jet y(xy.y(), kNumParams + 1);
+    Jet u, v;
+    ASSERT_TRUE(CameraModel::CamFromImg(params_jet, x, y, &u, &v));
+    Jet x_round_trip, y_round_trip;
+    ASSERT_TRUE(CameraModel::ImgFromCam(
+        params_jet, u, v, Jet(1), &x_round_trip, &y_round_trip));
+    EXPECT_NEAR(x_round_trip.a, x.a, 1e-7);
+    EXPECT_NEAR(y_round_trip.a, y.a, 1e-7);
+    // The composition is the identity in pixel coordinates and independent of
+    // every camera parameter. This checks both parts of the implicit Jacobian.
+    EXPECT_LT((x_round_trip.v - x.v).cwiseAbs().maxCoeff(), 1e-8);
+    EXPECT_LT((y_round_trip.v - y.v).cwiseAbs().maxCoeff(), 1e-8);
+  }
+}
+
+TEST(IterativeUndistortion, JacobiansAtReturnedPoint) {
+  TestUndistortionJacobianAtReturnedPoint<SimpleRadialCameraModel>();
+  TestUndistortionJacobianAtReturnedPoint<RadialCameraModel>();
+  TestUndistortionJacobianAtReturnedPoint<OpenCVCameraModel>();
+  TestUndistortionJacobianAtReturnedPoint<FullOpenCVCameraModel>();
+  TestUndistortionJacobianAtReturnedPoint<OpenCVFisheyeCameraModel>();
+  TestUndistortionJacobianAtReturnedPoint<SimpleRadialFisheyeCameraModel>();
+  TestUndistortionJacobianAtReturnedPoint<RadialFisheyeCameraModel>();
+  TestUndistortionJacobianAtReturnedPoint<ThinPrismFisheyeCameraModel>();
+  TestUndistortionJacobianAtReturnedPoint<RadTanThinPrismFisheyeModel>();
+}
+
 TEST(SimplePinhole, Nominal) {
   TestModel<SimplePinholeCameraModel>({655.123, 386.123, 511.123});
 }
