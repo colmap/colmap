@@ -50,42 +50,23 @@ void ReconstructionManagerWidget::Update() {
 
   view()->setMinimumWidth(max_width);
 
-  if (reconstruction_manager_->Size() == 0) {
-    setCurrentIndex(0);
-  } else {
-    const int max_idx = static_cast<int>(reconstruction_manager_->Size());
-    if (prev_idx <= max_idx) {
-      setCurrentIndex(prev_idx);
-    } else {
-      setCurrentIndex(max_idx);
-    }
-  }
+  setCurrentIndex(
+      std::min(prev_idx, static_cast<int>(reconstruction_manager_->Size())));
 
   blockSignals(false);
 }
 
 size_t ReconstructionManagerWidget::SelectedReconstructionIdx() const {
-  if (reconstruction_manager_->Size() == 0) {
+  if (reconstruction_manager_->Size() == 0 || currentIndex() == 0) {
     return kNewestReconstructionIdx;
-  } else {
-    if (currentIndex() == 0) {
-      return kNewestReconstructionIdx;
-    } else {
-      return currentIndex() - 1;
-    }
   }
+  return currentIndex() - 1;
 }
 
 void ReconstructionManagerWidget::SelectReconstruction(const size_t idx) {
-  if (reconstruction_manager_->Size() == 0) {
-    blockSignals(true);
-    setCurrentIndex(0);
-    blockSignals(false);
-  } else {
-    blockSignals(true);
-    setCurrentIndex(idx + 1);
-    blockSignals(false);
-  }
+  blockSignals(true);
+  setCurrentIndex(reconstruction_manager_->Size() == 0 ? 0 : idx + 1);
+  blockSignals(false);
 }
 
 }  // namespace colmap
