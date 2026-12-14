@@ -404,41 +404,6 @@ void BindBundleAdjuster(py::module& m) {
               "it in place via `.append()`.");
   MakeDataclass(PyBundleAdjustmentPriors);
 
-  // Deprecated Ceres-specific pose prior bundle adjustment options
-  using CeresPosePriorBAOpts = CeresPosePriorBundleAdjustmentOptions;
-  auto PyCeresPosePriorBundleAdjustmentOptions =
-      py::classh<CeresPosePriorBAOpts>(m,
-                                       "CeresPosePriorBundleAdjustmentOptions")
-          .def(py::init<>())
-          .def_readwrite(
-              "prior_position_loss_function_type",
-              &CeresPosePriorBAOpts::prior_position_loss_function_type,
-              "Loss function for prior position loss.")
-          .def_readwrite("prior_position_loss_scale",
-                         &CeresPosePriorBAOpts::prior_position_loss_scale,
-                         "Threshold on the residual for the robust loss (sqrt "
-                         "of chi2 for 3DOF at 95% = 2.795).")
-          .def("check", &CeresPosePriorBAOpts::Check);
-  MakeDataclass(PyCeresPosePriorBundleAdjustmentOptions);
-
-  // Deprecated solver-agnostic pose prior bundle adjustment options
-  using PosePriorBAOpts = PosePriorBundleAdjustmentOptions;
-  auto PyPosePriorBundleAdjustmentOptions =
-      py::classh<PosePriorBAOpts>(m, "PosePriorBundleAdjustmentOptions")
-          .def(py::init<>())
-          .def_readwrite(
-              "prior_position_fallback_stddev",
-              &PosePriorBAOpts::prior_position_fallback_stddev,
-              "Fallback if no prior position covariance is provided.")
-          .def_readwrite("alignment_ransac",
-                         &PosePriorBAOpts::alignment_ransac_options,
-                         "RANSAC options for Sim3 alignment.")
-          .def_readwrite("ceres",
-                         &PosePriorBAOpts::ceres,
-                         "Ceres-specific pose prior bundle adjustment options.")
-          .def("check", &PosePriorBAOpts::Check);
-  MakeDataclass(PyPosePriorBundleAdjustmentOptions);
-
   py::classh<BundleAdjuster, PyBundleAdjuster>(m, "BundleAdjuster")
       .def(py::init([](const BundleAdjustmentOptions& options,
                        const BundleAdjustmentConfig& config) {
@@ -499,26 +464,4 @@ void BindBundleAdjuster(py::module& m) {
       "Create a Ceres bundle adjuster. If options.pose_prior.use_position is "
       "enabled and the position priors are usable, the reconstruction is "
       "aligned to them at construction.");
-
-  m.def("create_pose_prior_bundle_adjuster",
-        CreatePosePriorBundleAdjuster,
-        "options"_a,
-        "prior_options"_a,
-        "config"_a,
-        "pose_priors"_a,
-        "reconstruction"_a,
-        py::keep_alive<0, 5>(),
-        "Deprecated: use create_default_bundle_adjuster with "
-        "options.pose_prior.use_position and BundleAdjustmentPriors instead.");
-
-  m.def("create_pose_prior_ceres_bundle_adjuster",
-        CreatePosePriorCeresBundleAdjuster,
-        "options"_a,
-        "prior_options"_a,
-        "config"_a,
-        "pose_priors"_a,
-        "reconstruction"_a,
-        py::keep_alive<0, 5>(),
-        "Deprecated: use create_default_ceres_bundle_adjuster with "
-        "options.pose_prior.use_position and BundleAdjustmentPriors instead.");
 }

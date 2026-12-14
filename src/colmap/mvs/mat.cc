@@ -32,6 +32,10 @@ void Mat<float>::Read(const std::filesystem::path& path) {
     THROW_CHECK_GT(dimension, 0) << path;
   }
   const auto [width, height, depth] = dimensions;
+  const size_t required_depth = RequiredReadDepth();
+  if (required_depth != 0) {
+    THROW_CHECK_EQ(depth, required_depth) << path;
+  }
 
   const auto data_start = file.tellg();
   file.seekg(0, std::ios::end);

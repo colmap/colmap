@@ -2,6 +2,10 @@
 
 #include "colmap/mvs/depth_map.h"
 
+#include "colmap/util/testing.h"
+
+#include <stdexcept>
+
 #include <gtest/gtest.h>
 
 namespace colmap {
@@ -24,6 +28,25 @@ TEST(DepthMap, NonEmpty) {
   EXPECT_EQ(depth_map.GetDepth(), 1);
   EXPECT_EQ(depth_map.GetDepthMin(), 0);
   EXPECT_EQ(depth_map.GetDepthMax(), 1);
+}
+
+TEST(DepthMap, ReadRequiresOneChannel) {
+  const auto path = CreateTestDir() / "depth.bin";
+  DepthMap map(1, 2, 0.25f, 100.0f);
+  map.Fill(7.0f);
+
+  Mat<float>(3, 1, 3).Write(path);
+  Mat<float>& reader = map;
+  EXPECT_THROW(reader.Read(path), std::invalid_argument);
+  EXPECT_EQ(map.GetWidth(), 1);
+  EXPECT_EQ(map.GetHeight(), 2);
+  EXPECT_EQ(map.GetData(), std::vector<float>({7.0f, 7.0f}));
+
+  DepthMap(3, 1, 0.0f, 1.0f).Write(path);
+  reader.Read(path);
+  EXPECT_EQ(map.GetWidth(), 3);
+  EXPECT_EQ(map.GetHeight(), 1);
+  EXPECT_EQ(map.GetDepth(), 1);
 }
 
 TEST(DepthMap, Rescale) {

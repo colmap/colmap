@@ -699,6 +699,9 @@ TEST(RectifyAndUndistortStereoImages, Nominal) {
   Bitmap distorted_image2(100, 100, true);
   distorted_image2.Fill(BitmapColor<uint8_t>(0, 255, 0));  // Green image
 
+  distorted_image1.SetMetaData("Artist", "left");
+  distorted_image2.SetMetaData("Artist", "right");
+
   // Create relative pose between cameras (typical stereo baseline).
   const Rigid3d cam2_from_cam1(
       Eigen::Quaterniond(EulerAnglesToRotationMatrix(0.0, 0.05, 0.0)),
@@ -725,6 +728,8 @@ TEST(RectifyAndUndistortStereoImages, Nominal) {
   EXPECT_EQ(undistorted_camera.height, undistorted_image1.Height());
   EXPECT_EQ(undistorted_image1.Width(), undistorted_image2.Width());
   EXPECT_EQ(undistorted_image1.Height(), undistorted_image2.Height());
+  EXPECT_EQ(undistorted_image1.GetMetaData("Artist"), "left");
+  EXPECT_EQ(undistorted_image2.GetMetaData("Artist"), "right");
 }
 
 }  // namespace
