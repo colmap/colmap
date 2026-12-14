@@ -4,19 +4,10 @@
 
 #include <queue>
 
-#include <boost/graph/adjacency_list.hpp>
-#include <boost/graph/kruskal_min_spanning_tree.hpp>
+#include <boost/pending/disjoint_sets.hpp>
 
 namespace colmap {
 namespace {
-
-using BoostGraph =
-    boost::adjacency_list<boost::vecS,
-                          boost::vecS,
-                          boost::undirectedS,
-                          boost::no_property,
-                          boost::property<boost::edge_weight_t, float>>;
-using EdgeDescriptor = boost::graph_traits<BoostGraph>::edge_descriptor;
 
 // Build parent pointers from adjacency list using BFS from root.
 void BuildParentsFromAdjacencyList(
@@ -58,30 +49,33 @@ SpanningTree ComputeSpanningTreeInternal(
     return tree;
   }
 
-  // Build boost graph.
-  BoostGraph graph(num_nodes);
-  auto weight_map = boost::get(boost::edge_weight, graph);
-
+  // Keep only edge indices in the priority queue instead of materializing a
+  // second, bidirectional copy of the input graph.
+  const auto compare = [&weights, maximize](size_t i, size_t j) {
+    return maximize ? weights[i] < weights[j] : weights[i] > weights[j];
+  };
+  std::priority_queue<size_t, std::vector<size_t>, decltype(compare)> queue(
+      compare);
   for (size_t i = 0; i < edges.size(); ++i) {
-    const auto& edge = edges[i];
-    const float weight = maximize ? -weights[i] : weights[i];
-    auto [e, inserted] = boost::add_edge(edge.first, edge.second, graph);
-    if (inserted) {
-      weight_map[e] = weight;
-    }
+    queue.push(i);
   }
 
-  // Run Kruskal's algorithm.
-  std::vector<EdgeDescriptor> mst_edges;
-  boost::kruskal_minimum_spanning_tree(graph, std::back_inserter(mst_edges));
-
-  // Convert MST edges to adjacency list.
+  // Run Kruskal's algorithm, retaining adjacency only for the selected tree.
+  boost::disjoint_sets_with_storage<> sets(num_nodes);
   std::vector<std::vector<int>> adjacency_list(num_nodes);
-  for (const auto& edge : mst_edges) {
-    const int source = static_cast<int>(boost::source(edge, graph));
-    const int target = static_cast<int>(boost::target(edge, graph));
+  int num_tree_edges = 0;
+  while (!queue.empty() && num_tree_edges < num_nodes - 1) {
+    const auto [source, target] = edges[queue.top()];
+    queue.pop();
+    const auto source_root = sets.find_set(source);
+    const auto target_root = sets.find_set(target);
+    if (source_root == target_root) {
+      continue;
+    }
+    sets.link(source_root, target_root);
     adjacency_list[source].push_back(target);
     adjacency_list[target].push_back(source);
+    ++num_tree_edges;
   }
 
   // Build parent pointers via BFS from specified root.

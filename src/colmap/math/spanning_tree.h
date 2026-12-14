@@ -34,7 +34,7 @@ struct SpanningTree {
 // Returns a SpanningTree with parent pointers rooted at the specified root.
 // If the graph is disconnected, only the component containing root is included.
 //
-// Uses Kruskal's algorithm with negated weights to find maximum spanning tree.
+// Uses Kruskal's algorithm with edges ordered by decreasing weight.
 SpanningTree ComputeMaximumSpanningTree(
     int num_nodes,
     const std::vector<std::pair<int, int>>& edges,
