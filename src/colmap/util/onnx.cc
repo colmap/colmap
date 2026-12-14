@@ -427,35 +427,41 @@ std::vector<Ort::Value> ONNXModel::RunWithLimiter(RunFn&& run_fn) const {
   }
 }
 
-Ort::RunOptions ONNXModel::CreateRunOptions() const {
+Ort::RunOptions ONNXModel::CreateRunOptions(bool shrink_cuda_arena) const {
   Ort::RunOptions run_options;
 #ifdef COLMAP_CUDA_ENABLED
-  if (shrink_arena_when_memory_low_ &&
-      execution_provider_ == ONNXExecutionProvider::CUDA) {
+  if (execution_provider_ != ONNXExecutionProvider::CUDA) {
+    return run_options;
+  }
+  if (!shrink_cuda_arena && shrink_arena_when_memory_low_) {
     // The CUDA arena extends by exactly the requested size
     // (kSameAsRequested) and never returns memory by itself. With dynamic
     // input shapes (e.g., the keypoint counts of the matchers), the buffers
     // of each run differ in size, so the arena fragments into regions that
     // add up to several times a run's working set. Shrinking after a run
     // releases the regions that no live tensor uses. That costs reallocations
-    // in the next run, so only shrink when the device is running low on memory.
+    // in the next run, so matchers only shrink when memory is low.
     const CudaDeviceMemory memory = GetCudaDeviceMemory(cuda_device_id_);
-    if (static_cast<double>(memory.free_bytes) <
-        kShrinkArenaBelowFreeMemoryFraction *
-            static_cast<double>(memory.total_bytes)) {
-      const std::string devices = "gpu:" + std::to_string(cuda_device_id_);
-      run_options.AddConfigEntry(kOrtRunOptionsConfigEnableMemoryArenaShrinkage,
-                                 devices.c_str());
-    }
+    shrink_cuda_arena = static_cast<double>(memory.free_bytes) <
+                        kShrinkArenaBelowFreeMemoryFraction *
+                            static_cast<double>(memory.total_bytes);
   }
+  if (shrink_cuda_arena) {
+    const std::string devices = "gpu:" + std::to_string(cuda_device_id_);
+    run_options.AddConfigEntry(kOrtRunOptionsConfigEnableMemoryArenaShrinkage,
+                               devices.c_str());
+  }
+#else
+  (void)shrink_cuda_arena;
 #endif
   return run_options;
 }
 
 std::vector<Ort::Value> ONNXModel::Run(
-    const std::vector<Ort::Value>& input_tensors) const {
+    const std::vector<Ort::Value>& input_tensors,
+    const bool shrink_cuda_arena) const {
   return RunWithLimiter([&](Ort::Session& session) {
-    return session.Run(CreateRunOptions(),
+    return session.Run(CreateRunOptions(shrink_cuda_arena),
                        input_names_.data(),
                        input_tensors.data(),
                        input_tensors.size(),

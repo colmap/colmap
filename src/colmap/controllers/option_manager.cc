@@ -348,6 +348,8 @@ void OptionManager::AddFeatureExtractionOptions() {
                    &feature_extraction->loma->use_bf16);
   AddDefaultOption("LomaExtraction.use_fast_resize",
                    &feature_extraction->loma->use_fast_resize);
+  AddDefaultOption("LomaExtraction.shrink_cuda_arenas",
+                   &feature_extraction->loma->shrink_cuda_arenas);
   AddDefaultOption("LomaExtraction.detector_model_path",
                    &feature_extraction->loma->detector_model_path);
   AddDefaultOption("LomaExtraction.descriptor_model_path",

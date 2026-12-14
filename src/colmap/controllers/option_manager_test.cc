@@ -5,6 +5,7 @@
 #include "colmap/controllers/image_reader.h"
 #include "colmap/controllers/incremental_pipeline.h"
 #include "colmap/feature/flexglue.h"
+#include "colmap/feature/loma.h"
 #include "colmap/feature/sift.h"
 #include "colmap/mvs/patch_match_options.h"
 #include "colmap/util/file.h"
@@ -110,6 +111,8 @@ TEST(OptionManager, WriteAndRead) {
   *options_write.image_path = test_dir / "images";
   options_write.feature_extraction->max_image_size = 2048;
   options_write.feature_extraction->sift->max_num_features = 4096;
+  EXPECT_FALSE(options_write.feature_extraction->loma->shrink_cuda_arenas);
+  options_write.feature_extraction->loma->shrink_cuda_arenas = true;
   options_write.mapper->min_num_matches = 20;
 
   // Write to file
@@ -133,6 +136,7 @@ TEST(OptionManager, WriteAndRead) {
             options_write.feature_extraction->max_image_size);
   EXPECT_EQ(options_read.feature_extraction->sift->max_num_features,
             options_write.feature_extraction->sift->max_num_features);
+  EXPECT_TRUE(options_read.feature_extraction->loma->shrink_cuda_arenas);
   EXPECT_EQ(options_read.mapper->min_num_matches,
             options_write.mapper->min_num_matches);
 }
