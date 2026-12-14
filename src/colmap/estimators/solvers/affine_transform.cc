@@ -6,6 +6,8 @@
 #include "colmap/util/eigen_alignment.h"
 #include "colmap/util/logging.h"
 
+#include <limits>
+
 #include <Eigen/Geometry>
 #include <Eigen/SVD>
 
@@ -21,37 +23,47 @@ void AffineTransformEstimator::Estimate(const std::vector<X_t>& src,
 
   tgt_from_src->clear();
 
-  // Sets up the linear system that we solve to obtain a least squared solution
-  // for the affine transformation.
-  Eigen::Matrix<double, Eigen::Dynamic, 6> A(2 * num_points, 6);
-  Eigen::VectorXd b(2 * num_points, 1);
-  for (size_t i = 0; i < num_points; ++i) {
-    A.block<1, 3>(2 * i, 0) = src[i].transpose().homogeneous();
-    A.block<1, 3>(2 * i, 3).setZero();
-    b(2 * i) = tgt[i].x();
-    A.block<1, 3>(2 * i + 1, 0).setZero();
-    A.block<1, 3>(2 * i + 1, 3) = src[i].transpose().homogeneous();
-    b(2 * i + 1) = tgt[i].y();
-  }
-
-  Eigen::Vector6d sol;
   if (num_points == 3) {
-    sol = A.partialPivLu().solve(b);
+    Eigen::Matrix<double, Eigen::Dynamic, 6> A(2 * num_points, 6);
+    Eigen::VectorXd b(2 * num_points, 1);
+    for (size_t i = 0; i < num_points; ++i) {
+      A.block<1, 3>(2 * i, 0) = src[i].transpose().homogeneous();
+      A.block<1, 3>(2 * i, 3).setZero();
+      b(2 * i) = tgt[i].x();
+      A.block<1, 3>(2 * i + 1, 0).setZero();
+      A.block<1, 3>(2 * i + 1, 3) = src[i].transpose().homogeneous();
+      b(2 * i + 1) = tgt[i].y();
+    }
+    const Eigen::Vector6d sol = A.partialPivLu().solve(b);
     if (sol.hasNaN()) {
       return;
     }
-  } else {
-    Eigen::JacobiSVD<Eigen::MatrixXd> svd(
-        A, Eigen::ComputeThinU | Eigen::ComputeFullV);
-    if (svd.rank() < 6) {
-      return;
-    }
-    sol = svd.solve(b);
+    tgt_from_src->resize(1);
+    (*tgt_from_src)[0] =
+        Eigen::Map<const Eigen::Matrix<double, 3, 2>>(sol.data()).transpose();
+    return;
   }
 
+  // Both target coordinates share the same design matrix. Factor it once
+  // and solve the two right-hand sides together.
+  Eigen::MatrixXd A(num_points, 3);
+  Eigen::Matrix<double, Eigen::Dynamic, 2> b(num_points, 2);
+  for (size_t i = 0; i < num_points; ++i) {
+    A.row(i) = src[i].transpose().homogeneous();
+    b.row(i) = tgt[i].transpose();
+  }
+
+  Eigen::JacobiSVD<Eigen::MatrixXd> svd(
+      A, Eigen::ComputeThinU | Eigen::ComputeFullV);
+  // Preserve the relative rank cutoff of the six-column block system.
+  svd.setThreshold(6 * std::numeric_limits<double>::epsilon());
+  if (svd.rank() < 3) {
+    return;
+  }
+  const Eigen::Matrix3x2d sol = svd.solve(b);
+
   tgt_from_src->resize(1);
-  (*tgt_from_src)[0] =
-      Eigen::Map<const Eigen::Matrix<double, 3, 2>>(sol.data()).transpose();
+  (*tgt_from_src)[0] = sol.transpose();
 }
 
 void AffineTransformEstimator::Residuals(const std::vector<X_t>& src,
