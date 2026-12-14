@@ -12,12 +12,6 @@
 namespace colmap {
 namespace {
 
-void CopyCameraIntrinsics(const Camera& src, Camera& dst) {
-  dst.model_id = src.model_id;
-  dst.params = src.params;
-  dst.source = src.source;
-}
-
 // Update the database with extracted rig and calibrations from the given
 // reconstruction derived as follows:
 //   * Compute the sensor_from_rig poses as the average of the relative
@@ -28,17 +22,8 @@ void UpdateRigAndCameraCalibsFromReconstruction(
     const Reconstruction& reconstruction,
     const std::map<std::string, std::vector<const Image*>>&
         frame_name_to_images,
-    const FlatHashSet<camera_t>& overridden_db_cameras,
     Rig& rig,
     Database& database) {
-  const auto update_camera = [&](const Image& image, const Image& calibration) {
-    if (overridden_db_cameras.contains(image.CameraId())) {
-      return;
-    }
-    Camera camera = *calibration.CameraPtr();
-    camera.camera_id = image.CameraId();
-    database.UpdateCamera(camera);
-  };
   NodeHashMap<camera_t,
               std::pair<std::vector<Eigen::Quaterniond>, Eigen::Vector3d>>
       rig_from_cams;
@@ -62,8 +47,10 @@ void UpdateRigAndCameraCalibsFromReconstruction(
     }
 
     const Rigid3d ref_cam_from_world = rig_calib_ref_image->CamFromWorld();
-    if (updated_cameras.insert(ref_image->CameraId()).second) {
-      update_camera(*ref_image, *rig_calib_ref_image);
+    if (updated_cameras.insert(rig_calib_ref_image->CameraId()).second) {
+      Camera ref_camera = *rig_calib_ref_image->CameraPtr();
+      ref_camera.camera_id = ref_image->CameraId();
+      database.UpdateCamera(ref_camera);
     }
 
     for (const Image* image : images) {
@@ -77,8 +64,10 @@ void UpdateRigAndCameraCalibsFromReconstruction(
             ref_cam_from_world * Inverse(rig_calib_image->CamFromWorld());
         auto& [rig_from_cam_rotations, rig_from_cam_translation] =
             rig_from_cams[image->CameraId()];
-        if (updated_cameras.insert(image->CameraId()).second) {
-          update_camera(*image, *rig_calib_image);
+        if (updated_cameras.insert(rig_calib_image->CameraId()).second) {
+          Camera camera = *rig_calib_image->CameraPtr();
+          camera.camera_id = image->CameraId();
+          database.UpdateCamera(camera);
         }
         if (rig_from_cam_rotations.empty()) {
           rig_from_cam_translation = rig_from_cam.translation();
@@ -237,6 +226,12 @@ void UpdateRigsAndFramesFromDatabase(
   reconstruction->SetRigsAndFrames(std::move(rigs), std::move(frames));
 }
 
+void CopyCameraIntrinsics(const Camera& src, Camera& dst) {
+  dst.model_id = src.model_id;
+  dst.params = src.params;
+  dst.source = src.source;
+}
+
 }  // namespace
 
 std::vector<RigConfig> ReadRigConfig(
@@ -330,7 +325,6 @@ void ApplyRigConfig(const std::vector<RigConfig>& configs,
       image_name_to_image.emplace(image.Name(), &image);
     }
   }
-  FlatHashSet<camera_t> overridden_db_cameras;
   std::set<image_t> configured_image_ids;
   for (const RigConfig& config : configs) {
     Rig rig;
@@ -357,7 +351,6 @@ void ApplyRigConfig(const std::vector<RigConfig>& configs,
           } else {
             camera_id = image.CameraId();
             if (config_camera.camera.has_value()) {
-              overridden_db_cameras.insert(image.CameraId());
               Camera database_camera = database.ReadCamera(image.CameraId());
               CopyCameraIntrinsics(*config_camera.camera, database_camera);
               database.UpdateCamera(database_camera);
@@ -421,11 +414,8 @@ void ApplyRigConfig(const std::vector<RigConfig>& configs,
     }
 
     if (reconstruction != nullptr) {
-      UpdateRigAndCameraCalibsFromReconstruction(*reconstruction,
-                                                 frame_name_to_images,
-                                                 overridden_db_cameras,
-                                                 rig,
-                                                 database);
+      UpdateRigAndCameraCalibsFromReconstruction(
+          *reconstruction, frame_name_to_images, rig, database);
     }
   }
 
