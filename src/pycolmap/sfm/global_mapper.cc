@@ -70,6 +70,12 @@ void BindGlobalMapper(py::module& m) {
                        "With use_imu, add the IMU residuals to bundle "
                        "adjustment. Otherwise, bundle adjustment drops the "
                        "metric scale of global positioning with IMU.")
+        .def_readwrite("imu_retriangulation_num_refinements",
+                       &Opts::imu_retriangulation_num_refinements,
+                       "With the IMU in bundle adjustment, the maximum number "
+                       "of bundle adjustments of the poses, structure and IMU "
+                       "in the refinement of the retriangulation. If 0, the "
+                       "refinement adjusts only the points.")
         .def_readwrite("imu_preintegration", &Opts::imu_preintegration)
         .def_readwrite("imu_state_time_step",
                        &Opts::imu_state_time_step,

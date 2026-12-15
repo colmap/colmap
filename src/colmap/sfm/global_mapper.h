@@ -120,6 +120,14 @@ struct GlobalMapperOptions {
   // scale only if both are skipped.
   bool use_imu_in_bundle_adjustment = true;
 
+  // With the IMU in bundle adjustment, the refinement of the retriangulation
+  // runs up to this many bundle adjustments of the poses, structure and IMU,
+  // each followed by track completion, merging and filtering, until fewer
+  // than 0.05% of the observations change. The merged tracks (e.g. loop
+  // closures) then also correct the poses. If 0, the refinement adjusts only
+  // the points, as without the IMU.
+  int imu_retriangulation_num_refinements = 3;
+
   // Preintegration of the IMU between frames.
   ImuPreintegrationOptions imu_preintegration = [] {
     ImuPreintegrationOptions options;
@@ -213,14 +221,17 @@ class GlobalMapper {
                                  bool use_imu = false);
 
   // Iteratively retriangulate tracks and refine to improve structure. With
-  // use_imu, as in IterativeBundleAdjustment, the final bundle adjustments add
-  // the IMU residuals.
+  // use_imu, as in IterativeBundleAdjustment, the bundle adjustments add the
+  // IMU residuals, and the refinement runs imu_num_refinements bundle
+  // adjustments with the IMU (see
+  // GlobalMapperOptions::imu_retriangulation_num_refinements).
   bool IterativeRetriangulateAndRefine(
       const IncrementalTriangulator::Options& options,
       const BundleAdjustmentOptions& ba_options,
       double max_normalized_reproj_error,
       double min_tri_angle_deg,
-      bool use_imu = false);
+      bool use_imu = false,
+      int imu_num_refinements = 0);
 
   // Getter functions.
   std::shared_ptr<class Reconstruction> Reconstruction() const;

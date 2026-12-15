@@ -632,7 +632,8 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
     const BundleAdjustmentOptions& ba_options,
     double max_normalized_reproj_error,
     double min_tri_angle_deg,
-    const bool use_imu) {
+    const bool use_imu,
+    const int imu_num_refinements) {
   const BundleAdjustmentPriors priors = ImuBundleAdjustmentPriors(use_imu);
 
   // Delete all existing 3D points and re-establish 2D-3D correspondences.
@@ -650,13 +651,40 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
   // Iterative global refinement.
   IncrementalMapper::Options mapper_options;
   mapper_options.random_seed = options.random_seed;
-  mapper.IterativeGlobalRefinement(
-      /*max_num_refinements=*/5,
-      /*max_refinement_change=*/0.0005,
-      mapper_options,
-      RefinementBundleAdjustmentOptions(ba_options),
-      options,
-      /*normalize_reconstruction=*/false);
+  constexpr int kMaxNumRefinements = 5;
+  constexpr double kMaxRefinementChange = 0.0005;
+  if (priors.imu.IsSet() && imu_num_refinements > 0) {
+    // As IncrementalMapper::IterativeGlobalRefinement, but with bundle
+    // adjustments of the poses, structure and IMU instead of the points only.
+    mapper.CompleteAndMergeTracks(options);
+    mapper.Retriangulate(options);
+    for (int i = 0; i < imu_num_refinements; ++i) {
+      const size_t num_observations = reconstruction_->ComputeNumObservations();
+      if (!RunBundleAdjustment(ba_options, *reconstruction_, priors)) {
+        return false;
+      }
+      size_t num_changed_observations = mapper.CompleteAndMergeTracks(options);
+      num_changed_observations += mapper.FilterPoints(mapper_options);
+      const double changed =
+          num_observations == 0
+              ? 0
+              : static_cast<double>(num_changed_observations) /
+                    num_observations;
+      VLOG(1) << "=> Changed observations: " << changed;
+      if (changed < kMaxRefinementChange) {
+        break;
+      }
+    }
+    mapper.ClearModifiedPoints3D();
+  } else {
+    mapper.IterativeGlobalRefinement(
+        kMaxNumRefinements,
+        kMaxRefinementChange,
+        mapper_options,
+        RefinementBundleAdjustmentOptions(ba_options),
+        options,
+        /*normalize_reconstruction=*/false);
+  }
 
   mapper.EndReconstruction(/*discard=*/false);
 
@@ -809,11 +837,13 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     LOG_HEADING1("Running iterative retriangulation and refinement");
     Timer run_timer;
     run_timer.Start();
-    if (!IterativeRetriangulateAndRefine(options.Retriangulation(),
-                                         options.BundleAdjustment(),
-                                         options.max_normalized_reproj_error,
-                                         options.min_tri_angle_deg,
-                                         use_imu_in_bundle_adjustment)) {
+    if (!IterativeRetriangulateAndRefine(
+            options.Retriangulation(),
+            options.BundleAdjustment(),
+            options.max_normalized_reproj_error,
+            options.min_tri_angle_deg,
+            use_imu_in_bundle_adjustment,
+            options.imu_retriangulation_num_refinements)) {
       return false;
     }
     LOG(INFO) << "Iterative retriangulation and refinement done in "

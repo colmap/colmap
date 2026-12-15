@@ -47,6 +47,7 @@ def test_global_mapper_options_imu() -> None:
     options = pycolmap.GlobalMapperOptions()
     assert options.use_imu
     assert options.use_imu_in_bundle_adjustment
+    assert options.imu_retriangulation_num_refinements == 3
     assert (
         options.imu_preintegration.method
         == pycolmap.inertial.ImuIntegrationMethod.MIDPOINT

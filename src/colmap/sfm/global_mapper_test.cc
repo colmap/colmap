@@ -223,13 +223,17 @@ TEST(GlobalMapper, WithImu) {
     bool use_imu;
     bool refine;
     bool use_imu_in_bundle_adjustment;
+    int imu_retriangulation_num_refinements = 3;
   };
   for (const Case& c : {Case{true, true, true},
+                        Case{true, true, true, 0},
                         Case{true, false, true},
                         Case{true, true, false},
                         Case{false, true, true}}) {
     options.use_imu = c.use_imu;
     options.use_imu_in_bundle_adjustment = c.use_imu_in_bundle_adjustment;
+    options.imu_retriangulation_num_refinements =
+        c.imu_retriangulation_num_refinements;
     options.skip_bundle_adjustment = !c.refine;
     options.skip_retriangulation = !c.refine;
     auto reconstruction = std::make_shared<Reconstruction>();
