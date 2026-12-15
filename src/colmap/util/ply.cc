@@ -151,6 +151,7 @@ std::vector<PlyPoint> ReadPly(const std::filesystem::path& path) {
     }
 
     if (line_elems.size() >= 3 && line_elems[0] == "element") {
+      THROW_CHECK(format != PlyFormat::kMissing) << "PLY element before format";
       in_vertex_section = false;
       if (line_elems[1] == "vertex") {
         num_vertices = std::stoll(line_elems[2]);
@@ -512,6 +513,7 @@ PlyTexturedMesh ReadPlyMesh(const std::filesystem::path& path) {
     }
 
     if (line_elems.size() >= 3 && line_elems[0] == "element") {
+      THROW_CHECK(format != PlyFormat::kMissing) << "PLY element before format";
       in_vertex_section = false;
       in_face_section = false;
       if (line_elems[1] == "vertex") {
