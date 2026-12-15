@@ -14,6 +14,11 @@ class Mat {
  public:
   Mat();
   Mat(size_t width, size_t height, size_t depth);
+  Mat(const Mat&) = default;
+  Mat(Mat&&) = default;
+  Mat& operator=(const Mat&) = default;
+  Mat& operator=(Mat&&) = default;
+  virtual ~Mat() = default;
 
   size_t GetWidth() const;
   size_t GetHeight() const;
@@ -41,6 +46,10 @@ class Mat {
   size_t height_ = 0;
   size_t depth_ = 0;
   std::vector<T> data_;
+
+ private:
+  // Zero allows any positive depth.
+  virtual size_t RequiredReadDepth() const { return 0; }
 };
 
 ////////////////////////////////////////////////////////////////////////////////

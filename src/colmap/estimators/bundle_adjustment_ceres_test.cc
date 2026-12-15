@@ -946,6 +946,7 @@ TEST(DefaultBundleAdjuster, PosePriorAlignmentRobustToOutliers) {
       ba_options, scene.config, reconstruction, scene.priors);
   auto summary = adjuster->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
+  EXPECT_TRUE(reconstruction.HasMetricScale());
 
   EXPECT_THAT(scene.gt_reconstruction,
               ReconstructionNear(reconstruction,
@@ -999,6 +1000,7 @@ TEST(DefaultBundleAdjuster, PosePriorDisabledOrInsufficientPriorsIgnored) {
         ba_options, scene.config, reconstruction, priors);
 
     EXPECT_FALSE(adjuster->NormalizedFromMetric().has_value());
+    EXPECT_FALSE(reconstruction.HasMetricScale());
     EXPECT_EQ(adjuster->Problem()->NumResidualBlocks(), expected_num_residuals);
     ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
     EXPECT_THAT(plain_reconstruction,
@@ -1116,19 +1118,16 @@ TEST(DefaultBundleAdjuster, PosePriorOptimizationRobustToOutliers) {
 }
 
 TEST(CeresBundleAdjustmentOptions, CheckPriorPositionGemanMcClure) {
-  const auto check = [](auto options) {
-    options.prior_position_loss_function_type =
-        CeresLossFunctionType::GEMAN_MCCLURE;
-    options.prior_position_loss_scale = 1.0;
-    EXPECT_TRUE(options.Check());
-    for (const double bad_scale :
-         {0.0, 1e-200, 1e200, std::numeric_limits<double>::infinity()}) {
-      options.prior_position_loss_scale = bad_scale;
-      EXPECT_FALSE(options.Check());
-    }
-  };
-  check(CeresBundleAdjustmentOptions());
-  check(CeresPosePriorBundleAdjustmentOptions());
+  CeresBundleAdjustmentOptions options;
+  options.prior_position_loss_function_type =
+      CeresLossFunctionType::GEMAN_MCCLURE;
+  options.prior_position_loss_scale = 1.0;
+  EXPECT_TRUE(options.Check());
+  for (const double bad_scale :
+       {0.0, 1e-200, 1e200, std::numeric_limits<double>::infinity()}) {
+    options.prior_position_loss_scale = bad_scale;
+    EXPECT_FALSE(options.Check());
+  }
 }
 
 TEST(DefaultBundleAdjuster, PosePriorConstantPosesSkipAlignment) {
@@ -1473,38 +1472,6 @@ TEST(DefaultBundleAdjuster, PosePriorOverwriteCovarianceAndAnisotropicStddev) {
   }
 }
 
-TEST(DefaultBundleAdjuster, DeprecatedPosePriorBundleAdjusterShim) {
-  PosePriorScene scene = SynthesizePosePriorScene(
-      /*num_cameras_per_rig=*/1, /*num_frames_per_rig=*/5, /*num_points3D=*/60);
-
-  PosePriorBundleAdjustmentOptions prior_options;
-  prior_options.prior_position_fallback_stddev = 2.5;
-  prior_options.alignment_ransac_options.max_error = 3.0;
-  prior_options.alignment_ransac_options.random_seed = 0;
-  prior_options.ceres->prior_position_loss_function_type =
-      CeresLossFunctionType::CAUCHY;
-  prior_options.ceres->prior_position_loss_scale = 1.5;
-
-  auto adjuster = CreatePosePriorBundleAdjuster(BundleAdjustmentOptions(),
-                                                prior_options,
-                                                scene.config,
-                                                scene.priors.pose_priors,
-                                                scene.gt_reconstruction);
-  EXPECT_TRUE(dynamic_cast<CeresBundleAdjuster&>(*adjuster)
-                  .NormalizedFromMetric()
-                  .has_value());
-  const BundleAdjustmentOptions& forwarded = adjuster->Options();
-  EXPECT_TRUE(forwarded.pose_prior.use_position);
-  EXPECT_EQ(forwarded.pose_prior.position_stddev,
-            Eigen::Vector3d::Constant(2.5));
-  EXPECT_DOUBLE_EQ(forwarded.pose_prior.position_alignment_ransac.max_error,
-                   3.0);
-  ASSERT_TRUE(forwarded.ceres);
-  EXPECT_EQ(forwarded.ceres->prior_position_loss_function_type,
-            CeresLossFunctionType::CAUCHY);
-  EXPECT_DOUBLE_EQ(forwarded.ceres->prior_position_loss_scale, 1.5);
-}
-
 TEST(DefaultBundleAdjuster,
      MetricNormalizationPreservesMetricFrameOutsideSolve) {
   PosePriorScene scene = SynthesizePosePriorScene(
@@ -1606,6 +1573,100 @@ TEST(DefaultBundleAdjuster,
                                  /*max_scale_error=*/std::nullopt,
                                  /*num_obs_tolerance=*/0.0,
                                  /*align=*/false));
+}
+
+TEST(DefaultBundleAdjuster, LocalValidation) {
+  Reconstruction reconstruction;
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 3;
+  synthetic_dataset_options.num_cameras_per_rig = 1;
+  synthetic_dataset_options.num_frames_per_rig = 1;
+  synthetic_dataset_options.num_points3D = 20;
+  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+
+  point3D_t shared_point3D_id = kInvalidPoint3DId;
+  FlatHashMap<image_t, point2D_t> point2D_idxs;
+  for (const auto& [point3D_id, point3D] : reconstruction.Points3D()) {
+    if (point3D.track.Length() == 3) {
+      shared_point3D_id = point3D_id;
+      for (const auto& track_el : point3D.track.Elements()) {
+        point2D_idxs[track_el.image_id] = track_el.point2D_idx;
+      }
+      break;
+    }
+  }
+  ASSERT_EQ(point2D_idxs.size(), 3);
+
+  // Corrupting an image outside the BA config should not trigger a failure.
+  {
+    Reconstruction copy = reconstruction;
+    copy.Image(3).ResetFramePtr();
+    EXPECT_FALSE(copy.IsValid());
+
+    BundleAdjustmentConfig config;
+    config.AddImage(1);
+    config.AddImage(2);
+    config.SetConstantRigFromWorldPose(copy.Image(1).FrameId());
+
+    auto bundle_adjuster = CreateDefaultCeresBundleAdjuster(
+        BundleAdjustmentOptions(), config, copy);
+    EXPECT_NE(bundle_adjuster->Solve()->termination_type,
+              BundleAdjustmentTerminationType::FAILURE);
+  }
+
+  const auto expect_invalid = [&](std::initializer_list<image_t> image_ids,
+                                  std::initializer_list<point3D_t> variable_ids,
+                                  const auto& corrupt) {
+    Reconstruction copy = reconstruction;
+    corrupt(copy);
+    BundleAdjustmentConfig config;
+    for (const image_t id : image_ids) {
+      config.AddImage(id);
+    }
+    for (const point3D_t id : variable_ids) {
+      config.AddVariablePoint(id);
+    }
+    EXPECT_THROW(CreateDefaultCeresBundleAdjuster(
+                     BundleAdjustmentOptions(), config, copy),
+                 std::invalid_argument);
+  };
+
+  // Missing frame pointer or frame pose on a configured image.
+  expect_invalid(
+      {1, 2}, {}, [](Reconstruction& copy) { copy.Image(1).ResetFramePtr(); });
+  expect_invalid({1, 2}, {}, [](Reconstruction& copy) {
+    copy.DeRegisterFrame(copy.Image(1).FrameId());
+  });
+
+  // Mismatched camera pointer on configured and external images.
+  const auto mismatch_camera = [&](const image_t image_id) {
+    return [&, image_id](Reconstruction& copy) {
+      copy.Image(image_id).SetCameraPtr(
+          &reconstruction.Camera(copy.Image(image_id).CameraId()));
+    };
+  };
+  expect_invalid({1, 2}, {}, mismatch_camera(1));
+  expect_invalid({1}, {shared_point3D_id}, mismatch_camera(2));
+
+  // Broken point3D -> point2D track reference on external and configured
+  // images.
+  const auto reset_obs = [&](const image_t image_id) {
+    return [&, image_id](Reconstruction& copy) {
+      copy.Image(image_id).ResetPoint3DForPoint2D(point2D_idxs.at(image_id));
+    };
+  };
+  expect_invalid({1}, {shared_point3D_id}, reset_obs(2));
+  expect_invalid({1, 2}, {shared_point3D_id}, reset_obs(1));
+
+  // Stale point2D -> point3D reference across variable-point BA, image-only BA
+  // matching track length (would drop external obs), and exceeding track
+  // length.
+  const auto drop_track_el = [&](Reconstruction& copy) {
+    copy.Point3D(shared_point3D_id).track.DeleteElement(1, point2D_idxs.at(1));
+  };
+  expect_invalid({1, 2}, {shared_point3D_id}, drop_track_el);
+  expect_invalid({1, 2}, {}, drop_track_el);
+  expect_invalid({1, 2, 3}, {}, drop_track_el);
 }
 
 }  // namespace

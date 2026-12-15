@@ -2,7 +2,6 @@
 
 #include "colmap/scene/database_cache.h"
 
-#include "colmap/geometry/pose_prior.h"
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/string.h"
 #include "colmap/util/timer.h"
@@ -261,10 +260,6 @@ void DatabaseCache::Load(const Database& database, const Options& options) {
 
   pose_priors_ = database.ReadAllPosePriors();
 
-  if (options.convert_pose_priors_to_enu) {
-    ConvertPosePriorsToENU(pose_priors_);
-  }
-
   LOG(INFO) << StringPrintf(
       " %d in %.3fs", pose_priors_.size(), timer.ElapsedSeconds());
 
@@ -337,35 +332,43 @@ std::shared_ptr<DatabaseCache> DatabaseCache::CreateFromCache(
 
   const auto& source_graph = database_cache.CorrespondenceGraph();
 
-  FlatHashSet<image_t> connected_image_ids;
-  if (!options.load_all_images) {
-    for (const auto& [pair_id, num_matches] :
-         source_graph->NumMatchesBetweenAllImages()) {
-      const auto [image_id1, image_id2] = PairIdToImagePair(pair_id);
-      if (candidate_image_ids.count(image_id1) == 0 ||
-          candidate_image_ids.count(image_id2) == 0) {
-        continue;
-      }
-      const TwoViewGeometry two_view_geometry =
-          source_graph->ExtractTwoViewGeometry(
-              image_id1, image_id2, /*extract_inlier_matches=*/false);
-      if (!UseInlierMatchesCheck(
-              options, two_view_geometry.config, num_matches)) {
-        continue;
-      }
-      connected_image_ids.insert(image_id1);
-      connected_image_ids.insert(image_id2);
-    }
+  FlatHashSet<frame_t> filtered_frame_ids;
+  if (options.load_all_images) {
+    filtered_frame_ids = std::move(candidate_frame_ids);
   }
 
-  const FlatHashSet<image_t>& load_image_ids =
-      options.load_all_images ? candidate_image_ids : connected_image_ids;
+  auto& graph = *cache->correspondence_graph_;
+  const auto add_graph_image = [&](image_t image_id) {
+    if (!graph.ExistsImage(image_id)) {
+      const auto& image = database_cache.Image(image_id);
+      graph.AddImage(image_id, image.NumPoints2D());
+      filtered_frame_ids.insert(image.FrameId());
+    }
+  };
 
-  // Collect frame ids for images to load.
-  FlatHashSet<frame_t> filtered_frame_ids;
-  for (const image_t image_id : load_image_ids) {
-    const auto& image = database_cache.Image(image_id);
-    filtered_frame_ids.insert(image.FrameId());
+  // Copy accepted pairs directly into the child graph. A valid pair selects
+  // both of its frames, so there is no separate geometry lookup for selection.
+  for (const image_pair_t pair_id : source_graph->ImagePairs()) {
+    const auto [image_id1, image_id2] = PairIdToImagePair(pair_id);
+    if (!candidate_image_ids.contains(image_id1) ||
+        !candidate_image_ids.contains(image_id2)) {
+      continue;
+    }
+    const size_t num_matches =
+        source_graph->NumMatchesBetweenImages(image_id1, image_id2);
+    if (num_matches < options.min_num_matches) {
+      continue;
+    }
+    TwoViewGeometry geometry = source_graph->ExtractTwoViewGeometry(
+        image_id1, image_id2, /*extract_inlier_matches=*/false);
+    if (!UseInlierMatchesCheck(options, geometry.config, num_matches)) {
+      continue;
+    }
+    source_graph->ExtractMatchesBetweenImages(
+        image_id1, image_id2, geometry.inlier_matches);
+    add_graph_image(image_id1);
+    add_graph_image(image_id2);
+    graph.AddTwoViewGeometry(image_id1, image_id2, std::move(geometry));
   }
 
   // Copy all images of filtered frames (not just the images matching the
@@ -374,6 +377,7 @@ std::shared_ptr<DatabaseCache> DatabaseCache::CreateFromCache(
   FlatHashSet<camera_t> filtered_camera_ids;
   for (const auto& [image_id, image] : database_cache.Images()) {
     if (filtered_frame_ids.count(image.FrameId()) > 0) {
+      add_graph_image(image_id);
       cache->images_.emplace(image_id, image);
       filtered_camera_ids.insert(image.CameraId());
     }
@@ -404,35 +408,8 @@ std::shared_ptr<DatabaseCache> DatabaseCache::CreateFromCache(
 
   // Copy pose priors.
   cache->pose_priors_ = database_cache.PosePriors();
-  if (options.convert_pose_priors_to_enu) {
-    ConvertPosePriorsToENU(cache->pose_priors_);
-  }
 
-  // Build filtered correspondence graph with all images from connected frames.
-  cache->correspondence_graph_ = std::make_shared<class CorrespondenceGraph>();
-
-  for (const auto& [image_id, image] : cache->images_) {
-    cache->correspondence_graph_->AddImage(image_id, image.NumPoints2D());
-  }
-
-  // Copy correspondences between all image pairs in the cache.
-  for (const image_pair_t pair_id : source_graph->ImagePairs()) {
-    const auto [image_id1, image_id2] = PairIdToImagePair(pair_id);
-    if (cache->images_.count(image_id1) > 0 &&
-        cache->images_.count(image_id2) > 0) {
-      TwoViewGeometry two_view_geometry = source_graph->ExtractTwoViewGeometry(
-          image_id1, image_id2, /*extract_inlier_matches=*/true);
-      if (!UseInlierMatchesCheck(options,
-                                 two_view_geometry.config,
-                                 two_view_geometry.inlier_matches.size())) {
-        continue;
-      }
-      cache->correspondence_graph_->AddTwoViewGeometry(
-          image_id1, image_id2, std::move(two_view_geometry));
-    }
-  }
-
-  cache->correspondence_graph_->Finalize();
+  graph.Finalize();
 
   return cache;
 }

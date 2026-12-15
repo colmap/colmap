@@ -108,8 +108,10 @@ void UpdateRigAndCameraCalibsFromReconstruction(
   database.UpdateRig(rig);
 }
 
-void UpdateRigsAndFramesFromDatabase(const Database& database,
-                                     Reconstruction* reconstruction) {
+void UpdateRigsAndFramesFromDatabase(
+    const Database& database,
+    const NodeHashMap<std::string, const Image*>& image_name_to_image,
+    Reconstruction* reconstruction) {
   const std::vector<Frame> database_frames = database.ReadAllFrames();
 
   NodeHashMap<rig_t, Rig> database_rigs;
@@ -120,13 +122,6 @@ void UpdateRigsAndFramesFromDatabase(const Database& database,
 
   NodeHashMap<rig_t, Rig> reconstruction_rigs;
   reconstruction_rigs.reserve(database_rigs.size());
-
-  // Create O(1) lookup table from image names to images.
-  NodeHashMap<std::string, const Image*> image_name_to_image;
-  image_name_to_image.reserve(reconstruction->NumImages());
-  for (const auto& [_, image] : reconstruction->Images()) {
-    image_name_to_image.emplace(image.Name(), &image);
-  }
 
   auto visit_frame_data =
       [&database, &image_name_to_image, &database_frames](
@@ -323,8 +318,14 @@ void ApplyRigConfig(const std::vector<RigConfig>& configs,
   database.ClearRigs();
 
   const std::vector<Image> images = database.ReadAllImages();
+  NodeHashMap<std::string, const Image*> image_name_to_image;
+  if (reconstruction != nullptr) {
+    image_name_to_image.reserve(reconstruction->NumImages());
+    for (const auto& [_, image] : reconstruction->Images()) {
+      image_name_to_image.emplace(image.Name(), &image);
+    }
+  }
   std::set<image_t> configured_image_ids;
-
   for (const RigConfig& config : configs) {
     Rig rig;
 
@@ -353,12 +354,14 @@ void ApplyRigConfig(const std::vector<RigConfig>& configs,
               Camera database_camera = database.ReadCamera(image.CameraId());
               CopyCameraIntrinsics(*config_camera.camera, database_camera);
               database.UpdateCamera(database_camera);
-              if (reconstruction != nullptr) {
-                auto& reconstruction_camera =
-                    reconstruction->Camera(image.CameraId());
-                CopyCameraIntrinsics(*config_camera.camera,
-                                     reconstruction_camera);
-              }
+            }
+          }
+          if (config_camera.camera.has_value() && reconstruction != nullptr) {
+            const auto it = image_name_to_image.find(image.Name());
+            if (it != image_name_to_image.end()) {
+              CopyCameraIntrinsics(
+                  *config_camera.camera,
+                  reconstruction->Camera(it->second->CameraId()));
             }
           }
         }
@@ -439,7 +442,8 @@ void ApplyRigConfig(const std::vector<RigConfig>& configs,
   }
 
   if (reconstruction != nullptr) {
-    UpdateRigsAndFramesFromDatabase(database, reconstruction);
+    UpdateRigsAndFramesFromDatabase(
+        database, image_name_to_image, reconstruction);
   }
 }
 

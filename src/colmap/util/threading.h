@@ -83,8 +83,9 @@ class Thread {
   virtual void Stop();
   virtual void Pause();
   virtual void Resume();
-  // Wait for the thread to finish. If the main run function threw an
-  // exception, it is rethrown here, in the calling thread, once.
+  // Wait for the thread to finish. The first exception from the main run
+  // function or a lifecycle callback is rethrown here, in the calling thread,
+  // once. Completion callbacks still run after a failure.
   virtual void Wait();
 
   // Check the state of the thread.
@@ -135,7 +136,7 @@ class Thread {
 
  private:
   // Wrapper around the main run function to set the finished flag and to
-  // capture exceptions, which Wait rethrows.
+  // capture run and lifecycle callback exceptions, which Wait rethrows.
   void RunFunc();
 
   std::thread thread_;
@@ -226,7 +227,8 @@ class ThreadPool {
   auto AddTask(func_t&& f, args_t&&... args)
       -> std::shared_future<result_of_t<func_t, args_t...>>;
 
-  // Stop the execution of all workers.
+  // Cancel queued tasks and wait for running tasks to finish. Task exceptions
+  // are rethrown only after all workers have stopped.
   void Stop();
 
   // Wait until tasks are finished.
