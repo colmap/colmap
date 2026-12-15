@@ -184,10 +184,6 @@ if(CASPAR_ENABLED AND CUDA_ENABLED)
             "Re-run generate_caspar.py to regenerate.")
     endif()
 
-    file(COPY "${CASPAR_GEN_DIR}/"
-        DESTINATION "${CMAKE_BINARY_DIR}/include/colmap/thirdparty/Symforce-Caspar/generated/${_caspar_precision}"
-        FILES_MATCHING PATTERN "*.h")
-
     include(FetchContent)
     FetchContent_Declare(caspar
         SOURCE_DIR ${CASPAR_GEN_DIR}
@@ -199,7 +195,8 @@ if(CASPAR_ENABLED AND CUDA_ENABLED)
     # can be part of install(EXPORT). Caspar's generated CMakeLists.txt uses a
     # raw ${CMAKE_CURRENT_SOURCE_DIR} which CMake rejects on exported targets.
     set_target_properties(caspar_lib_core PROPERTIES
-        INTERFACE_INCLUDE_DIRECTORIES "$<BUILD_INTERFACE:${CASPAR_GEN_DIR}>")
+        INTERFACE_INCLUDE_DIRECTORIES
+            "$<BUILD_INTERFACE:${CASPAR_GEN_DIR}>;$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/colmap>;$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/colmap/thirdparty/Symforce-Caspar/generated/${_caspar_precision}>")
     # Silence warnings from auto-generated Caspar CUDA sources, matching the
     # blanket `-w`/`/W0` policy applied to other thirdparty C++ code above.
     target_compile_options(caspar_lib_core PRIVATE

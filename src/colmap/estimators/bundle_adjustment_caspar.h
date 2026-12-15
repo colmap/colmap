@@ -10,9 +10,9 @@
 #include <vector>
 #ifdef CASPAR_ENABLED
 #ifdef CASPAR_USE_DOUBLE
-#include "colmap/thirdparty/Symforce-Caspar/generated/f64/solver.h"
+#include "thirdparty/Symforce-Caspar/generated/f64/solver.h"
 #else
-#include "colmap/thirdparty/Symforce-Caspar/generated/f32/solver.h"
+#include "thirdparty/Symforce-Caspar/generated/f32/solver.h"
 #endif
 #endif
 
