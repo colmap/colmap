@@ -724,6 +724,7 @@ TEST(ObservationManager, AddImage) {
     reconstruction.AddImageWithTrivialFrame(image);
   }
   obs_manager.AddImage(3);
+  EXPECT_EQ(obs_manager.NumVisibleCorrespondences(3), 3);
 
   // Image 3 sees the triangulated point via retroactive visibility.
   EXPECT_EQ(obs_manager.NumVisiblePoints3D(3), 1);
@@ -770,6 +771,31 @@ TEST(ObservationManager, AddImage) {
   obs_manager.DeletePoint3D(point3D_id2);
   EXPECT_EQ(obs_manager.NumVisiblePoints3D(3), 0);
   EXPECT_EQ(obs_manager.Point3DVisibilityScore(3), 0);
+
+  obs_manager.DeRegisterFrame(1);
+  EXPECT_EQ(obs_manager.NumVisibleCorrespondences(3), 1);
+
+  // Setting a neighbor's pose before RegisterFrame must not double-count.
+  reconstruction.Frame(1).SetRigFromWorld(Rigid3d());
+  {
+    Image image;
+    image.SetImageId(4);
+    image.SetCameraId(1);
+    image.SetName("image4");
+    image.SetPoints2D(
+        std::vector<Eigen::Vector2d>(10, Eigen::Vector2d::Zero()));
+    reconstruction.AddImageWithTrivialFrame(image);
+  }
+  graph->AddImage(4, 10);
+  TwoViewGeometry tvg14;
+  tvg14.inlier_matches = {{0, 0}, {1, 1}};
+  graph->AddTwoViewGeometry(1, 4, tvg14);
+  obs_manager.AddImage(4);
+  EXPECT_EQ(obs_manager.NumVisibleCorrespondences(4), 0);
+  obs_manager.RegisterFrame(1);
+  EXPECT_EQ(obs_manager.NumVisibleCorrespondences(4), 2);
+  obs_manager.DeRegisterFrame(1);
+  EXPECT_EQ(obs_manager.NumVisibleCorrespondences(4), 0);
 }
 
 }  // namespace
