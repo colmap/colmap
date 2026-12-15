@@ -1165,6 +1165,12 @@ class InertialRigRotationCostFunctor {
 // the unstabilized (physical) camera orientations
 // (q_iori_i.conjugate() * cam_from_world_i, etc.) should be passed as
 // i_from_world_q and j_from_world_q.
+//
+// By default, the imu_from_cam translation (lever arm) is in SfM units and is
+// scaled together with the camera centers. If imu_from_cam_is_metric is true,
+// it is metric and added after scaling: p = exp(log_scale) * c + R_WC * t_CI,
+// as in VisualCentricImuPreintegrationCostFunctor. Use the metric variant when
+// the SfM scale is arbitrary (e.g., after global positioning).
 class InertialGlobalPositioningCostFunctor {
  public:
   InertialGlobalPositioningCostFunctor(
@@ -1173,8 +1179,10 @@ class InertialGlobalPositioningCostFunctor {
       const Eigen::Quaterniond& i_from_world_q,
       const Eigen::Quaterniond& j_from_world_q,
       const Eigen::Matrix<double, 9, 9>& sqrt_info =
-          Eigen::Matrix<double, 9, 9>::Zero())
+          Eigen::Matrix<double, 9, 9>::Zero(),
+      const bool imu_from_cam_is_metric = false)
       : data_(data),
+        imu_from_cam_is_metric_(imu_from_cam_is_metric),
         sqrt_info_9x9_(
             sqrt_info.isZero()
                 ? ExtractPositionVelocityAccelBiasSqrtInformation(*data)
@@ -1202,7 +1210,8 @@ class InertialGlobalPositioningCostFunctor {
       const Eigen::Quaterniond& i_from_world_q,
       const Eigen::Quaterniond& j_from_world_q,
       const Eigen::Matrix<double, 9, 9>& sqrt_info =
-          Eigen::Matrix<double, 9, 9>::Zero()) {
+          Eigen::Matrix<double, 9, 9>::Zero(),
+      const bool imu_from_cam_is_metric = false) {
     return new ceres::AutoDiffCostFunction<InertialGlobalPositioningCostFunctor,
                                            9,
                                            1,
@@ -1211,8 +1220,12 @@ class InertialGlobalPositioningCostFunctor {
                                            9,
                                            3,
                                            9>(
-        new InertialGlobalPositioningCostFunctor(
-            data, imu_from_cam, i_from_world_q, j_from_world_q, sqrt_info));
+        new InertialGlobalPositioningCostFunctor(data,
+                                                 imu_from_cam,
+                                                 i_from_world_q,
+                                                 j_from_world_q,
+                                                 sqrt_info,
+                                                 imu_from_cam_is_metric));
   }
 
   template <typename T>
@@ -1224,10 +1237,13 @@ class InertialGlobalPositioningCostFunctor {
                   const T* const j_imu_state,
                   T* residuals) const {
     const T scale = ceres::exp(log_scale[0]);
+    const T lever_arm_scale = imu_from_cam_is_metric_ ? T(1.) : scale;
     const Eigen::Matrix<T, 3, 1> p_i =
-        (EigenVector3Map<T>(i_center_in_world) + d_W_i_.cast<T>()) * scale;
+        EigenVector3Map<T>(i_center_in_world) * scale +
+        d_W_i_.cast<T>() * lever_arm_scale;
     const Eigen::Matrix<T, 3, 1> p_j =
-        (EigenVector3Map<T>(j_center_in_world) + d_W_j_.cast<T>()) * scale;
+        EigenVector3Map<T>(j_center_in_world) * scale +
+        d_W_j_.cast<T>() * lever_arm_scale;
     const Eigen::Matrix<T, 3, 1> v_i = EigenVector3Map<T>(i_imu_state) * scale;
     const Eigen::Matrix<T, 3, 1> v_j = EigenVector3Map<T>(j_imu_state) * scale;
 
@@ -1254,6 +1270,7 @@ class InertialGlobalPositioningCostFunctor {
 
  private:
   const PreintegratedImuData* data_;
+  const bool imu_from_cam_is_metric_;
   Eigen::Quaterniond world_from_i_imu_q_;
   Eigen::Vector3d d_W_i_;
   Eigen::Vector3d d_W_j_;

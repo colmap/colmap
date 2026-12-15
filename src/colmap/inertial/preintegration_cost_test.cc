@@ -927,6 +927,79 @@ TEST(InertialGlobalPositioningCostFunctor, ZeroResidualOnGroundTruth) {
   }
 }
 
+TEST(InertialGlobalPositioningCostFunctor, ZeroResidualWithMetricLeverArm) {
+  const int N = 10;
+  const double dt = 0.01;
+  TrajectoryGT gt;
+  PreintegratedImuData data =
+      MakeConstantData(Eigen::Vector3d(0.5, -0.3, 9.81),
+                       Eigen::Vector3d(0.1, -0.05, 0.02),
+                       N,
+                       dt,
+                       &gt);
+  data.sqrt_info = Eigen::Matrix<double, 15, 15>::Identity();
+
+  const Rigid3d imu_from_cam(
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.2, Eigen::Vector3d(1, 0, 0))),
+      Eigen::Vector3d(0.01, 0.02, -0.01));
+
+  const Eigen::Quaterniond q_CI = imu_from_cam.rotation().conjugate();
+  const Eigen::Quaterniond q_CW_i = q_CI * gt.body_from_world_i.rotation();
+  const Eigen::Quaterniond q_CW_j = q_CI * gt.body_from_world_j.rotation();
+
+  const Eigen::Vector3d p_W_i = -(gt.body_from_world_i.rotation().conjugate() *
+                                  gt.body_from_world_i.translation());
+  const Eigen::Vector3d p_W_j = -(gt.body_from_world_j.rotation().conjugate() *
+                                  gt.body_from_world_j.translation());
+
+  // Metric positions p = scale * c + R_WC * t_CI with the metric lever arm,
+  // for camera centers in SfM units at half the metric scale.
+  const double scale = 2.0;
+  const Eigen::Vector3d cam_from_imu_t = -(q_CI * imu_from_cam.translation());
+  const Eigen::Vector3d c_W_i =
+      (p_W_i - q_CW_i.conjugate() * cam_from_imu_t) / scale;
+  const Eigen::Vector3d c_W_j =
+      (p_W_j - q_CW_j.conjugate() * cam_from_imu_t) / scale;
+
+  double log_scale[1] = {std::log(scale)};
+  double gravity_direction[3] = {0, 0, -1};
+  double c_i[3] = {c_W_i.x(), c_W_i.y(), c_W_i.z()};
+  double c_j[3] = {c_W_j.x(), c_W_j.y(), c_W_j.z()};
+  double state_i[9], state_j[9];
+  PackImuState(gt.v_i / scale,
+               Eigen::Vector3d::Zero(),
+               Eigen::Vector3d::Zero(),
+               state_i);
+  PackImuState(gt.v_j / scale,
+               Eigen::Vector3d::Zero(),
+               Eigen::Vector3d::Zero(),
+               state_j);
+
+  std::vector<double*> params = {
+      log_scale, gravity_direction, c_i, state_i, c_j, state_j};
+  double residuals[9];
+  std::unique_ptr<ceres::CostFunction> metric_cost(
+      InertialGlobalPositioningCostFunctor::Create(
+          &data,
+          imu_from_cam,
+          q_CW_i,
+          q_CW_j,
+          Eigen::Matrix<double, 9, 9>::Zero(),
+          /*imu_from_cam_is_metric=*/true));
+  EXPECT_TRUE(metric_cost->Evaluate(params.data(), residuals, nullptr));
+  for (int i = 0; i < 9; ++i) {
+    EXPECT_NEAR(residuals[i], 0.0, 1e-7) << "residual[" << i << "]";
+  }
+
+  // The default scales the lever arm with the centers.
+  std::unique_ptr<ceres::CostFunction> cost(
+      InertialGlobalPositioningCostFunctor::Create(
+          &data, imu_from_cam, q_CW_i, q_CW_j));
+  EXPECT_TRUE(cost->Evaluate(params.data(), residuals, nullptr));
+  const Eigen::Map<const Eigen::Matrix<double, 9, 1>> residuals_map(residuals);
+  EXPECT_GT(residuals_map.norm(), 1e-3);
+}
+
 TEST(ImuPreintegrationCost, ImuStateSubsetManifolds) {
   ceres::Problem problem;
   double imu_state_1[9] = {0};
