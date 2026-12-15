@@ -17,6 +17,8 @@
 namespace colmap {
 
 struct FeatureMatcherData {
+  enum class ExistingResult { kNone, kMatches, kGeometry };
+
   image_t image_id1 = kInvalidImageId;
   image_t image_id2 = kInvalidImageId;
   FeatureMatches matches;
@@ -25,6 +27,7 @@ struct FeatureMatcherData {
   // through the remaining workers untouched, and
   // FeatureMatcherController::Match rethrows it.
   std::exception_ptr error;
+  ExistingResult existing_result = ExistingResult::kNone;
 };
 
 // Synchronizes creation of a thread-safe FeatureMatcher shared across multiple
@@ -61,6 +64,8 @@ class FeatureMatcherWorker : public Thread {
       bool is_shared_creator = false);
 
  private:
+  friend struct FeatureMatcherControllerTestPeer;
+
   void Run() override;
 
   // Matches the pair (unless it has no descriptors) and stores the result in
@@ -98,6 +103,8 @@ class FeatureMatcherController {
   void Match(const std::vector<std::pair<image_t, image_t>>& image_pairs);
 
  private:
+  friend struct FeatureMatcherControllerTestPeer;
+
   FeatureMatchingOptions matching_options_;
   TwoViewGeometryOptions geometry_options_;
   std::shared_ptr<FeatureMatcherCache> cache_;
