@@ -4,7 +4,9 @@
 
 #include "colmap/controllers/image_reader.h"
 #include "colmap/controllers/incremental_pipeline.h"
+#include "colmap/feature/aliked.h"
 #include "colmap/feature/flexglue.h"
+#include "colmap/feature/loma.h"
 #include "colmap/feature/sift.h"
 #include "colmap/mvs/patch_match_options.h"
 #include "colmap/util/file.h"
@@ -404,6 +406,41 @@ TEST(OptionManager, WriteAfterResetOptions) {
 
   EXPECT_NO_THROW(options.Write(config_path));
   EXPECT_TRUE(ExistsFile(config_path));
+}
+
+TEST(OptionManager, QualityPresetsScaleFeatureBudgets) {
+  {
+    OptionManager options;
+    options.ModifyForLowQuality();
+    EXPECT_EQ(options.feature_extraction->sift->max_num_features, 2048);
+    EXPECT_EQ(options.feature_extraction->aliked->max_num_features, 1024);
+    EXPECT_EQ(options.feature_extraction->loma->max_num_features, 1024);
+    EXPECT_TRUE(options.feature_extraction->loma->use_fast_resize);
+  }
+  {
+    OptionManager options;
+    options.ModifyForMediumQuality();
+    EXPECT_EQ(options.feature_extraction->sift->max_num_features, 4096);
+    EXPECT_EQ(options.feature_extraction->aliked->max_num_features, 2048);
+    EXPECT_EQ(options.feature_extraction->loma->max_num_features, 2048);
+    EXPECT_FALSE(options.feature_extraction->loma->use_fast_resize);
+  }
+  {
+    OptionManager options;
+    options.ModifyForHighQuality();
+    EXPECT_EQ(options.feature_extraction->sift->max_num_features, 8192);
+    EXPECT_EQ(options.feature_extraction->aliked->max_num_features, 4096);
+    EXPECT_EQ(options.feature_extraction->loma->max_num_features, 4096);
+    EXPECT_FALSE(options.feature_extraction->loma->use_fast_resize);
+  }
+  {
+    OptionManager options;
+    options.ModifyForExtremeQuality();
+    EXPECT_EQ(options.feature_extraction->sift->max_num_features, 8192);
+    EXPECT_EQ(options.feature_extraction->aliked->max_num_features, 4096);
+    EXPECT_EQ(options.feature_extraction->loma->max_num_features, 4096);
+    EXPECT_FALSE(options.feature_extraction->loma->use_fast_resize);
+  }
 }
 
 }  // namespace
