@@ -259,15 +259,15 @@ class AnalyticalRigReprojErrorCostFunction
         Eigen::Map<const Eigen::Vector3d>(cam_from_rig + 4);
 
     const bool need_uvw = J_point || J_cam_from_rig || J_rig_from_world;
-    if (!CameraModel::ImgFromCamWithJac(camera_params,
-                                        point3D_in_cam[0],
-                                        point3D_in_cam[1],
-                                        point3D_in_cam[2],
-                                        &residuals[0],
-                                        &residuals[1],
-                                        J_params,
-                                        need_uvw ? J_uvw_mat.data()
-                                                 : nullptr)) {
+    if (!CameraModel::ImgFromCamWithJac(
+            camera_params,
+            point3D_in_cam[0],
+            point3D_in_cam[1],
+            point3D_in_cam[2],
+            &residuals[0],
+            &residuals[1],
+            J_params,
+            need_uvw ? J_uvw_mat.data() : nullptr)) {
       residuals_vec.setZero();
       if (J_point) {
         J_point_mat.setZero();

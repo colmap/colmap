@@ -1152,8 +1152,8 @@ TEST(AnalyticalRigReprojError, PartialJacobianSubsetsAndDispatch) {
                            0.7, Eigen::Vector3d(-0.2, 0.8, 0.1).normalized())),
                        Eigen::Vector3d(0.05, -0.02, -0.03));
   Rigid3d rig_from_world(
-      Eigen::Quaterniond(Eigen::AngleAxisd(
-          1.1, Eigen::Vector3d(0.3, -0.4, 0.9).normalized())),
+      Eigen::Quaterniond(
+          Eigen::AngleAxisd(1.1, Eigen::Vector3d(0.3, -0.4, 0.9).normalized())),
       Eigen::Vector3d(0.5, -0.3, 2.5));
   Eigen::Vector3d point3D(0.4, -0.2, 1.2);
   std::vector<double> params = {200,
@@ -1219,11 +1219,10 @@ TEST(AnalyticalRigReprojError, PartialJacobianSubsetsAndDispatch) {
   std::unique_ptr<ceres::CostFunction> dispatched_const(
       CreateCameraCostFunction<RigReprojErrorConstantRigCostFunctor>(
           CameraModel::model_id, kPoint2D, cam_from_rig));
-  ASSERT_NE(
-      dynamic_cast<
-          AnalyticalRigReprojErrorConstantRigCostFunction<CameraModel>*>(
-          dispatched_const.get()),
-      nullptr);
+  ASSERT_NE(dynamic_cast<
+                AnalyticalRigReprojErrorConstantRigCostFunction<CameraModel>*>(
+                dispatched_const.get()),
+            nullptr);
 
   std::unique_ptr<ceres::CostFunction> ad_const(
       RigReprojErrorConstantRigCostFunctor<CameraModel>::Create(kPoint2D,
