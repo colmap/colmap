@@ -79,19 +79,20 @@ std::filesystem::path WriteBinaryPlyMesh(
 
 // Write positions and arbitrary face records for the layout tests.
 template <typename WriteFaces>
-std::filesystem::path WriteBinaryFaceLayoutMesh(
-    const char* name,
-    const bool little_endian,
-    const PlyTexturedMesh& mesh,
-    const char* face_properties,
-    WriteFaces write_faces) {
+std::filesystem::path WriteBinaryFaceLayoutMesh(const char* name,
+                                                const bool little_endian,
+                                                const PlyTexturedMesh& mesh,
+                                                const char* face_properties,
+                                                WriteFaces write_faces) {
   const auto path = CreateTestDir() / name;
   std::ofstream file(path, std::ios::binary);
-  file << "ply\nformat "
-       << (little_endian ? "binary_little_endian" : "binary_big_endian")
-       << " 1.0\nelement vertex " << mesh.mesh.vertices.size()
-       << "\nproperty float x\nproperty float y\nproperty float z\nelement face "
-       << mesh.mesh.faces.size() << "\n" << face_properties << "end_header\n";
+  file
+      << "ply\nformat "
+      << (little_endian ? "binary_little_endian" : "binary_big_endian")
+      << " 1.0\nelement vertex " << mesh.mesh.vertices.size()
+      << "\nproperty float x\nproperty float y\nproperty float z\nelement face "
+      << mesh.mesh.faces.size() << "\n"
+      << face_properties << "end_header\n";
   const auto write = [&](const auto value) {
     const auto encoded =
         little_endian ? NativeToLittleEndian(value) : NativeToBigEndian(value);
