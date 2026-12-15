@@ -713,6 +713,98 @@ TEST(InertialRotationCostFunctor, ZeroResidualOnGroundTruth) {
   }
 }
 
+TEST(InertialRigRotationCostFunctor, MatchesInertialRotationCostFunctor) {
+  const int N = 10;
+  const double dt = 0.01;
+  TrajectoryGT gt;
+  const PreintegratedImuData data =
+      MakeConstantData(Eigen::Vector3d(0.5, -0.3, 9.81),
+                       Eigen::Vector3d(0.1, -0.05, 0.02),
+                       N,
+                       dt,
+                       &gt);
+
+  const Rigid3d imu_from_rig(
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.2, Eigen::Vector3d(1, 0, 0))),
+      Eigen::Vector3d(0.01, 0.02, -0.01));
+  // Perturbed rig rotations and gyro biases, so that the residual is not zero.
+  const Eigen::Quaterniond rig_from_imu = imu_from_rig.rotation().conjugate();
+  Eigen::Quaterniond q_RW_i =
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.01, Eigen::Vector3d(0, 0, 1))) *
+      rig_from_imu * gt.body_from_world_i.rotation();
+  Eigen::Quaterniond q_RW_j =
+      Eigen::Quaterniond(Eigen::AngleAxisd(-0.02, Eigen::Vector3d(0, 1, 0))) *
+      rig_from_imu * gt.body_from_world_j.rotation();
+  double state_i[9], state_j[9];
+  PackImuState(gt.v_i,
+               Eigen::Vector3d(0.003, -0.002, 0.001),
+               Eigen::Vector3d::Zero(),
+               state_i);
+  PackImuState(gt.v_j,
+               Eigen::Vector3d(0.004, -0.001, 0.0),
+               Eigen::Vector3d::Zero(),
+               state_j);
+
+  // Single-camera rig: rig_from_world is cam_from_world.
+  Eigen::Vector3d aa_i, aa_j;
+  AngleAxisFromEigenQuaternion(q_RW_i.coeffs().data(), aa_i.data());
+  AngleAxisFromEigenQuaternion(q_RW_j.coeffs().data(), aa_j.data());
+  std::unique_ptr<ceres::CostFunction> camera_cost(
+      InertialRotationCostFunctor::Create(&data, imu_from_rig));
+  std::vector<double*> camera_params = {
+      aa_i.data(), state_i, aa_j.data(), state_j};
+  Eigen::Matrix<double, 6, 1> camera_residuals;
+  EXPECT_TRUE(camera_cost->Evaluate(
+      camera_params.data(), camera_residuals.data(), nullptr));
+  EXPECT_GT(camera_residuals.norm(), 1e-3);
+
+  constexpr double kResidualScale = 3.0;
+  std::unique_ptr<ceres::CostFunction> rig_cost(
+      InertialRigRotationCostFunctor::Create(
+          &data, imu_from_rig.rotation(), kResidualScale));
+  std::vector<double*> rig_params = {
+      q_RW_i.coeffs().data(), state_i, q_RW_j.coeffs().data(), state_j};
+  Eigen::Matrix<double, 6, 1> rig_residuals;
+  EXPECT_TRUE(
+      rig_cost->Evaluate(rig_params.data(), rig_residuals.data(), nullptr));
+  EXPECT_THAT(rig_residuals,
+              EigenMatrixNear(Eigen::Matrix<double, 6, 1>(kResidualScale *
+                                                          camera_residuals),
+                              1e-9));
+}
+
+TEST(InertialRigRotationCostFunctor, ZeroResidualOnGroundTruth) {
+  const int N = 10;
+  const double dt = 0.01;
+  TrajectoryGT gt;
+  const PreintegratedImuData data =
+      MakeConstantData(Eigen::Vector3d(0.5, -0.3, 9.81),
+                       Eigen::Vector3d(0.1, -0.05, 0.02),
+                       N,
+                       dt,
+                       &gt);
+  const Eigen::Quaterniond imu_from_rig(
+      Eigen::AngleAxisd(0.4, Eigen::Vector3d(1, 2, 3).normalized()));
+  Eigen::Quaterniond q_RW_i =
+      imu_from_rig.conjugate() * gt.body_from_world_i.rotation();
+  Eigen::Quaterniond q_RW_j =
+      imu_from_rig.conjugate() * gt.body_from_world_j.rotation();
+  double state_i[9], state_j[9];
+  PackImuState(
+      gt.v_i, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(), state_i);
+  PackImuState(
+      gt.v_j, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(), state_j);
+  std::unique_ptr<ceres::CostFunction> cost(
+      InertialRigRotationCostFunctor::Create(&data, imu_from_rig));
+  std::vector<double*> params = {
+      q_RW_i.coeffs().data(), state_i, q_RW_j.coeffs().data(), state_j};
+  double residuals[6];
+  EXPECT_TRUE(cost->Evaluate(params.data(), residuals, nullptr));
+  for (int i = 0; i < 6; ++i) {
+    EXPECT_NEAR(residuals[i], 0.0, 1e-7) << "residual[" << i << "]";
+  }
+}
+
 TEST(InertialGlobalPositioningCostFunctor, FiniteDifferenceJacobianCheck) {
   const int N = 10;
   const double dt = 0.01;

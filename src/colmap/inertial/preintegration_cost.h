@@ -1083,6 +1083,69 @@ class InertialRotationCostFunctor {
   Eigen::Matrix<double, 6, 6> sqrt_info_6x6_;
 };
 
+// InertialRotationCostFunctor on the quaternion rig_from_world blocks of the
+// Ceres rotation averager (CeresRotationAverager), for the frames of a rig with
+// the IMU at imu_from_rig. The residual (rotation error and gyro bias random
+// walk) is whitened with the rotation / gyro bias block of the preintegration
+// covariance and multiplied by residual_scale.
+//
+// Parameter blocks:
+//   [0] rig_i_from_world:  4 (Eigen quaternion qx, qy, qz, qw)
+//   [1] i_imu_state:       9 (velocity(3), bg(3), ba(3); only bg is used)
+//   [2] rig_j_from_world:  4
+//   [3] j_imu_state:       9
+class InertialRigRotationCostFunctor {
+ public:
+  InertialRigRotationCostFunctor(const PreintegratedImuData* data,
+                                 const Eigen::Quaterniond& imu_from_rig_q,
+                                 double residual_scale = 1.0)
+      : data_(data),
+        rig_from_imu_q_(imu_from_rig_q.normalized().conjugate()),
+        sqrt_info_6x6_(residual_scale *
+                       ExtractRotationGyroBiasSqrtInformation(*data)) {
+    THROW_CHECK(!data_->sqrt_info.isZero())
+        << "PreintegratedImuData must be finalized before use in cost "
+           "function.";
+  }
+
+  static ceres::CostFunction* Create(const PreintegratedImuData* data,
+                                     const Eigen::Quaterniond& imu_from_rig_q,
+                                     double residual_scale = 1.0) {
+    return new ceres::
+        AutoDiffCostFunction<InertialRigRotationCostFunctor, 6, 4, 9, 4, 9>(
+            new InertialRigRotationCostFunctor(
+                data, imu_from_rig_q, residual_scale));
+  }
+
+  template <typename T>
+  bool operator()(const T* const rig_i_from_world,
+                  const T* const i_imu_state,
+                  const T* const rig_j_from_world,
+                  const T* const j_imu_state,
+                  T* residuals) const {
+    const Eigen::Quaternion<T> rig_from_imu_q = rig_from_imu_q_.cast<T>();
+    const Eigen::Quaternion<T> world_from_i_imu_q =
+        EigenQuaternionMap<T>(rig_i_from_world).conjugate() * rig_from_imu_q;
+    const Eigen::Quaternion<T> world_from_j_imu_q =
+        EigenQuaternionMap<T>(rig_j_from_world).conjugate() * rig_from_imu_q;
+    ComputeInertialRotationResiduals(*data_,
+                                     world_from_i_imu_q,
+                                     world_from_j_imu_q,
+                                     i_imu_state,
+                                     j_imu_state,
+                                     residuals,
+                                     residuals + 3);
+    Eigen::Map<Eigen::Matrix<T, 6, 1>> r_map(residuals);
+    r_map.applyOnTheLeft(sqrt_info_6x6_.cast<T>());
+    return true;
+  }
+
+ private:
+  const PreintegratedImuData* data_;
+  Eigen::Quaterniond rig_from_imu_q_;
+  Eigen::Matrix<double, 6, 6> sqrt_info_6x6_;
+};
+
 // Inertial position and velocity cost functor for global positioning.
 // Evaluates a 9-dimensional residual over 3D camera optical centers in world,
 // 9D per-frame IMU states, gravity direction, and metric log_scale:
