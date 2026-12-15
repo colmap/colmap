@@ -116,10 +116,9 @@ void PrintSolverSummary(const ceres::Solver::Summary& summary,
 // camera intrinsics held constant. Since each 3D point is completely decoupled,
 // the Hessian is strictly 3x3 block-diagonal and solved in parallel via
 // per-point Levenberg-Marquardt without constructing a Ceres problem.
-void OptimizePoints3DWithFixedCameras(
-    const std::vector<point3D_t>& point3D_ids,
-    const BundleAdjustmentOptions& options,
-    int num_threads,
-    Reconstruction& reconstruction);
+void OptimizePoints3DWithFixedCameras(const std::vector<point3D_t>& point3D_ids,
+                                      const BundleAdjustmentOptions& options,
+                                      int num_threads,
+                                      Reconstruction& reconstruction);
 
 }  // namespace colmap

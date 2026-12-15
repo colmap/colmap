@@ -14,12 +14,12 @@
 #include "colmap/util/misc.h"
 #include "colmap/util/threading.h"
 
-#include <Eigen/Cholesky>
-
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <iomanip>
+
+#include <Eigen/Cholesky>
 
 namespace colmap {
 
@@ -993,11 +993,10 @@ void PrintSolverSummary(const ceres::Solver::Summary& summary,
   LOG(INFO) << log.str();
 }
 
-void OptimizePoints3DWithFixedCameras(
-    const std::vector<point3D_t>& point3D_ids,
-    const BundleAdjustmentOptions& options,
-    const int num_threads,
-    Reconstruction& reconstruction) {
+void OptimizePoints3DWithFixedCameras(const std::vector<point3D_t>& point3D_ids,
+                                      const BundleAdjustmentOptions& options,
+                                      const int num_threads,
+                                      Reconstruction& reconstruction) {
   if (!options.refine_points3D || point3D_ids.empty()) {
     return;
   }
@@ -1079,8 +1078,7 @@ void OptimizePoints3DWithFixedCameras(
           continue;
         }
         obs_list.push_back(
-            {&it->second,
-             it->second.image->Point2D(track_el.point2D_idx).xy});
+            {&it->second, it->second.image->Point2D(track_el.point2D_idx).xy});
       }
       if (obs_list.size() < 2) {
         continue;
