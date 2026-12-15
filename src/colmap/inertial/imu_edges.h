@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "colmap/geometry/rigid3.h"
 #include "colmap/inertial/preintegration.h"
 #include "colmap/scene/imu.h"
 #include "colmap/util/types.h"
@@ -34,6 +35,14 @@ struct ImuEdge {
   // `data` can be re-integrated at new bias estimates, e.g. by
   // ImuReintegrationCallback.
   std::shared_ptr<ImuPreintegrator> integrator;
+};
+
+// The preintegrated IMU edges between the frames of one rig, with the metric
+// pose of the IMU on the rig.
+struct RigImuEdges {
+  rig_t rig_id = kInvalidRigId;
+  Rigid3d imu_from_rig;
+  std::vector<ImuEdge> edges;
 };
 
 // Preintegrate the IMU between consecutive frames of `state_frame_ids`, which
