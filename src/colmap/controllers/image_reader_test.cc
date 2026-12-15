@@ -508,5 +508,161 @@ TEST(ImageReaderTest, MaskErrorInvalid) {
   EXPECT_EQ(status, ImageReader::Status::MASK_ERROR);
 }
 
+TEST(ImageReaderTest, SingleCameraPerResolution) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const auto test_dir = CreateTestDir();
+
+  ImageReaderOptions options;
+  options.image_path = test_dir / "images";
+  options.single_camera_per_resolution = true;
+  CreateDirIfNotExists(options.image_path);
+
+  // Interleaved resolutions so reuse cannot depend on adjacent ordering.
+  Bitmap bitmap_a(10, 20, true);
+  Bitmap bitmap_b(30, 40, true);
+  bitmap_a.Write(options.image_path / "0.png");
+  bitmap_b.Write(options.image_path / "1.png");
+  bitmap_a.Write(options.image_path / "2.png");
+  bitmap_b.Write(options.image_path / "3.png");
+
+  ImageReader image_reader(options, database.get());
+  ASSERT_EQ(image_reader.NumImages(), 4);
+
+  Rig rig;
+  Camera camera;
+  Image image;
+  PosePrior pose_prior;
+  Bitmap bitmap;
+  Bitmap mask;
+  FlatHashMap<std::string, std::pair<camera_t, rig_t>> seen;
+  for (int i = 0; i < 4; ++i) {
+    ASSERT_EQ(
+        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ImageReader::Status::SUCCESS);
+    seen[image.Name()] = {camera.camera_id, rig.RigId()};
+  }
+
+  EXPECT_EQ(database->NumCameras(), 2);
+  EXPECT_EQ(database->NumRigs(), 2);
+  EXPECT_EQ(seen["0.png"], seen["2.png"]);
+  EXPECT_EQ(seen["1.png"], seen["3.png"]);
+  EXPECT_NE(seen["0.png"].first, seen["1.png"].first);
+}
+
+TEST(ImageReaderTest, SingleCameraPerFolderAndResolution) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const auto test_dir = CreateTestDir();
+
+  ImageReaderOptions options;
+  options.image_path = test_dir / "images";
+  options.single_camera_per_folder = true;
+  options.single_camera_per_resolution = true;
+  CreateDirIfNotExists(options.image_path);
+  CreateDirIfNotExists(options.image_path / "folder1");
+  CreateDirIfNotExists(options.image_path / "folder2");
+
+  Bitmap bitmap_a(10, 20, true);
+  Bitmap bitmap_b(30, 40, true);
+  bitmap_a.Write(options.image_path / "folder1" / "0.png");
+  bitmap_b.Write(options.image_path / "folder1" / "1.png");
+  bitmap_a.Write(options.image_path / "folder1" / "2.png");
+  bitmap_a.Write(options.image_path / "folder2" / "0.png");
+  bitmap_a.Write(options.image_path / "folder2" / "1.png");
+
+  ImageReader image_reader(options, database.get());
+  ASSERT_EQ(image_reader.NumImages(), 5);
+
+  Rig rig;
+  Camera camera;
+  Image image;
+  PosePrior pose_prior;
+  Bitmap bitmap;
+  Bitmap mask;
+  FlatHashMap<std::string, camera_t> cam_by_name;
+  for (int i = 0; i < 5; ++i) {
+    ASSERT_EQ(
+        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ImageReader::Status::SUCCESS);
+    cam_by_name[image.Name()] = camera.camera_id;
+  }
+
+  // folder1 has 2 resolutions, folder2 has 1 resolution -> 3 cameras total.
+  EXPECT_EQ(database->NumCameras(), 3);
+  EXPECT_EQ(cam_by_name["folder1/0.png"], cam_by_name["folder1/2.png"]);
+  EXPECT_NE(cam_by_name["folder1/0.png"], cam_by_name["folder1/1.png"]);
+  EXPECT_EQ(cam_by_name["folder2/0.png"], cam_by_name["folder2/1.png"]);
+  EXPECT_NE(cam_by_name["folder1/0.png"], cam_by_name["folder2/0.png"]);
+}
+
+TEST(ImageReaderTest, SingleCameraPerResolutionResume) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const auto test_dir = CreateTestDir();
+
+  ImageReaderOptions options;
+  options.image_path = test_dir / "images";
+  options.single_camera_per_resolution = true;
+  CreateDirIfNotExists(options.image_path);
+
+  Bitmap bitmap_a(10, 20, true);
+  bitmap_a.Write(options.image_path / "0.png");
+
+  // First pass: extract 0.png and write keypoints/descriptors so it is skipped
+  // on resume.
+  camera_t initial_camera_id = kInvalidCameraId;
+  {
+    ImageReader reader(options, database.get());
+    Rig rig;
+    Camera camera;
+    Image image;
+    PosePrior pose_prior;
+    Bitmap bitmap;
+    Bitmap mask;
+    ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+              ImageReader::Status::SUCCESS);
+    initial_camera_id = camera.camera_id;
+    const image_t image_id = database->WriteImage(image);
+    database->WriteKeypoints(image_id, FeatureKeypoints(1));
+    database->WriteDescriptors(
+        image_id,
+        FeatureDescriptors(FeatureExtractorType::SIFT,
+                           FeatureDescriptorsData::Zero(1, 128)));
+  }
+
+  // Add a second image of the same resolution and resume extraction.
+  bitmap_a.Write(options.image_path / "1.png");
+  {
+    ImageReader reader(options, database.get());
+    Rig rig;
+    Camera camera;
+    Image image;
+    PosePrior pose_prior;
+    Bitmap bitmap;
+    Bitmap mask;
+    ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+              ImageReader::Status::IMAGE_EXISTS);
+    ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+              ImageReader::Status::SUCCESS);
+    EXPECT_EQ(camera.camera_id, initial_camera_id);
+  }
+  EXPECT_EQ(database->NumCameras(), 1);
+}
+
+TEST(ImageReaderTest, SingleCameraPerResolutionCheckInvalidCombinations) {
+  ImageReaderOptions options;
+  options.single_camera_per_resolution = true;
+  EXPECT_TRUE(options.Check());
+
+  options.single_camera = true;
+  EXPECT_FALSE(options.Check());
+
+  options.single_camera = false;
+  options.single_camera_per_image = true;
+  EXPECT_FALSE(options.Check());
+
+  options.single_camera_per_image = false;
+  options.single_camera_per_folder = true;
+  EXPECT_TRUE(options.Check());
+}
+
 }  // namespace
 }  // namespace colmap

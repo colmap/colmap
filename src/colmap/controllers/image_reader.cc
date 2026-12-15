@@ -7,10 +7,26 @@
 #include "colmap/util/misc.h"
 
 namespace colmap {
+namespace {
+
+Rig ReadOrCreateRigForCamera(Database* database, const Camera& camera) {
+  if (std::optional<Rig> rig = database->ReadRigWithSensor(camera.SensorId());
+      rig.has_value()) {
+    return std::move(*rig);
+  }
+  Rig rig;
+  rig.AddRefSensor(camera.SensorId());
+  rig.SetRigId(database->WriteRig(rig));
+  return rig;
+}
+
+}  // namespace
 
 bool ImageReaderOptions::Check() const {
   CHECK_OPTION_GT(default_focal_length_factor, 0.0);
   CHECK_OPTION(ExistsCameraModelWithName(camera_model));
+  CHECK_OPTION(!(single_camera && single_camera_per_resolution));
+  CHECK_OPTION(!(single_camera_per_image && single_camera_per_resolution));
   const CameraModelId model_id = CameraModelNameToId(camera_model);
   if (!camera_params.empty()) {
     CHECK_OPTION(
@@ -42,15 +58,7 @@ ImageReader::ImageReader(const ImageReaderOptions& options, Database* database)
   if (static_cast<camera_t>(options_.existing_camera_id) != kInvalidCameraId) {
     THROW_CHECK(database->ExistsCamera(options_.existing_camera_id));
     prev_camera_ = database->ReadCamera(options_.existing_camera_id);
-    if (std::optional<Rig> rig =
-            database->ReadRigWithSensor(prev_camera_.SensorId());
-        rig.has_value()) {
-      prev_rig_ = std::move(*rig);
-    } else {
-      // For backwards compatibility with old databases without rigs.
-      prev_rig_.AddRefSensor(prev_camera_.SensorId());
-      prev_rig_.SetRigId(database_->WriteRig(prev_rig_));
-    }
+    prev_rig_ = ReadOrCreateRigForCamera(database_, prev_camera_);
   } else {
     // Set the manually specified camera parameters.
     prev_camera_.camera_id = kInvalidCameraId;
@@ -94,6 +102,8 @@ ImageReader::Status ImageReader::Next(Rig* rig,
   //////////////////////////////////////////////////////////////////////////////
 
   const bool exists_image = database_->ExistsImageWithName(image->Name());
+  const std::string resolution_folder =
+      options_.single_camera_per_folder ? image_folder : std::string();
 
   if (exists_image) {
     *image = database_->ReadImageWithName(image->Name()).value();
@@ -102,6 +112,12 @@ ImageReader::Status ImageReader::Next(Rig* rig,
         database_->ExistsDescriptors(image->ImageId());
 
     if (exists_keypoints && exists_descriptors) {
+      if (options_.single_camera_per_resolution) {
+        const Camera current_camera = database_->ReadCamera(image->CameraId());
+        folder_resolution_to_camera_id_[resolution_folder].try_emplace(
+            {current_camera.width, current_camera.height},
+            current_camera.camera_id);
+      }
       return Status::IMAGE_EXISTS;
     }
   }
@@ -163,15 +179,10 @@ ImageReader::Status ImageReader::Next(Rig* rig,
     }
 
     prev_camera_ = std::move(current_camera);
-    if (std::optional<Rig> rig =
-            database_->ReadRigWithSensor(prev_camera_.SensorId());
-        rig.has_value()) {
-      prev_rig_ = std::move(rig.value());
-    } else {
-      // For backwards compatibility with old databases, we create a rig.
-      prev_rig_ = Rig();
-      prev_rig_.AddRefSensor(prev_camera_.SensorId());
-      prev_rig_.SetRigId(database_->WriteRig(prev_rig_));
+    prev_rig_ = ReadOrCreateRigForCamera(database_, prev_camera_);
+    if (options_.single_camera_per_resolution) {
+      folder_resolution_to_camera_id_[resolution_folder].try_emplace(
+          {prev_camera_.width, prev_camera_.height}, prev_camera_.camera_id);
     }
 
   } else {
@@ -179,7 +190,8 @@ ImageReader::Status ImageReader::Next(Rig* rig,
     // Check image dimensions.
     //////////////////////////////////////////////////////////////////////////////
 
-    if (prev_camera_.camera_id != kInvalidCameraId &&
+    if (!options_.single_camera_per_resolution &&
+        prev_camera_.camera_id != kInvalidCameraId &&
         ((options_.single_camera && !options_.single_camera_per_folder) ||
          (options_.single_camera_per_folder &&
           image_folder == prev_image_folder_)) &&
@@ -192,25 +204,38 @@ ImageReader::Status ImageReader::Next(Rig* rig,
     // Read camera model and check for consistency if it exists
     //////////////////////////////////////////////////////////////////////////////
 
-    const std::optional<std::string> camera_model = bitmap->ExifCameraModel();
-    if (camera_model.has_value() &&
-        camera_model_to_id_.count(*camera_model) > 0) {
-      Camera camera =
-          database_->ReadCamera(camera_model_to_id_.at(*camera_model));
-      if (camera.width != static_cast<size_t>(bitmap->Width()) ||
-          camera.height != static_cast<size_t>(bitmap->Height())) {
-        return Status::CAMERA_EXIST_DIM_ERROR;
+    const bool use_resolution_grouping =
+        options_.single_camera_per_resolution &&
+        static_cast<camera_t>(options_.existing_camera_id) == kInvalidCameraId;
+    const std::pair<size_t, size_t> image_resolution(
+        static_cast<size_t>(bitmap->Width()),
+        static_cast<size_t>(bitmap->Height()));
+    bool found_resolution_camera = false;
+    std::optional<std::string> camera_model;
+
+    if (use_resolution_grouping) {
+      const auto folder_it =
+          folder_resolution_to_camera_id_.find(resolution_folder);
+      if (folder_it != folder_resolution_to_camera_id_.end()) {
+        const auto res_it = folder_it->second.find(image_resolution);
+        if (res_it != folder_it->second.end()) {
+          prev_camera_ = database_->ReadCamera(res_it->second);
+          prev_rig_ = ReadOrCreateRigForCamera(database_, prev_camera_);
+          found_resolution_camera = true;
+        }
       }
-      prev_camera_ = std::move(camera);
-      if (std::optional<Rig> rig =
-              database_->ReadRigWithSensor(prev_camera_.SensorId());
-          rig.has_value()) {
-        prev_rig_ = std::move(rig.value());
-      } else {
-        // For backwards compatibility with old databases, we create a rig.
-        prev_rig_ = Rig();
-        prev_rig_.AddRefSensor(prev_camera_.SensorId());
-        prev_rig_.SetRigId(database_->WriteRig(prev_rig_));
+    } else {
+      camera_model = bitmap->ExifCameraModel();
+      if (camera_model.has_value() &&
+          camera_model_to_id_.count(*camera_model) > 0) {
+        Camera camera =
+            database_->ReadCamera(camera_model_to_id_.at(*camera_model));
+        if (camera.width != static_cast<size_t>(bitmap->Width()) ||
+            camera.height != static_cast<size_t>(bitmap->Height())) {
+          return Status::CAMERA_EXIST_DIM_ERROR;
+        }
+        prev_camera_ = std::move(camera);
+        prev_rig_ = ReadOrCreateRigForCamera(database_, prev_camera_);
       }
     }
 
@@ -218,15 +243,20 @@ ImageReader::Status ImageReader::Next(Rig* rig,
     // Extract camera model and focal length
     //////////////////////////////////////////////////////////////////////////////
 
-    if (prev_camera_.camera_id == kInvalidCameraId ||
-        options_.single_camera_per_image ||
-        (!options_.single_camera && !options_.single_camera_per_folder &&
-         static_cast<camera_t>(options_.existing_camera_id) ==
-             kInvalidCameraId &&
-         (!camera_model.has_value() ||
-          camera_model_to_id_.count(camera_model.value()) == 0)) ||
-        (options_.single_camera_per_folder &&
-         image_folders_.count(image_folder) == 0)) {
+    const bool should_create_camera =
+        use_resolution_grouping
+            ? !found_resolution_camera
+            : (prev_camera_.camera_id == kInvalidCameraId ||
+               options_.single_camera_per_image ||
+               (!options_.single_camera && !options_.single_camera_per_folder &&
+                static_cast<camera_t>(options_.existing_camera_id) ==
+                    kInvalidCameraId &&
+                (!camera_model.has_value() ||
+                 camera_model_to_id_.count(camera_model.value()) == 0)) ||
+               (options_.single_camera_per_folder &&
+                image_folders_.count(image_folder) == 0));
+
+    if (should_create_camera) {
       if (options_.camera_params.empty()) {
         // Extract focal length.
         const std::optional<double> maybe_focal_length =
@@ -257,13 +287,12 @@ ImageReader::Status ImageReader::Next(Rig* rig,
       // By default we create a separate rig per camera. Grouping of different
       // cameras into the same rig is expected to be done with the
       // "rig_configurator" after feature extraction.
-      if (!database_->ReadRigWithSensor(prev_camera_.SensorId()).has_value()) {
-        prev_rig_ = Rig();
-        prev_rig_.AddRefSensor(prev_camera_.SensorId());
-        prev_rig_.SetRigId(database_->WriteRig(prev_rig_));
-      }
+      prev_rig_ = ReadOrCreateRigForCamera(database_, prev_camera_);
 
-      if (camera_model.has_value()) {
+      if (use_resolution_grouping) {
+        folder_resolution_to_camera_id_[resolution_folder][image_resolution] =
+            prev_camera_.camera_id;
+      } else if (camera_model.has_value()) {
         camera_model_to_id_[*camera_model] = prev_camera_.camera_id;
       }
     }

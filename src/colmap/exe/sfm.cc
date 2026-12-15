@@ -67,6 +67,9 @@ int RunAutomaticReconstructor(int argc, char** argv) {
                            &reconstruction_options.single_camera);
   options.AddDefaultOption("single_camera_per_folder",
                            &reconstruction_options.single_camera_per_folder);
+  options.AddDefaultOption(
+      "single_camera_per_resolution",
+      &reconstruction_options.single_camera_per_resolution);
   options.AddDefaultOption("camera_params",
                            &reconstruction_options.camera_params);
   options.AddDefaultOption("refine_intrinsics",

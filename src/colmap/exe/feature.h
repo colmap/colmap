@@ -18,15 +18,16 @@ namespace colmap {
 // each setting with the flags
 //
 // clang-format off
-// -----------------------------------------------------------------------------------
-// |            |                         ImageReaderOptions                         |
-// | CameraMode | single_camera | single_camera_per_folder | single_camera_per_image |
-// |------------|---------------|--------------------------|-------------------------|
-// | AUTO       | false         | false                    | false                   |
-// | SINGLE     | true          | false                    | false                   |
-// | PER_FOLDER | false         | true                     | false                   |
-// | PER_IMAGE  | false         | false                    | true                    |
-// -----------------------------------------------------------------------------------
+// ------------------------------------------------------------------------------------------------------------------
+// |                |                                       ImageReaderOptions                                      |
+// | CameraMode     | single_camera | single_camera_per_folder | single_camera_per_resolution | single_camera_per_image |
+// |----------------|---------------|--------------------------|------------------------------|-------------------------|
+// | AUTO           | false         | false                    | false                        | false                   |
+// | SINGLE         | true          | false                    | false                        | false                   |
+// | PER_FOLDER     | false         | true                     | false                        | false                   |
+// | PER_IMAGE      | false         | false                    | false                        | true                    |
+// | PER_RESOLUTION | false         | false                    | true                         | false                   |
+// ------------------------------------------------------------------------------------------------------------------
 // clang-format on
 //
 // Note: When using AUTO mode a camera model will be uniquely identified by the
@@ -44,8 +45,14 @@ namespace colmap {
 // then using the AUTO mode will lead to incorrect setup for the cameras, e.g.
 // the same camera is used with same focal length but different principal point
 // between captures. In these cases it is recommended to either use the
-// PER_FOLDER or PER_IMAGE settings.
-enum class CameraMode { AUTO = 0, SINGLE = 1, PER_FOLDER = 2, PER_IMAGE = 3 };
+// PER_FOLDER, PER_RESOLUTION, or PER_IMAGE settings.
+enum class CameraMode {
+  AUTO = 0,
+  SINGLE = 1,
+  PER_FOLDER = 2,
+  PER_IMAGE = 3,
+  PER_RESOLUTION = 4,
+};
 
 void UpdateImageReaderOptionsFromCameraMode(ImageReaderOptions& options,
                                             CameraMode mode);

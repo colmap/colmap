@@ -278,6 +278,8 @@ void OptionManager::AddFeatureExtractionOptions() {
   AddDefaultOption("ImageReader.single_camera", &image_reader->single_camera);
   AddDefaultOption("ImageReader.single_camera_per_folder",
                    &image_reader->single_camera_per_folder);
+  AddDefaultOption("ImageReader.single_camera_per_resolution",
+                   &image_reader->single_camera_per_resolution);
   AddDefaultOption("ImageReader.single_camera_per_image",
                    &image_reader->single_camera_per_image);
   AddDefaultOption("ImageReader.existing_camera_id",

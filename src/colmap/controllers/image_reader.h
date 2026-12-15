@@ -44,6 +44,10 @@ struct ImageReaderOptions {
 
   // Whether to use the same camera for all images in the same sub-folder.
   bool single_camera_per_folder = false;
+  // Whether to use the same camera for all images with the same resolution
+  // (width, height). When combined with `single_camera_per_folder`, cameras are
+  // shared per (sub-folder, width, height).
+  bool single_camera_per_resolution = false;
   // Whether to use a different camera for each image.
   bool single_camera_per_image = false;
   // Whether to explicitly use an existing camera for all images. Note that in
@@ -100,6 +104,12 @@ class ImageReader {
   Rig prev_rig_;
   Camera prev_camera_;
   NodeHashMap<std::string, camera_t> camera_model_to_id_;
+  // Cameras grouped by (folder, (width, height)) when
+  // `single_camera_per_resolution` is enabled; folder is empty unless
+  // `single_camera_per_folder` is also enabled.
+  FlatHashMap<std::string,
+              FlatHashMap<std::pair<size_t, size_t>, camera_t, PairHash>>
+      folder_resolution_to_camera_id_;
   // Names of image sub-folders.
   std::string prev_image_folder_;
   FlatHashSet<std::string> image_folders_;

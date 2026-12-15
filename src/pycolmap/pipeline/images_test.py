@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
+import numpy as np
 import pytest
 
 import pycolmap
@@ -11,7 +12,30 @@ def test_camera_mode_enum() -> None:
         "SINGLE": 1,
         "PER_FOLDER": 2,
         "PER_IMAGE": 3,
+        "PER_RESOLUTION": 4,
     }
+
+
+def test_import_images_per_resolution(tmp_path) -> None:
+    image_dir = tmp_path / "images"
+    image_dir.mkdir()
+    bmp_a = pycolmap.Bitmap.from_array(np.zeros((12, 16, 3), dtype=np.uint8))
+    bmp_b = pycolmap.Bitmap.from_array(np.zeros((18, 24, 3), dtype=np.uint8))
+    bmp_a.write(image_dir / "0.png")
+    bmp_b.write(image_dir / "1.png")
+    bmp_a.write(image_dir / "2.png")
+
+    db_path = tmp_path / "database.db"
+    with pycolmap.Database.open(db_path):
+        pass
+    pycolmap.import_images(
+        db_path, image_dir, camera_mode=pycolmap.CameraMode.PER_RESOLUTION
+    )
+    with pycolmap.Database.open(db_path) as db:
+        assert db.num_cameras() == 2
+        images = {im.name: im for im in db.read_all_images()}
+        assert images["0.png"].camera_id == images["2.png"].camera_id
+        assert images["0.png"].camera_id != images["1.png"].camera_id
 
 
 def test_file_copy_type_enum() -> None:
