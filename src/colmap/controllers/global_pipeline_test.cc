@@ -76,10 +76,6 @@ TEST(GlobalPipeline, WithImuData) {
     GlobalPipelineOptions options;
     options.random_seed = 1;
     options.mapper.imu_global_positioning.min_num_edges = 5;
-    // Bundle adjustment and retriangulation do not use the IMU and would drop
-    // the metric scale of global positioning with IMU.
-    options.mapper.skip_bundle_adjustment = true;
-    options.mapper.skip_retriangulation = true;
     GlobalPipeline mapper(std::move(options), database, reconstruction_manager);
     if (add_imu_data) {
       mapper.AddImuData(scene.imu_data);

@@ -110,10 +110,15 @@ struct GlobalMapperOptions {
 
   // Use the IMU data of the database cache: preintegrated IMU edges between
   // the frames of each rig with IMU data constrain rotation averaging and
-  // global positioning, which then estimates metric scale and gravity. The
-  // later bundle adjustment and retriangulation do not use the IMU, so the
-  // reconstruction keeps the metric scale only if both are skipped.
+  // global positioning, which then estimates metric scale and gravity.
   bool use_imu = true;
+
+  // With use_imu, add the IMU residuals to bundle adjustment (see
+  // BundleAdjustmentImuOptions in bundle_adjustment), starting from the IMU
+  // states of global positioning. Otherwise, bundle adjustment and
+  // retriangulation do not use the IMU, so the reconstruction keeps the metric
+  // scale only if both are skipped.
+  bool use_imu_in_bundle_adjustment = true;
 
   // Preintegration of the IMU between frames.
   ImuPreintegrationOptions imu_preintegration = [] {
@@ -196,40 +201,53 @@ class GlobalMapper {
   // Run iterative bundle adjustment to refine poses and structure. The optional
   // `on_progress` callback is invoked after each iteration and returns true if
   // a stop has been requested, in which case the iteration terminates early.
+  // With use_imu and the IMU states of global positioning with IMU, the bundle
+  // adjustments add the IMU residuals and refine the IMU states and gravity.
   bool IterativeBundleAdjustment(const BundleAdjustmentOptions& options,
                                  double max_normalized_reproj_error,
                                  double min_tri_angle_deg,
                                  int num_iterations,
                                  bool skip_fixed_rotation_stage = false,
                                  bool skip_joint_optimization_stage = false,
-                                 const std::function<bool()>& on_progress = {});
+                                 const std::function<bool()>& on_progress = {},
+                                 bool use_imu = false);
 
-  // Iteratively retriangulate tracks and refine to improve structure.
+  // Iteratively retriangulate tracks and refine to improve structure. With
+  // use_imu, as in IterativeBundleAdjustment, the final bundle adjustments add
+  // the IMU residuals.
   bool IterativeRetriangulateAndRefine(
       const IncrementalTriangulator::Options& options,
       const BundleAdjustmentOptions& ba_options,
       double max_normalized_reproj_error,
-      double min_tri_angle_deg);
+      double min_tri_angle_deg,
+      bool use_imu = false);
 
   // Getter functions.
   std::shared_ptr<class Reconstruction> Reconstruction() const;
   // The preintegrated IMU edges per rig.
   const std::vector<RigImuEdges>& ImuEdges() const;
   // Velocities (in the units of the reconstruction) and biases of the frames
-  // with an IMU state, estimated by global positioning with IMU. Cleared by
-  // Solve if bundle adjustment or retriangulation run afterwards, as they do
-  // not use the IMU.
+  // with an IMU state, estimated by global positioning with IMU and refined by
+  // bundle adjustment with IMU. Cleared by Solve if bundle adjustment or
+  // retriangulation run afterwards without the IMU.
   const std::unordered_map<frame_t, ImuState>& ImuStates() const;
-  // Summary of the last global positioning with IMU, including the gravity
-  // direction in the world frame.
+  // Unit gravity direction in the world frame, estimated by global positioning
+  // with IMU and refined by bundle adjustment with IMU.
+  const Eigen::Vector3d& ImuGravityDirection() const;
+  // Summary of the last global positioning with IMU.
   const GlobalPositioningImuSummary& ImuGlobalPositioningSummary() const;
 
  private:
+  // The IMU priors of bundle adjustment: the IMU edges, states, and gravity
+  // direction, if use_imu and there are IMU states.
+  BundleAdjustmentPriors ImuBundleAdjustmentPriors(bool use_imu);
+
   std::shared_ptr<const DatabaseCache> database_cache_;
   std::shared_ptr<class PoseGraph> pose_graph_;
   std::shared_ptr<class Reconstruction> reconstruction_;
   std::vector<RigImuEdges> imu_edges_;
   std::unordered_map<frame_t, ImuState> imu_states_;
+  Eigen::Vector3d imu_gravity_direction_ = Eigen::Vector3d::Zero();
   GlobalPositioningImuSummary imu_global_positioning_summary_;
 };
 

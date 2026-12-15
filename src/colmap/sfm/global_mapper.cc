@@ -21,8 +21,29 @@
 namespace colmap {
 namespace {
 
+// The frame whose images observe the most 3D points.
+frame_t MostObservedFrame(const Reconstruction& reconstruction,
+                          const BundleAdjustmentConfig& config) {
+  std::unordered_map<frame_t, size_t> num_observations;
+  for (const image_t image_id : config.Images()) {
+    const Image& image = reconstruction.Image(image_id);
+    num_observations[image.FrameId()] += image.NumPoints3D();
+  }
+  frame_t best_frame_id = kInvalidFrameId;
+  size_t best_num_observations = 0;
+  for (const auto& [frame_id, num] : num_observations) {
+    if (best_frame_id == kInvalidFrameId || num > best_num_observations ||
+        (num == best_num_observations && frame_id < best_frame_id)) {
+      best_frame_id = frame_id;
+      best_num_observations = num;
+    }
+  }
+  return best_frame_id;
+}
+
 bool RunBundleAdjustment(const BundleAdjustmentOptions& options,
-                         Reconstruction& reconstruction) {
+                         Reconstruction& reconstruction,
+                         const BundleAdjustmentPriors& priors = {}) {
   if (reconstruction.NumImages() == 0) {
     LOG(ERROR) << "Cannot run bundle adjustment: no registered images";
     return false;
@@ -39,7 +60,25 @@ bool RunBundleAdjustment(const BundleAdjustmentOptions& options,
     }
   }
 
-  auto ba = CreateDefaultBundleAdjuster(options, ba_config, reconstruction);
+  // With the IMU, the scale and the direction of gravity are observed and only
+  // the rotation and translation of the world remain free. Hold them with the
+  // pose of the best-observed frame: left to the damping alone, as in the
+  // vision-only problem, the IMU problem converged to less accurate maps.
+  if (priors.imu.IsSet()) {
+    const frame_t gauge_frame_id = MostObservedFrame(reconstruction, ba_config);
+    if (gauge_frame_id != kInvalidFrameId) {
+      ba_config.SetConstantRigFromWorldPose(gauge_frame_id);
+    }
+  }
+
+  BundleAdjustmentOptions ba_options = options;
+  if (priors.imu.IsSet() &&
+      ba_options.backend != BundleAdjustmentBackend::CERES) {
+    VLOG(2) << "Using the CERES backend for the IMU residuals";
+    ba_options.backend = BundleAdjustmentBackend::CERES;
+  }
+  auto ba = CreateDefaultBundleAdjuster(
+      ba_options, ba_config, reconstruction, priors);
 
   return ba->Solve()->IsSolutionUsable();
 }
@@ -144,9 +183,24 @@ const std::unordered_map<frame_t, ImuState>& GlobalMapper::ImuStates() const {
   return imu_states_;
 }
 
+const Eigen::Vector3d& GlobalMapper::ImuGravityDirection() const {
+  return imu_gravity_direction_;
+}
+
 const GlobalPositioningImuSummary& GlobalMapper::ImuGlobalPositioningSummary()
     const {
   return imu_global_positioning_summary_;
+}
+
+BundleAdjustmentPriors GlobalMapper::ImuBundleAdjustmentPriors(
+    const bool use_imu) {
+  BundleAdjustmentPriors priors;
+  if (use_imu && !imu_states_.empty()) {
+    priors.imu.edges = &imu_edges_;
+    priors.imu.states = &imu_states_;
+    priors.imu.gravity_direction = &imu_gravity_direction_;
+  }
+  return priors;
 }
 
 void GlobalMapper::PreintegrateImu(const ImuPreintegrationOptions& options,
@@ -400,6 +454,7 @@ bool GlobalMapper::GlobalPositioning(
     double min_tri_angle_deg,
     const std::optional<GlobalPositioningImuOptions>& imu_options) {
   imu_states_.clear();
+  imu_gravity_direction_.setZero();
   imu_global_positioning_summary_ = GlobalPositioningImuSummary();
   if (imu_options.has_value() && !imu_edges_.empty()) {
     if (!RunGlobalPositioningWithImu(options,
@@ -413,6 +468,7 @@ bool GlobalMapper::GlobalPositioning(
       imu_states_.clear();
       return false;
     }
+    imu_gravity_direction_ = imu_global_positioning_summary_.gravity_direction;
   } else if (!RunGlobalPositioning(options, *pose_graph_, *reconstruction_)) {
     return false;
   }
@@ -479,7 +535,9 @@ bool GlobalMapper::IterativeBundleAdjustment(
     int num_iterations,
     bool skip_fixed_rotation_stage,
     bool skip_joint_optimization_stage,
-    const std::function<bool()>& on_progress) {
+    const std::function<bool()>& on_progress,
+    const bool use_imu) {
+  const BundleAdjustmentPriors priors = ImuBundleAdjustmentPriors(use_imu);
   for (int ite = 0; ite < num_iterations; ite++) {
     // Optional fixed-rotation stage: optimize positions only
     if (!skip_fixed_rotation_stage) {
@@ -492,7 +550,7 @@ bool GlobalMapper::IterativeBundleAdjustment(
       if (opts_position_only.backend == BundleAdjustmentBackend::CASPAR) {
         opts_position_only.backend = BundleAdjustmentBackend::CERES;
       }
-      if (!RunBundleAdjustment(opts_position_only, *reconstruction_)) {
+      if (!RunBundleAdjustment(opts_position_only, *reconstruction_, priors)) {
         return false;
       }
       LOG(INFO) << "Global bundle adjustment iteration " << ite + 1 << " / "
@@ -501,7 +559,7 @@ bool GlobalMapper::IterativeBundleAdjustment(
 
     // Joint optimization stage: default BA
     if (!skip_joint_optimization_stage) {
-      if (!RunBundleAdjustment(options, *reconstruction_)) {
+      if (!RunBundleAdjustment(options, *reconstruction_, priors)) {
         return false;
       }
     }
@@ -573,7 +631,10 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
     const IncrementalTriangulator::Options& options,
     const BundleAdjustmentOptions& ba_options,
     double max_normalized_reproj_error,
-    double min_tri_angle_deg) {
+    double min_tri_angle_deg,
+    const bool use_imu) {
+  const BundleAdjustmentPriors priors = ImuBundleAdjustmentPriors(use_imu);
+
   // Delete all existing 3D points and re-establish 2D-3D correspondences.
   reconstruction_->DeleteAllPoints2DAndPoints3D();
 
@@ -606,7 +667,7 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
       reconstruction_->Point3DIds(),
       ReprojectionErrorType::NORMALIZED);
 
-  if (!RunBundleAdjustment(ba_options, *reconstruction_)) {
+  if (!RunBundleAdjustment(ba_options, *reconstruction_, priors)) {
     return false;
   }
 
@@ -615,7 +676,7 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
       reconstruction_->Point3DIds(),
       ReprojectionErrorType::NORMALIZED);
 
-  if (!RunBundleAdjustment(ba_options, *reconstruction_)) {
+  if (!RunBundleAdjustment(ba_options, *reconstruction_, priors)) {
     return false;
   }
 
@@ -713,10 +774,12 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     }
   }
 
-  // Bundle adjustment and retriangulation do not use the IMU. They change the
-  // scale of the reconstruction, so the metric scale and the IMU states of
-  // global positioning with IMU no longer hold afterwards.
-  if (!imu_states_.empty() &&
+  // Bundle adjustment and retriangulation without the IMU change the scale of
+  // the reconstruction, so the metric scale and the IMU states of global
+  // positioning with IMU no longer hold afterwards.
+  const bool use_imu_in_bundle_adjustment =
+      use_imu && options.use_imu_in_bundle_adjustment;
+  if (!imu_states_.empty() && !use_imu_in_bundle_adjustment &&
       (!options.skip_bundle_adjustment || !options.skip_retriangulation)) {
     reconstruction_->SetHasMetricScale(false);
     imu_states_.clear();
@@ -733,7 +796,8 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
                                    options.ba_num_iterations,
                                    options.ba_skip_fixed_rotation_stage,
                                    options.ba_skip_joint_optimization_stage,
-                                   on_progress)) {
+                                   on_progress,
+                                   use_imu_in_bundle_adjustment)) {
       return false;
     }
     LOG(INFO) << "Iterative bundle adjustment done in "
@@ -748,7 +812,8 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     if (!IterativeRetriangulateAndRefine(options.Retriangulation(),
                                          options.BundleAdjustment(),
                                          options.max_normalized_reproj_error,
-                                         options.min_tri_angle_deg)) {
+                                         options.min_tri_angle_deg,
+                                         use_imu_in_bundle_adjustment)) {
       return false;
     }
     LOG(INFO) << "Iterative retriangulation and refinement done in "

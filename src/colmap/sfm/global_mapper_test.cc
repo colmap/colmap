@@ -219,58 +219,66 @@ TEST(GlobalMapper, WithImu) {
   options.random_seed = 1;
   options.imu_global_positioning.min_num_edges = 5;
 
-  for (const bool use_imu : {true, false}) {
-    for (const bool refine : {true, false}) {
-      options.use_imu = use_imu;
-      options.skip_bundle_adjustment = !refine;
-      options.skip_retriangulation = !refine;
-      auto reconstruction = std::make_shared<Reconstruction>();
-      GlobalMapper global_mapper(database_cache);
-      global_mapper.BeginReconstruction(reconstruction);
-      ASSERT_TRUE(global_mapper.Solve(options));
-      ASSERT_EQ(reconstruction->NumRegFrames(), scene.frame_ids.size());
-      // Bundle adjustment and retriangulation without the IMU drop the
-      // metric scale.
-      EXPECT_EQ(reconstruction->HasMetricScale(), use_imu && !refine);
-      EXPECT_EQ(global_mapper.ImuEdges().empty(), !use_imu);
-      EXPECT_EQ(global_mapper.ImuStates().empty(), !use_imu || refine);
-      if (!use_imu || refine) {
-        continue;
-      }
-
-      ASSERT_EQ(global_mapper.ImuEdges().size(), 1);
-      EXPECT_EQ(global_mapper.ImuEdges()[0].edges.size(),
-                scene.frame_ids.size() - 1);
-      EXPECT_EQ(global_mapper.ImuStates().size(), scene.frame_ids.size());
-      const GlobalPositioningImuSummary& summary =
-          global_mapper.ImuGlobalPositioningSummary();
-      EXPECT_EQ(summary.num_used_edges, scene.frame_ids.size() - 1);
-
-      // Metric scale over 2 s baselines.
-      double gt_length = 0;
-      double length = 0;
-      for (size_t i = 0; i + 10 < scene.frame_ids.size(); ++i) {
-        const auto center = [&](const Reconstruction& r, size_t k) {
-          return r.Frame(scene.frame_ids[k]).RigFromWorld().TgtOriginInSrc();
-        };
-        gt_length += (center(scene.gt, i + 10) - center(scene.gt, i)).norm();
-        length += (center(*reconstruction, i + 10) - center(*reconstruction, i))
-                      .norm();
-      }
-      EXPECT_NEAR(length / gt_length, 1.0, 0.01);
-
-      // Gravity along -Z of the ground truth world.
-      const frame_t frame_id = scene.frame_ids[0];
-      const Eigen::Quaterniond gt_from_world =
-          scene.gt.Frame(frame_id).RigFromWorld().rotation().inverse() *
-          reconstruction->Frame(frame_id).RigFromWorld().rotation();
-      EXPECT_LT(RadToDeg(std::acos(
-                    std::clamp((gt_from_world * summary.gravity_direction)
-                                   .dot(-Eigen::Vector3d::UnitZ()),
-                               -1.0,
-                               1.0))),
-                1.0);
+  struct Case {
+    bool use_imu;
+    bool refine;
+    bool use_imu_in_bundle_adjustment;
+  };
+  for (const Case& c : {Case{true, true, true},
+                        Case{true, false, true},
+                        Case{true, true, false},
+                        Case{false, true, true}}) {
+    options.use_imu = c.use_imu;
+    options.use_imu_in_bundle_adjustment = c.use_imu_in_bundle_adjustment;
+    options.skip_bundle_adjustment = !c.refine;
+    options.skip_retriangulation = !c.refine;
+    auto reconstruction = std::make_shared<Reconstruction>();
+    GlobalMapper global_mapper(database_cache);
+    global_mapper.BeginReconstruction(reconstruction);
+    ASSERT_TRUE(global_mapper.Solve(options));
+    ASSERT_EQ(reconstruction->NumRegFrames(), scene.frame_ids.size());
+    // Bundle adjustment and retriangulation without the IMU drop the metric
+    // scale and the IMU states.
+    const bool is_metric =
+        c.use_imu && (!c.refine || c.use_imu_in_bundle_adjustment);
+    EXPECT_EQ(reconstruction->HasMetricScale(), is_metric);
+    EXPECT_EQ(global_mapper.ImuEdges().empty(), !c.use_imu);
+    EXPECT_EQ(global_mapper.ImuStates().empty(), !is_metric);
+    if (!is_metric) {
+      continue;
     }
+
+    ASSERT_EQ(global_mapper.ImuEdges().size(), 1);
+    EXPECT_EQ(global_mapper.ImuEdges()[0].edges.size(),
+              scene.frame_ids.size() - 1);
+    EXPECT_EQ(global_mapper.ImuStates().size(), scene.frame_ids.size());
+    EXPECT_EQ(global_mapper.ImuGlobalPositioningSummary().num_used_edges,
+              scene.frame_ids.size() - 1);
+
+    // Metric scale over 2 s baselines.
+    double gt_length = 0;
+    double length = 0;
+    for (size_t i = 0; i + 10 < scene.frame_ids.size(); ++i) {
+      const auto center = [&](const Reconstruction& r, size_t k) {
+        return r.Frame(scene.frame_ids[k]).RigFromWorld().TgtOriginInSrc();
+      };
+      gt_length += (center(scene.gt, i + 10) - center(scene.gt, i)).norm();
+      length +=
+          (center(*reconstruction, i + 10) - center(*reconstruction, i)).norm();
+    }
+    EXPECT_NEAR(length / gt_length, 1.0, 0.01);
+
+    // Gravity along -Z of the ground truth world.
+    const frame_t frame_id = scene.frame_ids[0];
+    const Eigen::Quaterniond gt_from_world =
+        scene.gt.Frame(frame_id).RigFromWorld().rotation().inverse() *
+        reconstruction->Frame(frame_id).RigFromWorld().rotation();
+    EXPECT_LT(RadToDeg(std::acos(std::clamp(
+                  (gt_from_world * global_mapper.ImuGravityDirection())
+                      .dot(-Eigen::Vector3d::UnitZ()),
+                  -1.0,
+                  1.0))),
+              1.0);
   }
 }
 
