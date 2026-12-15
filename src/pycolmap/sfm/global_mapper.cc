@@ -65,6 +65,11 @@ void BindGlobalMapper(py::module& m) {
                        &Opts::use_imu,
                        "Use the IMU data of the database cache in rotation "
                        "averaging and global positioning.")
+        .def_readwrite("use_imu_in_bundle_adjustment",
+                       &Opts::use_imu_in_bundle_adjustment,
+                       "With use_imu, add the IMU residuals to bundle "
+                       "adjustment. Otherwise, bundle adjustment drops the "
+                       "metric scale of global positioning with IMU.")
         .def_readwrite("imu_preintegration", &Opts::imu_preintegration)
         .def_readwrite("imu_state_time_step",
                        &Opts::imu_state_time_step,
