@@ -48,6 +48,10 @@ class Workspace {
 
   inline const Model& GetModel() const { return model_; }
 
+  // Release an eagerly loaded image after readers have joined and no later
+  // traversal can reach it. Keep the model and paths available for Load.
+  void ReleaseEagerImageInputs(int image_idx);
+
   virtual const Bitmap& GetBitmap(int image_idx);
   virtual const DepthMap& GetDepthMap(int image_idx);
   virtual const NormalMap& GetNormalMap(int image_idx);
