@@ -1669,5 +1669,145 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
   expect_invalid({1, 2, 3}, {}, drop_track_el);
 }
 
+TEST(DefaultBundleAdjuster, PrincipalPointRefinementMinNumImagesGating) {
+  Reconstruction reconstruction;
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 2;
+  synthetic_dataset_options.num_cameras_per_rig = 1;
+  synthetic_dataset_options.num_frames_per_rig = 4;
+  synthetic_dataset_options.num_points3D = 100;
+  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+  SyntheticNoiseOptions synthetic_noise_options;
+  synthetic_noise_options.point2D_stddev = 1.0;
+  SynthesizeNoise(synthetic_noise_options, &reconstruction);
+
+  // Include all 4 images of camera 1, but only 1 image of camera 2.
+  BundleAdjustmentConfig config;
+  camera_t cam_many = kInvalidCameraId;
+  camera_t cam_few = kInvalidCameraId;
+  FlatHashMap<camera_t, std::vector<image_t>> images_per_cam;
+  for (const image_t image_id : reconstruction.RegImageIds()) {
+    images_per_cam[reconstruction.Image(image_id).CameraId()].push_back(
+        image_id);
+  }
+  ASSERT_EQ(images_per_cam.size(), 2);
+  auto it = images_per_cam.begin();
+  cam_many = it->first;
+  for (const image_t image_id : it->second) {
+    config.AddImage(image_id);
+  }
+  ++it;
+  cam_few = it->first;
+  config.AddImage(it->second.front());
+
+  const Reconstruction orig_reconstruction = reconstruction;
+
+  BundleAdjustmentOptions options;
+  options.refine_principal_point = true;
+  options.min_num_images_for_principal_point_refinement = 3;
+  const auto summary =
+      CreateDefaultCeresBundleAdjuster(options, config, reconstruction)
+          ->Solve();
+  ASSERT_TRUE(summary->IsSolutionUsable());
+
+  const Camera& many = reconstruction.Camera(cam_many);
+  const Camera& orig_many = orig_reconstruction.Camera(cam_many);
+  EXPECT_NE(many.PrincipalPointX(), orig_many.PrincipalPointX());
+  EXPECT_NE(many.PrincipalPointY(), orig_many.PrincipalPointY());
+
+  const Camera& few = reconstruction.Camera(cam_few);
+  const Camera& orig_few = orig_reconstruction.Camera(cam_few);
+  EXPECT_EQ(few.PrincipalPointX(), orig_few.PrincipalPointX());
+  EXPECT_EQ(few.PrincipalPointY(), orig_few.PrincipalPointY());
+}
+
+TEST(DefaultBundleAdjuster, PrincipalPointPriorRegularization) {
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 1;
+  synthetic_dataset_options.num_cameras_per_rig = 1;
+  synthetic_dataset_options.num_frames_per_rig = 8;
+  synthetic_dataset_options.num_points3D = 200;
+  SynthesizeDataset(synthetic_dataset_options, &gt_reconstruction);
+
+  // Part 1: Mild prior (5% of max_dim) preserves accurate PP recovery while
+  // adding 2 prior residuals.
+  {
+    Reconstruction reconstruction = gt_reconstruction;
+    const camera_t camera_id = reconstruction.Cameras().begin()->first;
+    Camera& cam = reconstruction.Camera(camera_id);
+    const double gt_cx = cam.PrincipalPointX();
+    const double gt_cy = cam.PrincipalPointY();
+    cam.SetPrincipalPointX(gt_cx + 20.0);
+    cam.SetPrincipalPointY(gt_cy - 15.0);
+
+    BundleAdjustmentConfig config;
+    for (const image_t image_id : reconstruction.RegImageIds()) {
+      config.AddImage(image_id);
+    }
+
+    BundleAdjustmentOptions options;
+    options.refine_principal_point = true;
+    options.principal_point_prior_stddev_ratio = 0.05;
+    auto ba = CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+    const auto summary = ba->Solve();
+    ASSERT_TRUE(summary->IsSolutionUsable());
+    // 200 points * 8 images * 2 coords + 2 principal point prior residuals.
+    EXPECT_EQ(summary->num_residuals, 200 * 8 * 2 + 2);
+    EXPECT_NEAR(cam.PrincipalPointX(), gt_cx, 1.0);
+    EXPECT_NEAR(cam.PrincipalPointY(), gt_cy, 1.0);
+  }
+
+  // Part 2: Tight prior anchors PP close to image center (0.5 * W, 0.5 * H)
+  // even under observation noise.
+  {
+    Reconstruction reconstruction = gt_reconstruction;
+    SyntheticNoiseOptions noise_options;
+    noise_options.point2D_stddev = 2.0;
+    SynthesizeNoise(noise_options, &reconstruction);
+    const camera_t camera_id = reconstruction.Cameras().begin()->first;
+    Camera& cam = reconstruction.Camera(camera_id);
+    cam.SetPrincipalPointX(0.5 * cam.width + 30.0);
+    cam.SetPrincipalPointY(0.5 * cam.height - 25.0);
+
+    BundleAdjustmentConfig config;
+    for (const image_t image_id : reconstruction.RegImageIds()) {
+      config.AddImage(image_id);
+    }
+
+    BundleAdjustmentOptions options;
+    options.refine_principal_point = true;
+    options.principal_point_prior_stddev_ratio = 1e-4;
+    const auto summary =
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction)
+            ->Solve();
+    ASSERT_TRUE(summary->IsSolutionUsable());
+    EXPECT_NEAR(cam.PrincipalPointX(), 0.5 * cam.width, 0.5);
+    EXPECT_NEAR(cam.PrincipalPointY(), 0.5 * cam.height, 0.5);
+  }
+}
+
+TEST(BundleAdjustmentOptions, PrincipalPointRegularizationCheck) {
+  BundleAdjustmentOptions options;
+  EXPECT_TRUE(options.Check());
+
+  options.min_num_images_for_principal_point_refinement = 0;
+  EXPECT_FALSE(options.Check());
+
+  options.min_num_images_for_principal_point_refinement = 3;
+  options.principal_point_prior_stddev_ratio = -0.01;
+  EXPECT_FALSE(options.Check());
+
+  options.principal_point_prior_stddev_ratio = 0.05;
+  EXPECT_TRUE(options.Check());
+
+  options.backend = BundleAdjustmentBackend::CASPAR;
+  options.refine_principal_point = false;
+  EXPECT_TRUE(options.Check());
+
+  options.refine_principal_point = true;
+  EXPECT_FALSE(options.Check());
+}
+
 }  // namespace
 }  // namespace colmap

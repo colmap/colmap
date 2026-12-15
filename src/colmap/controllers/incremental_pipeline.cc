@@ -159,6 +159,10 @@ BundleAdjustmentOptions IncrementalPipelineOptions::LocalBundleAdjustment()
   options.backend = ba_local_backend;
   options.refine_focal_length = ba_refine_focal_length;
   options.refine_principal_point = ba_refine_principal_point;
+  options.min_num_images_for_principal_point_refinement =
+      ba_min_num_images_for_principal_point_refinement;
+  options.principal_point_prior_stddev_ratio =
+      ba_principal_point_prior_stddev_ratio;
   options.refine_extra_params = ba_refine_extra_params;
   options.refine_sensor_from_rig = ba_refine_sensor_from_rig;
   if (options.ceres) {
@@ -211,6 +215,10 @@ BundleAdjustmentOptions IncrementalPipelineOptions::GlobalBundleAdjustment()
   options.backend = ba_global_backend;
   options.refine_focal_length = ba_refine_focal_length;
   options.refine_principal_point = ba_refine_principal_point;
+  options.min_num_images_for_principal_point_refinement =
+      ba_min_num_images_for_principal_point_refinement;
+  options.principal_point_prior_stddev_ratio =
+      ba_principal_point_prior_stddev_ratio;
   options.refine_extra_params = ba_refine_extra_params;
   options.refine_sensor_from_rig = ba_refine_sensor_from_rig;
   options.pose_prior.use_position = use_prior_position;
@@ -298,6 +306,8 @@ bool IncrementalPipelineOptions::Check() const {
   CHECK_OPTION_GT(min_focal_length_ratio, 0);
   CHECK_OPTION_GT(max_focal_length_ratio, 0);
   CHECK_OPTION_GE(max_extra_param, 0);
+  CHECK_OPTION_GE(ba_min_num_images_for_principal_point_refinement, 1);
+  CHECK_OPTION_GE(ba_principal_point_prior_stddev_ratio, 0.0);
   CHECK_OPTION_GE(ba_local_max_num_iterations, -1);
   CHECK_OPTION_GT(ba_global_frames_ratio, 1.0);
   CHECK_OPTION_GT(ba_global_points_ratio, 1.0);

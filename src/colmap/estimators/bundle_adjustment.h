@@ -165,6 +165,16 @@ struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
   // Whether to refine the principal point parameter group.
   bool refine_principal_point = false;
 
+  // Minimum number of active images observing a camera in the BA problem
+  // required to refine its principal point when `refine_principal_point` is
+  // enabled. Cameras with fewer images keep their principal point constant.
+  int min_num_images_for_principal_point_refinement = 1;
+
+  // Standard deviation of an isotropic Gaussian prior pulling each refined
+  // principal point toward the image center (0.5 * width, 0.5 * height), as a
+  // fraction of max(width, height). Set to 0 to disable the prior.
+  double principal_point_prior_stddev_ratio = 0.0;
+
   // Whether to refine the extra parameter group.
   bool refine_extra_params = true;
 

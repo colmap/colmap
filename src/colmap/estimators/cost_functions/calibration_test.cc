@@ -148,5 +148,45 @@ TEST(EssentialManifoldFocalLengthSameCameraCostFunctor, Nominal) {
   }
 }
 
+TEST(PrincipalPointPriorCostFunction, NominalAndJacobian) {
+  std::unique_ptr<ceres::CostFunction> cost_function(
+      PrincipalPointPriorCostFunction::Create(
+          /*num_params=*/8,
+          /*cx_idx=*/2,
+          /*cy_idx=*/3,
+          /*prior_cx=*/500.0,
+          /*prior_cy=*/400.0,
+          /*stddev=*/25.0));
+
+  std::vector<double> params = {
+      1000.0, 1005.0, 512.5, 387.5, 0.01, -0.02, 0.0, 0.0};
+  const double* param_ptrs[] = {params.data()};
+  Eigen::Vector2d residuals;
+  Eigen::Matrix<double, 2, 8, Eigen::RowMajor> jacobian;
+  double* jacobian_ptrs[] = {jacobian.data()};
+
+  ASSERT_TRUE(
+      cost_function->Evaluate(param_ptrs, residuals.data(), jacobian_ptrs));
+  EXPECT_NEAR(residuals[0], (512.5 - 500.0) / 25.0, 1e-12);
+  EXPECT_NEAR(residuals[1], (387.5 - 400.0) / 25.0, 1e-12);
+
+  // Verify analytical Jacobian against central finite differences.
+  constexpr double kEps = 1e-6;
+  for (int j = 0; j < 8; ++j) {
+    std::vector<double> params_plus = params;
+    std::vector<double> params_minus = params;
+    params_plus[j] += kEps;
+    params_minus[j] -= kEps;
+    const double* plus_ptrs[] = {params_plus.data()};
+    const double* minus_ptrs[] = {params_minus.data()};
+    Eigen::Vector2d res_plus, res_minus;
+    ASSERT_TRUE(cost_function->Evaluate(plus_ptrs, res_plus.data(), nullptr));
+    ASSERT_TRUE(cost_function->Evaluate(minus_ptrs, res_minus.data(), nullptr));
+    const Eigen::Vector2d fd = (res_plus - res_minus) / (2.0 * kEps);
+    EXPECT_NEAR(jacobian(0, j), fd[0], 1e-8);
+    EXPECT_NEAR(jacobian(1, j), fd[1], 1e-8);
+  }
+}
+
 }  // namespace
 }  // namespace colmap

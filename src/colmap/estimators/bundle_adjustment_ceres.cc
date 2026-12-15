@@ -4,6 +4,7 @@
 
 #include "colmap/estimators/alignment.h"
 #include "colmap/estimators/ceres_loss_function.h"
+#include "colmap/estimators/cost_functions/calibration.h"
 #include "colmap/estimators/cost_functions/manifold.h"
 #include "colmap/estimators/cost_functions/pose_prior.h"
 #include "colmap/estimators/cost_functions/reprojection_error.h"
@@ -212,6 +213,7 @@ namespace {
 void ParameterizeCameras(const BundleAdjustmentOptions& options,
                          const BundleAdjustmentConfig& config,
                          const std::set<camera_t>& camera_ids,
+                         const FlatHashMap<camera_t, int>& camera_num_images,
                          Reconstruction& reconstruction,
                          ceres::Problem& problem) {
   const bool constant_camera = !options.refine_focal_length &&
@@ -223,6 +225,13 @@ void ParameterizeCameras(const BundleAdjustmentOptions& options,
     if (constant_camera || config.HasConstantCamIntrinsics(camera_id)) {
       problem.SetParameterBlockConstant(camera.params.data());
     } else {
+      const auto num_images_it = camera_num_images.find(camera_id);
+      const int num_images =
+          num_images_it != camera_num_images.end() ? num_images_it->second : 0;
+      const bool refine_principal_point =
+          options.refine_principal_point &&
+          num_images >= options.min_num_images_for_principal_point_refinement;
+
       std::vector<int> const_camera_params;
       const_camera_params.reserve(camera.params.size());
 
@@ -238,7 +247,7 @@ void ParameterizeCameras(const BundleAdjustmentOptions& options,
         const_camera_params.insert(
             const_camera_params.end(), params_idxs.begin(), params_idxs.end());
       }
-      if (!options.refine_principal_point) {
+      if (!refine_principal_point) {
         const span<const size_t> params_idxs = camera.PrincipalPointIdxs();
         const_camera_params.insert(
             const_camera_params.end(), params_idxs.begin(), params_idxs.end());
@@ -251,11 +260,31 @@ void ParameterizeCameras(const BundleAdjustmentOptions& options,
 
       if (const_camera_params.size() == camera.params.size()) {
         problem.SetParameterBlockConstant(camera.params.data());
-      } else if (!const_camera_params.empty()) {
-        SetManifold(
-            &problem,
-            camera.params.data(),
-            CreateSubsetManifold(camera.params.size(), const_camera_params));
+      } else {
+        if (!const_camera_params.empty()) {
+          SetManifold(
+              &problem,
+              camera.params.data(),
+              CreateSubsetManifold(camera.params.size(), const_camera_params));
+        }
+        if (refine_principal_point &&
+            options.principal_point_prior_stddev_ratio > 0.0) {
+          const span<const size_t> pp_idxs = camera.PrincipalPointIdxs();
+          const size_t max_dim = std::max(camera.width, camera.height);
+          if (pp_idxs.size() == 2 && max_dim > 0) {
+            const double stddev = options.principal_point_prior_stddev_ratio *
+                                  static_cast<double>(max_dim);
+            problem.AddResidualBlock(
+                PrincipalPointPriorCostFunction::Create(camera.params.size(),
+                                                        pp_idxs[0],
+                                                        pp_idxs[1],
+                                                        0.5 * camera.width,
+                                                        0.5 * camera.height,
+                                                        stddev),
+                /*loss_function=*/nullptr,
+                camera.params.data());
+          }
+        }
       }
     }
   }
@@ -610,9 +639,15 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
 
     AddPosePositionPriorsToProblem(active_pose_priors);
 
+    FlatHashMap<camera_t, int> camera_num_images;
+    for (const image_t image_id : parameterized_image_ids_) {
+      camera_num_images[reconstruction_.Image(image_id).CameraId()] += 1;
+    }
+
     ParameterizeCameras(options_,
                         config_,
                         parameterized_camera_ids_,
+                        camera_num_images,
                         reconstruction_,
                         *problem_);
     ParameterizeRigsAndFrames(options_,

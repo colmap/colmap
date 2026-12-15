@@ -81,6 +81,8 @@ struct IncrementalPipelineOptions {
   bool ba_refine_focal_length = true;
   bool ba_refine_principal_point = false;
   bool ba_refine_extra_params = true;
+  int ba_min_num_images_for_principal_point_refinement = 1;
+  double ba_principal_point_prior_stddev_ratio = 0.0;
 
   // Whether to optimize rig poses during the reconstruction.
   bool ba_refine_sensor_from_rig = true;
