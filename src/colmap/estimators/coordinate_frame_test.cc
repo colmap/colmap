@@ -269,6 +269,42 @@ TEST(EstimateManhattanWorldFrame, Empty) {
       Eigen::Matrix3d::Zero());
 }
 
+TEST(EstimateManhattanWorldFrame, IndependentOfNumThreads) {
+  const auto scene = CreateManhattanScene();
+  const auto test_dir = CreateTestDir();
+  Reconstruction reconstruction;
+  ASSERT_NO_FATAL_FAILURE(RenderLineImages(reconstruction, scene, test_dir));
+
+  ManhattanWorldFrameEstimationOptions options;
+  options.num_threads = 1;
+  SetPRNGSeed(kDefaultPRNGSeed);
+  const Eigen::Matrix3d sequential_frame =
+      EstimateManhattanWorldFrame(options, reconstruction, test_dir);
+
+  for (const int num_threads : {2, 4, -1}) {
+    SCOPED_TRACE(num_threads);
+    options.num_threads = num_threads;
+    SetPRNGSeed(kDefaultPRNGSeed);
+    EXPECT_EQ(EstimateManhattanWorldFrame(options, reconstruction, test_dir),
+              sequential_frame);
+  }
+}
+
+TEST(EstimateManhattanWorldFrame, MissingImageThrows) {
+  const auto scene = CreateManhattanScene();
+  const auto test_dir = CreateTestDir();
+  Reconstruction reconstruction;
+  ASSERT_NO_FATAL_FAILURE(RenderLineImages(reconstruction, scene, test_dir));
+
+  ManhattanWorldFrameEstimationOptions options;
+  for (const int num_threads : {1, 4}) {
+    SCOPED_TRACE(num_threads);
+    options.num_threads = num_threads;
+    EXPECT_ANY_THROW(EstimateManhattanWorldFrame(
+        options, reconstruction, test_dir / "missing"));
+  }
+}
+
 #endif
 
 TEST(AlignToPrincipalPlane, Nominal) {
