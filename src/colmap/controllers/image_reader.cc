@@ -175,9 +175,12 @@ ImageReader::Status ImageReader::Next(Rig* rig,
 
     // A preassigned image keeps its camera without changing the explicit
     // calibration selected for subsequent new images.
-    if (static_cast<camera_t>(options_.existing_camera_id) != kInvalidCameraId) {
+    if (static_cast<camera_t>(options_.existing_camera_id) !=
+        kInvalidCameraId) {
       *camera = std::move(current_camera);
       *rig = std::move(current_rig);
+      image_folders_.insert(image_folder);
+      prev_image_folder_ = image_folder;
       return Status::SUCCESS;
     }
     prev_camera_ = std::move(current_camera);
