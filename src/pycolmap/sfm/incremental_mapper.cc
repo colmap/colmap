@@ -289,7 +289,9 @@ void BindIncrementalPipeline(py::module& m) {
           .value("NEXT_IMAGE_REG_CALLBACK",
                  CallbackType::NEXT_IMAGE_REG_CALLBACK)
           .value("LAST_IMAGE_REG_CALLBACK",
-                 CallbackType::LAST_IMAGE_REG_CALLBACK);
+                 CallbackType::LAST_IMAGE_REG_CALLBACK)
+          .value("SUCCESSFUL_RECONSTRUCTION_CALLBACK",
+                 CallbackType::SUCCESSFUL_RECONSTRUCTION_CALLBACK);
   AddStringToEnumConstructor(PyCallbackType);
 
   using Status = IncrementalPipeline::Status;

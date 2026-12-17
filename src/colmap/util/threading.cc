@@ -64,8 +64,13 @@ void Thread::Wait() {
   if (thread_.joinable()) {
     thread_.join();
   }
-  if (error_) {
-    std::rethrow_exception(std::exchange(error_, nullptr));
+  std::exception_ptr error;
+  {
+    std::unique_lock<std::mutex> lock(mutex_);
+    error = std::exchange(error_, nullptr);
+  }
+  if (error) {
+    std::rethrow_exception(error);
   }
 }
 
@@ -92,6 +97,11 @@ bool Thread::IsRunning() {
 bool Thread::IsFinished() {
   std::unique_lock<std::mutex> lock(mutex_);
   return finished_;
+}
+
+bool Thread::HasError() {
+  std::unique_lock<std::mutex> lock(mutex_);
+  return error_ != nullptr;
 }
 
 void Thread::AddCallback(const int id, std::function<void()> func) {

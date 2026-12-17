@@ -339,7 +339,10 @@ void DenseReconstructionWidget::Undistort() {
   undistorter->AddCallback(Thread::FINISHED_CALLBACK,
                            [this]() { refresh_workspace_action_->trigger(); });
   thread_control_widget_->StartThread(
-      "Undistorting...", true, std::move(undistorter));
+      "Undistorting...",
+      true,
+      std::move(undistorter),
+      tr("Image undistortion finished. Check COLMAP for results."));
 }
 
 void DenseReconstructionWidget::Stereo() {
@@ -356,7 +359,11 @@ void DenseReconstructionWidget::Stereo() {
               *options_->patch_match_stereo, workspace_path, "COLMAP", ""));
   processor->AddCallback(Thread::FINISHED_CALLBACK,
                          [this]() { refresh_workspace_action_->trigger(); });
-  thread_control_widget_->StartThread("Stereo...", true, std::move(processor));
+  thread_control_widget_->StartThread(
+      "Stereo...",
+      true,
+      std::move(processor),
+      tr("Dense stereo finished. Check COLMAP for results."));
 #elif !defined(COLMAP_MVS_ENABLED)
   QMessageBox::critical(this,
                         "",
@@ -408,7 +415,11 @@ void DenseReconstructionWidget::Fusion() {
             std::move(fused_points);
         write_fused_points_action_->trigger();
       });
-  thread_control_widget_->StartThread("Fusion...", true, std::move(fuser));
+  thread_control_widget_->StartThread(
+      "Fusion...",
+      true,
+      std::move(fuser),
+      tr("Stereo fusion finished. Check COLMAP for results."));
 #endif
 }
 

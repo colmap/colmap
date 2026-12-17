@@ -96,7 +96,10 @@ void UndistortionWidget::Undistort() {
     }
 
     thread_control_widget_->StartThread(
-        "Undistorting...", true, std::move(undistorter));
+        "Undistorting...",
+        true,
+        std::move(undistorter),
+        tr("Image undistortion finished. Check COLMAP for results."));
   } else {
     QMessageBox::critical(this, "", tr("Invalid output path"));
   }

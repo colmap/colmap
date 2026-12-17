@@ -219,6 +219,8 @@ class IncrementalPipeline : public BaseController {
     INITIAL_IMAGE_PAIR_REG_CALLBACK,
     NEXT_IMAGE_REG_CALLBACK,
     LAST_IMAGE_REG_CALLBACK,
+    // Invoked for each successful sub-reconstruction that is kept.
+    SUCCESSFUL_RECONSTRUCTION_CALLBACK,
   };
 
   enum class Status {

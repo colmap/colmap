@@ -93,9 +93,15 @@ TEST(Thread, WaitRethrowsException) {
   };
 
   TestThread thread;
+  bool saw_error_in_callback = false;
+  thread.AddCallback(Thread::FINISHED_CALLBACK,
+                     [&]() { saw_error_in_callback = thread.HasError(); });
+  EXPECT_FALSE(thread.HasError());
   thread.Start();
   EXPECT_THROW(thread.Wait(), std::runtime_error);
   EXPECT_TRUE(thread.IsFinished());
+  EXPECT_TRUE(saw_error_in_callback);
+  EXPECT_FALSE(thread.HasError());
   // The exception is only rethrown once.
   EXPECT_NO_THROW(thread.Wait());
   // A thread that fails before signaling its setup does not block the caller.
@@ -142,6 +148,7 @@ TEST(Thread, FinishedCallbackExceptionStillRunsCleanup) {
   });
   thread.AddCallback(Thread::FINISHED_CALLBACK, [&]() {
     EXPECT_TRUE(thread.IsFinished());
+    EXPECT_EQ(thread.HasError(), should_throw);
     ++cleanup_calls;
   });
 

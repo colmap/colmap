@@ -24,6 +24,7 @@
 #include <QtCore>
 #include <QtGui>
 #include <QtWidgets>
+#include <atomic>
 #include <filesystem>
 #include <memory>
 
@@ -133,6 +134,7 @@ class MainWindow : public QMainWindow {
 
   std::shared_ptr<ReconstructionManager> reconstruction_manager_;
   std::unique_ptr<Thread> mapper_controller_;
+  std::atomic<size_t> num_successful_reconstructions_{0};
   MapperType mapper_type_ = MapperType::INCREMENTAL;
 
   Timer timer_;
