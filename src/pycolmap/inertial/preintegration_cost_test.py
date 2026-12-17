@@ -63,3 +63,15 @@ def test_inertial_global_positioning_cost_constructs() -> None:
 
     c = pycolmap.inertial.InertialGlobalPositioningCost(data, rig, q_cw, q_cw)
     assert c is not None
+
+
+def test_inertial_rig_rotation_cost_constructs() -> None:
+    assert hasattr(pycolmap.inertial, "InertialRigRotationCost")
+    pytest.importorskip("pyceres")
+    data = _make_dummy_preintegrated_data()
+    c_rig = pycolmap.inertial.InertialRigRotationCost(data, pycolmap.Rigid3d())
+    assert c_rig is not None
+    c_q = pycolmap.inertial.InertialRigRotationCost(
+        data, pycolmap.Rotation3d(), residual_scale=0.5
+    )
+    assert c_q is not None

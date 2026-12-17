@@ -92,6 +92,37 @@ void BindImuPreintegrationCosts(py::module& m) {
       "The data object must outlive the cost function.");
 
   m.def(
+      "InertialRigRotationCost",
+      [](PreintegratedImuData& data,
+         const py::object& imu_from_rig,
+         double residual_scale) {
+        if (py::isinstance<Rigid3d>(imu_from_rig)) {
+          return InertialRigRotationCostFunctor::Create(
+              &data,
+              imu_from_rig.cast<const Rigid3d&>().rotation(),
+              residual_scale);
+        }
+        if (py::isinstance<pycolmap::Rotation3dWrapper>(imu_from_rig)) {
+          return InertialRigRotationCostFunctor::Create(
+              &data,
+              imu_from_rig.cast<pycolmap::Rotation3dWrapper&>().map(),
+              residual_scale);
+        }
+        return InertialRigRotationCostFunctor::Create(
+            &data, imu_from_rig.cast<Eigen::Quaterniond>(), residual_scale);
+      },
+      "preintegrated_imu_data"_a,
+      "imu_from_rig"_a,
+      "residual_scale"_a = 1.0,
+      py::keep_alive<0, 1>(),
+      "Inertial rotation cost function on the rig rotations of Ceres "
+      "rotation averaging (4 parameter blocks: rig_i_from_world_quat[4], "
+      "i_imu_state[9], rig_j_from_world_quat[4], j_imu_state[9]), with the "
+      "whitened residual multiplied by residual_scale. The imu_from_rig "
+      "argument can be Rigid3d or Rotation3d. "
+      "The data object must outlive the cost function.");
+
+  m.def(
       "InertialGlobalPositioningCost",
       [](PreintegratedImuData& data,
          const Rigid3d& imu_from_cam,

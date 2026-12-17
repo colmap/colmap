@@ -41,6 +41,18 @@ void BindImuEdges(py::module& m) {
                ", delta_t=" + std::to_string(e.data.delta_t) + ")";
       });
 
+  py::classh<RigImuEdges> PyRigImuEdges(m, "RigImuEdges");
+  PyRigImuEdges.def(py::init<>())
+      .def_readwrite("rig_id", &RigImuEdges::rig_id)
+      .def_readwrite("imu_from_rig",
+                     &RigImuEdges::imu_from_rig,
+                     "Metric pose of the IMU on the rig.")
+      .def_readwrite("edges", &RigImuEdges::edges)
+      .def("__repr__", [](const RigImuEdges& e) {
+        return "RigImuEdges(rig_id=" + std::to_string(e.rig_id) +
+               ", num_edges=" + std::to_string(e.edges.size()) + ")";
+      });
+
   m.def("preintegrate_imu_edges",
         &PreintegrateImuEdges,
         "imu_data"_a,

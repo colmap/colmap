@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pycolmap
+import pycolmap.inertial
 
 
 def test_global_mapper_options_init() -> None:
@@ -40,6 +41,17 @@ def test_global_mapper_options_get_bundle_adjustment() -> None:
 def test_global_mapper_options_get_retriangulation() -> None:
     options = pycolmap.GlobalMapperOptions()
     assert options.get_retriangulation() is not None
+
+
+def test_global_mapper_options_imu() -> None:
+    options = pycolmap.GlobalMapperOptions()
+    assert options.use_imu
+    assert (
+        options.imu_preintegration.method
+        == pycolmap.inertial.ImuIntegrationMethod.MIDPOINT
+    )
+    assert options.imu_state_time_step == 0.0
+    assert options.imu_rotation_averaging_weight == 1.0
 
 
 def test_global_pipeline_options_init() -> None:

@@ -61,6 +61,19 @@ void BindGlobalMapper(py::module& m) {
                        &Opts::ba_skip_fixed_rotation_stage)
         .def_readwrite("ba_skip_joint_optimization_stage",
                        &Opts::ba_skip_joint_optimization_stage)
+        .def_readwrite("use_imu",
+                       &Opts::use_imu,
+                       "Use the IMU data of the database cache in rotation "
+                       "averaging.")
+        .def_readwrite("imu_preintegration", &Opts::imu_preintegration)
+        .def_readwrite("imu_state_time_step",
+                       &Opts::imu_state_time_step,
+                       "Minimum time [s] between the frames with an IMU "
+                       "state. 0 uses all frames with a timestamp.")
+        .def_readwrite("imu_rotation_averaging_weight",
+                       &Opts::imu_rotation_averaging_weight,
+                       "Weight of the inertial rotation residuals in rotation "
+                       "averaging. Disabled if <= 0.")
         .def_readwrite("skip_rotation_averaging",
                        &Opts::skip_rotation_averaging)
         .def_readwrite("skip_track_establishment",

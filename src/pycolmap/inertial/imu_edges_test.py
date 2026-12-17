@@ -62,3 +62,21 @@ def test_preintegrate_imu_edges() -> None:
         expected = pycolmap.Rotation3d(-gyro * dt)
         assert edge.data.delta_R.angle_to(expected) < 1e-9
         assert edge.integrator is not None
+
+
+def test_rig_imu_edges() -> None:
+    imu_data = _make_imu_data(np.zeros(3), time_offset=0.0)
+    rig_edges = pycolmap.inertial.RigImuEdges()
+    rig_edges.rig_id = imu_data.rig_id
+    rig_edges.imu_from_rig = pycolmap.Rigid3d(
+        pycolmap.Rotation3d(), np.array([0.1, 0.0, 0.0])
+    )
+    rig_edges.edges = pycolmap.inertial.preintegrate_imu_edges(
+        imu_data, list(range(1, 31))
+    )
+    assert rig_edges.rig_id == 1
+    assert len(rig_edges.edges) == 29
+    np.testing.assert_allclose(
+        rig_edges.imu_from_rig.translation, [0.1, 0.0, 0.0]
+    )
+    assert "num_edges=29" in repr(rig_edges)
