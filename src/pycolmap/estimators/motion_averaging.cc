@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/estimators/global_positioning.h"
+#include "colmap/estimators/global_positioning_imu.h"
 #include "colmap/estimators/gravity_refinement.h"
 #include "colmap/estimators/rotation_averaging.h"
 #include "colmap/estimators/rotation_averaging_ceres.h"
@@ -8,6 +9,8 @@
 #include "colmap/scene/database_cache.h"
 
 #include "pycolmap/helpers.h"
+
+#include <sstream>
 
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
@@ -164,6 +167,108 @@ void BindGlobalPositioner(py::module& m) {
       "reconstruction"_a,
       "Solve global positioning using point-to-camera constraints. Returns "
       "True if optimization succeeded.");
+}
+
+void BindGlobalPositioningImu(py::module& m) {
+  using Opts = GlobalPositioningImuOptions;
+  auto PyOpts =
+      py::classh<Opts>(m, "GlobalPositioningImuOptions")
+          .def(py::init<>())
+          .def_readwrite("imu_weight",
+                         &Opts::imu_weight,
+                         "Multiplies the squared, whitened IMU residuals.")
+          .def_readwrite(
+              "direction_stddev",
+              &Opts::direction_stddev,
+              "Assumed standard deviation [rad] of the unwhitened "
+              "point-to-camera residuals. Ignored with whitened observations.")
+          .def_readwrite("loss_scale",
+                         &Opts::loss_scale,
+                         "Cauchy loss scale on the whitened IMU residuals. "
+                         "Disabled if <= 0.")
+          .def_readwrite("estimate_accel_bias", &Opts::estimate_accel_bias)
+          .def_readwrite("accel_bias_prior_stddev",
+                         &Opts::accel_bias_prior_stddev,
+                         "Standard deviation [m/s^2] of a zero-mean prior on "
+                         "each accelerometer bias. Disabled if <= 0.")
+          .def_readwrite("max_condition_number", &Opts::max_condition_number)
+          .def_readwrite("min_num_edges",
+                         &Opts::min_num_edges,
+                         "Minimum number of IMU edges between positioned "
+                         "frames.")
+          .def_readwrite("init_window_duration",
+                         &Opts::init_window_duration,
+                         "The inertial initialization fits the scale and "
+                         "gravity over windows of consecutive edges of at "
+                         "least this duration [s]. Disabled if <= 0.")
+          .def_readwrite("inertial_only_refinement",
+                         &Opts::inertial_only_refinement)
+          .def_readwrite("joint_function_tolerance",
+                         &Opts::joint_function_tolerance)
+          .def_readwrite("max_num_iterations",
+                         &Opts::max_num_iterations,
+                         "Maximum number of iterations of the vision-only and "
+                         "the joint solve. If > 0, it replaces the iteration "
+                         "limit of the global positioner options.")
+          .def_readwrite("apply_metric_scale",
+                         &Opts::apply_metric_scale,
+                         "Rescale the reconstruction to metric units and mark "
+                         "it as metric.");
+  MakeDataclass(PyOpts);
+
+  using Summary = GlobalPositioningImuSummary;
+  py::classh<Summary>(m, "GlobalPositioningImuSummary")
+      .def(py::init<>())
+      .def_readonly("num_edges", &Summary::num_edges)
+      .def_readonly("num_used_edges", &Summary::num_used_edges)
+      .def_readonly("num_imu_frames", &Summary::num_imu_frames)
+      .def_readonly("num_propagated_frames", &Summary::num_propagated_frames)
+      .def_readonly("init_scale", &Summary::init_scale)
+      .def_readonly("scale", &Summary::scale)
+      .def_readonly("gravity_direction", &Summary::gravity_direction)
+      .def_readonly("position_rmse_init", &Summary::position_rmse_init)
+      .def_readonly("position_rmse_final", &Summary::position_rmse_final)
+      .def_readonly("num_vision_only_iterations",
+                    &Summary::num_vision_only_iterations)
+      .def_readonly("num_joint_iterations", &Summary::num_joint_iterations)
+      .def_readonly("joint_converged", &Summary::joint_converged)
+      .def("__repr__", [](const Summary& summary) {
+        std::ostringstream stream;
+        stream << summary;
+        return stream.str();
+      });
+
+  m.def(
+      "run_global_positioning_with_imu",
+      [](const GlobalPositionerOptions& options,
+         const GlobalPositioningImuOptions& imu_options,
+         const PoseGraph& pose_graph,
+         const std::vector<RigImuEdges>& rig_imu_edges,
+         Reconstruction& reconstruction) {
+        std::unordered_map<frame_t, ImuState> imu_states;
+        GlobalPositioningImuSummary summary;
+        bool success;
+        {
+          py::gil_scoped_release release;
+          success = RunGlobalPositioningWithImu(options,
+                                                imu_options,
+                                                pose_graph,
+                                                rig_imu_edges,
+                                                reconstruction,
+                                                &imu_states,
+                                                &summary);
+        }
+        return py::make_tuple(success, imu_states, summary);
+      },
+      "options"_a,
+      "imu_options"_a,
+      "pose_graph"_a,
+      "rig_imu_edges"_a,
+      "reconstruction"_a,
+      "Global positioning with the preintegrated IMU edges of rigs with an "
+      "IMU. Returns (success, imu_states, summary): the IMU states map frame "
+      "ids to velocities (in the units of the output reconstruction) and "
+      "biases.");
 }
 
 void BindGravityRefiner(py::module& m) {
@@ -360,4 +465,5 @@ void BindMotionAveraging(py::module& m) {
   BindGravityRefiner(m);
   BindRotationEstimator(m);
   BindGlobalPositioner(m);
+  BindGlobalPositioningImu(m);
 }

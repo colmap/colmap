@@ -127,17 +127,26 @@ void BindImuPreintegrationCosts(py::module& m) {
       [](PreintegratedImuData& data,
          const Rigid3d& imu_from_cam,
          const Eigen::Quaterniond& i_from_world_q,
-         const Eigen::Quaterniond& j_from_world_q) {
+         const Eigen::Quaterniond& j_from_world_q,
+         bool imu_from_cam_is_metric) {
         return InertialGlobalPositioningCostFunctor::Create(
-            &data, imu_from_cam, i_from_world_q, j_from_world_q);
+            &data,
+            imu_from_cam,
+            i_from_world_q,
+            j_from_world_q,
+            /*sqrt_info=*/Eigen::Matrix<double, 9, 9>::Zero(),
+            imu_from_cam_is_metric);
       },
       "preintegrated_imu_data"_a,
       "imu_from_cam"_a,
       "i_from_world_q"_a,
       "j_from_world_q"_a,
+      "imu_from_cam_is_metric"_a = false,
       py::keep_alive<0, 1>(),
       "Inertial position and velocity cost function for global positioning "
       "(6 parameter blocks: log_scale[1], gravity_direction[3], "
       "i_center[3], i_imu_state[9], j_center[3], j_imu_state[9]). "
+      "If imu_from_cam_is_metric, the extrinsics translation is metric and not "
+      "scaled. "
       "The data object must outlive the cost function.");
 }

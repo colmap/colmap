@@ -52,6 +52,9 @@ def test_global_mapper_options_imu() -> None:
     )
     assert options.imu_state_time_step == 0.0
     assert options.imu_rotation_averaging_weight == 1.0
+    assert options.imu_global_positioning.max_num_iterations == 500
+    options.imu_global_positioning.imu_weight = 2.0
+    assert options.imu_global_positioning.imu_weight == 2.0
 
 
 def test_global_pipeline_options_init() -> None:

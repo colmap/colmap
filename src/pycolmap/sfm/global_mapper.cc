@@ -64,7 +64,7 @@ void BindGlobalMapper(py::module& m) {
         .def_readwrite("use_imu",
                        &Opts::use_imu,
                        "Use the IMU data of the database cache in rotation "
-                       "averaging.")
+                       "averaging and global positioning.")
         .def_readwrite("imu_preintegration", &Opts::imu_preintegration)
         .def_readwrite("imu_state_time_step",
                        &Opts::imu_state_time_step,
@@ -74,6 +74,7 @@ void BindGlobalMapper(py::module& m) {
                        &Opts::imu_rotation_averaging_weight,
                        "Weight of the inertial rotation residuals in rotation "
                        "averaging. Disabled if <= 0.")
+        .def_readwrite("imu_global_positioning", &Opts::imu_global_positioning)
         .def_readwrite("skip_rotation_averaging",
                        &Opts::skip_rotation_averaging)
         .def_readwrite("skip_track_establishment",
