@@ -33,12 +33,15 @@ using RelativePoseOneSidedFocalManifold =
 
 // Mixed epipolar matrix M = E * K1inv with K1inv = diag(1/f1, 1/f1, 1), which
 // relates image points of the uncalibrated view to bearing rays of the
-// calibrated one: ray2^T M point1 = 0.
+// calibrated one: ray2^T M point1 = 0. When focal1 < 1, scales homogeneously by
+// focal1 so the diagonal entries stay in (0, 1] and cannot overflow.
 Eigen::Matrix3d MixedEpipolarMatrix(const Eigen::Matrix3d& E,
                                     const double focal1) {
-  const Eigen::DiagonalMatrix<double, 3> K1_inv(
-      1.0 / focal1, 1.0 / focal1, 1.0);
-  return E * K1_inv;
+  const Eigen::DiagonalMatrix<double, 3> D1 =
+      focal1 < 1.0
+          ? Eigen::DiagonalMatrix<double, 3>(1.0, 1.0, focal1)
+          : Eigen::DiagonalMatrix<double, 3>(1.0 / focal1, 1.0 / focal1, 1.0);
+  return E * D1;
 }
 
 }  // namespace
@@ -142,9 +145,15 @@ bool RelativePoseOneSidedFocalEstimator::Refine(
     return false;
   }
 
+  const double refined_focal = std::exp(x[7]);
+  if (!x.allFinite() || !std::isfinite(refined_focal) ||
+      !(refined_focal > 0.0)) {
+    return false;
+  }
+
   cam2_from_cam1 = Rigid3dFromRelPoseParams(x.data());
   model->E = EssentialMatrixFromPose(cam2_from_cam1);
-  model->focal = std::exp(x[7]);
+  model->focal = refined_focal;
   return true;
 }
 
