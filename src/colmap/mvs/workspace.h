@@ -59,6 +59,10 @@ class Workspace {
   virtual const DepthMap& GetDepthMap(int image_idx);
   virtual const NormalMap& GetNormalMap(int image_idx);
 
+  virtual std::shared_ptr<const Bitmap> GetBitmapLease(int image_idx);
+  virtual std::shared_ptr<const DepthMap> GetDepthMapLease(int image_idx);
+  virtual std::shared_ptr<const NormalMap> GetNormalMapLease(int image_idx);
+
   // Get paths to bitmap, depth map, normal map and consistency graph.
   std::filesystem::path GetBitmapPath(int image_idx) const;
   std::filesystem::path GetDepthMapPath(int image_idx) const;
@@ -99,9 +103,9 @@ class CachedWorkspace : public Workspace {
   const NormalMap& GetNormalMap(int image_idx) override;
 
   // These handles retain their cached image even after eviction.
-  std::shared_ptr<const Bitmap> GetBitmapLease(int image_idx);
-  std::shared_ptr<const DepthMap> GetDepthMapLease(int image_idx);
-  std::shared_ptr<const NormalMap> GetNormalMapLease(int image_idx);
+  std::shared_ptr<const Bitmap> GetBitmapLease(int image_idx) override;
+  std::shared_ptr<const DepthMap> GetDepthMapLease(int image_idx) override;
+  std::shared_ptr<const NormalMap> GetNormalMapLease(int image_idx) override;
 
  private:
   class CachedImage {

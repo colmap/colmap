@@ -132,6 +132,20 @@ bool Workspace::HasNormalMap(const int image_idx) const {
   return ExistsFile(GetNormalMapPath(image_idx));
 }
 
+std::shared_ptr<const Bitmap> Workspace::GetBitmapLease(const int image_idx) {
+  return {std::shared_ptr<const void>{}, &GetBitmap(image_idx)};
+}
+
+std::shared_ptr<const DepthMap> Workspace::GetDepthMapLease(
+    const int image_idx) {
+  return {std::shared_ptr<const void>{}, &GetDepthMap(image_idx)};
+}
+
+std::shared_ptr<const NormalMap> Workspace::GetNormalMapLease(
+    const int image_idx) {
+  return {std::shared_ptr<const void>{}, &GetNormalMap(image_idx)};
+}
+
 CachedWorkspace::CachedWorkspace(const Options& options)
     : Workspace(options),
       cache_((size_t)(1024.0 * 1024.0 * 1024.0 * options.cache_size),
