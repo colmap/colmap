@@ -99,10 +99,8 @@ class ImageReader {
   // Previously processed rig/camera.
   Rig prev_rig_;
   Camera prev_camera_;
-  NodeHashMap<std::string, camera_t> camera_model_to_id_;
-  // Names of image sub-folders.
-  std::string prev_image_folder_;
-  FlatHashSet<std::string> image_folders_;
+  // Keyed by folder in per-folder mode and by EXIF camera model otherwise.
+  FlatHashMap<std::string, camera_t> shared_camera_ids_;
 };
 
 }  // namespace colmap
