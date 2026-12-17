@@ -1669,5 +1669,132 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
   expect_invalid({1, 2, 3}, {}, drop_track_el);
 }
 
+TEST(OptimizePoints3DWithFixedCameras, MatchesCeres) {
+  for (const auto loss_type :
+       {CeresLossFunctionType::TRIVIAL, CeresLossFunctionType::SOFT_L1}) {
+    for (const auto camera_model_id :
+         {CameraModelId::kSimpleRadial, CameraModelId::kOpenCVFisheye}) {
+      SetPRNGSeed(123);
+      Reconstruction gt_reconstruction;
+      SyntheticDatasetOptions synthetic_options;
+      synthetic_options.num_rigs = 1;
+      synthetic_options.num_cameras_per_rig = 2;
+      synthetic_options.num_frames_per_rig = 4;
+      synthetic_options.num_points3D = 60;
+      synthetic_options.camera_model_id = camera_model_id;
+      synthetic_options.camera_params =
+          CameraModelInitializeParams(camera_model_id, 500, 1000, 1000);
+      SynthesizeDataset(synthetic_options, &gt_reconstruction);
+      SyntheticNoiseOptions noise_options;
+      noise_options.point2D_stddev = 0.5;
+      SynthesizeNoise(noise_options, &gt_reconstruction);
+
+      // Perturb 3D points while keeping cameras and poses fixed.
+      Reconstruction noisy = gt_reconstruction;
+      std::vector<point3D_t> point3D_ids;
+      point3D_ids.reserve(noisy.NumPoints3D());
+      for (const auto& [point3D_id, _] : noisy.Points3D()) {
+        point3D_ids.push_back(point3D_id);
+        noisy.Point3D(point3D_id).xyz +=
+            Eigen::Vector3d(RandomGaussian<double>(0.0, 0.05),
+                            RandomGaussian<double>(0.0, 0.05),
+                            RandomGaussian<double>(0.0, 0.05));
+      }
+
+      BundleAdjustmentOptions ba_options;
+      ba_options.ceres->loss_function_type = loss_type;
+      ba_options.ceres->loss_function_scale = 1.0;
+      ba_options.ceres->solver_options.max_num_iterations = 50;
+
+      // Reference: Ceres fixed-camera BA.
+      Reconstruction ceres_rec = noisy;
+      BundleAdjustmentConfig config;
+      for (const point3D_t point3D_id : point3D_ids) {
+        config.AddVariablePoint(point3D_id);
+      }
+      for (const frame_t frame_id : ceres_rec.RegFrameIds()) {
+        config.SetConstantRigFromWorldPose(frame_id);
+      }
+      for (const auto& [camera_id, _] : ceres_rec.Cameras()) {
+        config.SetConstantCamIntrinsics(camera_id);
+      }
+      for (const auto& [_, rig] : ceres_rec.Rigs()) {
+        for (const auto& [sensor_id, _] : rig.NonRefSensors()) {
+          config.SetConstantSensorFromRigPose(sensor_id);
+        }
+      }
+      auto ceres_ba =
+          CreateDefaultCeresBundleAdjuster(ba_options, config, ceres_rec);
+      ASSERT_TRUE(ceres_ba->Solve()->IsSolutionUsable());
+
+      // Candidate: parallel 3x3 block-diagonal LM.
+      Reconstruction lm_rec = noisy;
+      OptimizePoints3DWithFixedCameras(point3D_ids, ba_options, 4, lm_rec);
+
+      for (const point3D_t point3D_id : point3D_ids) {
+        EXPECT_LT(
+            (lm_rec.Point3D(point3D_id).xyz - ceres_rec.Point3D(point3D_id).xyz)
+                .norm(),
+            1e-4)
+            << "point3D_id=" << point3D_id;
+      }
+    }
+  }
+}
+
+TEST(OptimizePoints3DWithFixedCameras, OptionsAndParallelChunks) {
+  SetPRNGSeed(456);
+  Reconstruction reconstruction;
+  SyntheticDatasetOptions synthetic_options;
+  synthetic_options.num_rigs = 1;
+  synthetic_options.num_cameras_per_rig = 1;
+  synthetic_options.num_frames_per_rig = 4;
+  synthetic_options.num_points3D = 2200;
+  SynthesizeDataset(synthetic_options, &reconstruction);
+  SyntheticNoiseOptions noise_options;
+  noise_options.point2D_stddev = 0.5;
+  SynthesizeNoise(noise_options, &reconstruction);
+
+  std::vector<point3D_t> point3D_ids;
+  point3D_ids.reserve(reconstruction.NumPoints3D());
+  for (const auto& [point3D_id, _] : reconstruction.Points3D()) {
+    point3D_ids.push_back(point3D_id);
+    reconstruction.Point3D(point3D_id).xyz +=
+        Eigen::Vector3d(0.03, -0.02, 0.04);
+  }
+
+  // refine_points3D = false leaves all points untouched.
+  {
+    Reconstruction copy = reconstruction;
+    BundleAdjustmentOptions options;
+    options.refine_points3D = false;
+    OptimizePoints3DWithFixedCameras(point3D_ids, options, 4, copy);
+    for (const point3D_t id : point3D_ids) {
+      EXPECT_EQ(copy.Point3D(id).xyz, reconstruction.Point3D(id).xyz);
+    }
+  }
+
+  // check_if_stopped returning true stops immediately.
+  {
+    Reconstruction copy = reconstruction;
+    BundleAdjustmentOptions options;
+    options.check_if_stopped = []() { return true; };
+    OptimizePoints3DWithFixedCameras(point3D_ids, options, 1, copy);
+    for (const point3D_t id : point3D_ids) {
+      EXPECT_EQ(copy.Point3D(id).xyz, reconstruction.Point3D(id).xyz);
+    }
+  }
+
+  // Parallel (> 2048 points) matches single-threaded identically.
+  Reconstruction single_rec = reconstruction;
+  Reconstruction parallel_rec = reconstruction;
+  BundleAdjustmentOptions options;
+  OptimizePoints3DWithFixedCameras(point3D_ids, options, 1, single_rec);
+  OptimizePoints3DWithFixedCameras(point3D_ids, options, 4, parallel_rec);
+  for (const point3D_t id : point3D_ids) {
+    EXPECT_EQ(parallel_rec.Point3D(id).xyz, single_rec.Point3D(id).xyz);
+  }
+}
+
 }  // namespace
 }  // namespace colmap
