@@ -850,6 +850,10 @@ copy_and_downsample
   }
 }
 
+static VlSiftFilt *
+vl_sift_new_impl (int width, int height, int noctaves, int nlevels,
+                  int o_min, vl_bool share_workspace) ;
+
 /** ------------------------------------------------------------------
  ** @brief Create a new SIFT filter
  **
@@ -875,11 +879,18 @@ vl_sift_new (int width, int height,
              int noctaves, int nlevels,
              int o_min)
 {
+  return vl_sift_new_impl (width, height, noctaves, nlevels, o_min, VL_FALSE) ;
+}
+
+static VlSiftFilt *
+vl_sift_new_impl (int width, int height, int noctaves, int nlevels,
+                  int o_min, vl_bool share_workspace)
+{
   VlSiftFilt *f = vl_malloc (sizeof(VlSiftFilt)) ;
 
   int w   = VL_SHIFT_LEFT (width,  -o_min) ;
   int h   = VL_SHIFT_LEFT (height, -o_min) ;
-  int nel = w * h ;
+  vl_size nel = (vl_size) w * h ;
 
   /* negative value O => calculate max. value */
   if (noctaves < 0) {
@@ -898,11 +909,17 @@ vl_sift_new (int width, int height,
   f-> temp    = vl_malloc (sizeof(vl_sift_pix) * nel    ) ;
   f-> octave  = vl_malloc (sizeof(vl_sift_pix) * nel
                         * (f->s_max - f->s_min + 1)  ) ;
-  f-> dog     = vl_malloc (sizeof(vl_sift_pix) * nel
-                        * (f->s_max - f->s_min    )  ) ;
+  vl_size dog_planes = f->s_max - f->s_min ;
   /* Only levels s_min + 1 through s_max - 2 contain gradients. */
-  f-> grad    = vl_malloc (sizeof(vl_sift_pix) * nel * 2
-                        * (nlevels > 0 ? nlevels : f->s_max - f->s_min)) ;
+  vl_size grad_planes = 2 * (nlevels > 0 ? (vl_size) nlevels : dog_planes) ;
+  if (share_workspace) {
+    f-> dog = vl_malloc (sizeof(vl_sift_pix) * nel
+                         * VL_MAX (dog_planes, grad_planes)) ;
+    f-> grad = f-> dog ;
+  } else {
+    f-> dog = vl_malloc (sizeof(vl_sift_pix) * nel * dog_planes) ;
+    f-> grad = vl_malloc (sizeof(vl_sift_pix) * nel * grad_planes) ;
+  }
 
   f-> sigman  = 0.5 ;
   f-> sigmak  = pow (2.0, 1.0 / nlevels) ;
@@ -934,6 +951,14 @@ vl_sift_new (int width, int height,
   return f ;
 }
 
+VL_EXPORT
+VlSiftFilt *
+vl_sift_new_with_shared_workspace (int width, int height,
+                                   int noctaves, int nlevels, int o_min)
+{
+  return vl_sift_new_impl (width, height, noctaves, nlevels, o_min, VL_TRUE) ;
+}
+
 /** -------------------------------------------------------------------
  ** @brief Delete SIFT filter
  **
@@ -947,9 +972,10 @@ void
 vl_sift_delete (VlSiftFilt* f)
 {
   if (f) {
+    vl_sift_pix *dog = f->dog == f->grad ? NULL : f->dog ;
     if (f->keys) vl_free (f->keys) ;
     if (f->grad) vl_free (f->grad) ;
-    if (f->dog) vl_free (f->dog) ;
+    if (dog) vl_free (dog) ;
     if (f->octave) vl_free (f->octave) ;
     if (f->temp) vl_free (f->temp) ;
     if (f->gaussFilter) vl_free (f->gaussFilter) ;
@@ -1174,6 +1200,9 @@ vl_sift_detect (VlSiftFilt * f)
 
   /* clear current list */
   f-> nkeys = 0 ;
+
+  /* DoG writes invalidate any gradients occupying the same workspace. */
+  if (f->dog == f->grad) f-> grad_o = f-> o_cur - 1 ;
 
   /* compute difference of gaussian (DoG) */
   pt = f-> dog ;

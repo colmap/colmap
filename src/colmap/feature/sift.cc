@@ -135,12 +135,13 @@ class SiftCPUFeatureExtractor : public FeatureExtractor {
 
     if (sift_ == nullptr || sift_->width != bitmap.Width() ||
         sift_->height != bitmap.Height()) {
-      sift_ = VlSiftType(vl_sift_new(bitmap.Width(),
-                                     bitmap.Height(),
-                                     options_.sift->num_octaves,
-                                     options_.sift->octave_resolution,
-                                     options_.sift->first_octave),
-                         &vl_sift_delete);
+      sift_ = VlSiftType(
+          vl_sift_new_with_shared_workspace(bitmap.Width(),
+                                            bitmap.Height(),
+                                            options_.sift->num_octaves,
+                                            options_.sift->octave_resolution,
+                                            options_.sift->first_octave),
+          &vl_sift_delete);
       if (!sift_) {
         return false;
       }
