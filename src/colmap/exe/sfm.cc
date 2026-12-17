@@ -13,6 +13,7 @@
 #include "colmap/estimators/solvers/similarity_transform.h"
 #include "colmap/estimators/view_graph_calibration.h"
 #include "colmap/exe/gui.h"
+#include "colmap/exe/utils.h"
 #include "colmap/scene/reconstruction.h"
 #include "colmap/sfm/observation_manager.h"
 #include "colmap/util/cancellation.h"
@@ -201,6 +202,11 @@ int RunColorExtractor(int argc, char** argv) {
   options.AddRequiredOption("output_path", &output_path);
   options.AddDefaultOption("num_threads", &num_threads);
   if (!options.Parse(argc, argv)) {
+    return EXIT_FAILURE;
+  }
+
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
@@ -526,6 +532,11 @@ int RunPointFiltering(int argc, char** argv) {
   options.AddDefaultOption("max_reproj_error", &max_reproj_error);
   options.AddDefaultOption("min_tri_angle", &min_tri_angle);
   if (!options.Parse(argc, argv)) {
+    return EXIT_FAILURE;
+  }
+
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
