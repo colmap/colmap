@@ -166,7 +166,10 @@ void AutomaticReconstructionWidget::Run() {
                           [this]() { render_result_->trigger(); });
   controller->Setup();
   thread_control_widget_->StartThread(
-      "Reconstructing...", true, std::move(controller));
+      "Reconstructing...",
+      true,
+      std::move(controller),
+      tr("Automatic reconstruction finished. Check COLMAP for results."));
 }
 
 void AutomaticReconstructionWidget::RenderResult() {

@@ -14,6 +14,7 @@
 #include "colmap/util/oiio_utils.h"
 #include "colmap/util/version.h"
 
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -191,6 +192,19 @@ int main(int argc, char** argv) {
   commands.emplace_back("vocab_tree_retriever", &colmap::RunVocabTreeRetriever);
 
   if (argc == 1) {
+#if defined(__APPLE__) && defined(COLMAP_GUI_ENABLED)
+    // Finder launches the bundle executable without a subcommand. Keeping the
+    // real executable as CFBundleExecutable also gives it a macOS application
+    // identity for notifications.
+    const auto executable_dir = std::filesystem::path(argv[0]).parent_path();
+    const auto contents_dir = executable_dir.parent_path();
+    const auto bundle_dir = contents_dir.parent_path();
+    if (executable_dir.filename() == "MacOS" &&
+        contents_dir.filename() == "Contents" &&
+        bundle_dir.extension() == ".app") {
+      return colmap::RunGraphicalUserInterface(argc, argv);
+    }
+#endif
     ShowHelp(commands);
     return EXIT_SUCCESS;
   }

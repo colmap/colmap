@@ -6,6 +6,7 @@
 #include "colmap/controllers/hierarchical_pipeline.h"
 #include "colmap/scene/reconstruction_io.h"
 #include "colmap/sensor/bitmap.h"
+#include "colmap/ui/notification.h"
 #include "colmap/ui/qt_utils.h"
 #include "colmap/ui/render_options.h"
 #include "colmap/util/logging.h"
@@ -1421,6 +1422,7 @@ void MainWindow::ReconstructionOptions() {
 }
 
 void MainWindow::ReconstructionFinish() {
+  NotifyTaskFinished(tr("Reconstruction finished. Check COLMAP for results."));
   timer_.Pause();
   mapper_controller_->Stop();
   EnableBlockingActions();
