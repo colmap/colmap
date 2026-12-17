@@ -45,6 +45,8 @@ AutomaticReconstructionWidget::AutomaticReconstructionWidget(
   AddOptionBool(&options_.single_camera, "Shared intrinsics");
   AddOptionBool(&options_.single_camera_per_folder,
                 "Shared intrinsics per sub-folder");
+  AddOptionBool(&options_.single_camera_per_resolution,
+                "Shared intrinsics per resolution");
   AddOptionBool(&options_.sparse, "Sparse model");
   AddOptionBool(&options_.dense, "Dense model");
 

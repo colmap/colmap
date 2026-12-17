@@ -53,6 +53,11 @@ class AutomaticReconstructionController : public Thread {
     // sub-folder.
     bool single_camera_per_folder = false;
 
+    // Whether to use shared intrinsics for all images with the same resolution
+    // (width, height). When combined with `single_camera_per_folder`, cameras
+    // are shared per (sub-folder, width, height).
+    bool single_camera_per_resolution = false;
+
     // Which camera model to use for images.
     std::string camera_model = "SIMPLE_RADIAL";
 

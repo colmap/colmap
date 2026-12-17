@@ -43,22 +43,32 @@ void UpdateImageReaderOptionsFromCameraMode(ImageReaderOptions& options,
     case CameraMode::AUTO:
       options.single_camera = false;
       options.single_camera_per_folder = false;
+      options.single_camera_per_resolution = false;
       options.single_camera_per_image = false;
       break;
     case CameraMode::SINGLE:
       options.single_camera = true;
       options.single_camera_per_folder = false;
+      options.single_camera_per_resolution = false;
       options.single_camera_per_image = false;
       break;
     case CameraMode::PER_FOLDER:
       options.single_camera = false;
       options.single_camera_per_folder = true;
+      options.single_camera_per_resolution = false;
       options.single_camera_per_image = false;
       break;
     case CameraMode::PER_IMAGE:
       options.single_camera = false;
       options.single_camera_per_folder = false;
+      options.single_camera_per_resolution = false;
       options.single_camera_per_image = true;
+      break;
+    case CameraMode::PER_RESOLUTION:
+      options.single_camera = false;
+      options.single_camera_per_folder = false;
+      options.single_camera_per_resolution = true;
+      options.single_camera_per_image = false;
       break;
   }
 }
