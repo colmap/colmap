@@ -863,6 +863,7 @@ void MainWindow::CreateStatusbar() {
 
 void MainWindow::CreateMapperController() {
   StopMapperController();
+  num_successful_reconstructions_ = 0;
 
   options_.mapper->image_path = *options_.image_path;
 
@@ -893,6 +894,9 @@ void MainWindow::CreateMapperController() {
           IncrementalPipeline::NEXT_IMAGE_REG_CALLBACK, render);
       controller->GetController()->AddCallback(
           IncrementalPipeline::LAST_IMAGE_REG_CALLBACK, render_now);
+      controller->GetController()->AddCallback(
+          IncrementalPipeline::SUCCESSFUL_RECONSTRUCTION_CALLBACK,
+          [this]() { ++num_successful_reconstructions_; });
       mapper_controller_ = std::move(controller);
       break;
     }
@@ -1422,7 +1426,31 @@ void MainWindow::ReconstructionOptions() {
 }
 
 void MainWindow::ReconstructionFinish() {
-  NotifyTaskFinished(tr("Reconstruction finished. Check COLMAP for results."));
+  const bool failed = mapper_controller_->HasError();
+  const double elapsed_minutes =
+      mapper_controller_->GetTimer().ElapsedMinutes();
+  QString result;
+  if (dynamic_cast<ControllerThread<IncrementalPipeline>*>(
+          mapper_controller_.get()) != nullptr) {
+    const size_t num_successful = num_successful_reconstructions_.load();
+    if (num_successful == 1) {
+      result = tr("Kept a successful reconstruction.");
+    } else {
+      result = tr("Kept %1 successful reconstructions.").arg(num_successful);
+    }
+    if (num_successful == 0 && reconstruction_manager_->Size() > 0) {
+      result += tr(" %1 reconstruction(s) available.")
+                    .arg(reconstruction_manager_->Size());
+    }
+  } else {
+    result = tr("%1 reconstruction(s) available.")
+                 .arg(reconstruction_manager_->Size());
+  }
+  if (failed) {
+    result.prepend(tr("Reconstruction failed. "));
+  }
+  NotifyTaskFinished(
+      result + tr(" Elapsed time: %1 min.").arg(elapsed_minutes, 0, 'f', 3));
   timer_.Pause();
   mapper_controller_->Stop();
   EnableBlockingActions();

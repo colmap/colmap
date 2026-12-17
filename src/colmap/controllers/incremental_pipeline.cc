@@ -823,6 +823,7 @@ IncrementalPipeline::Status IncrementalPipeline::Reconstruct(
           mapper.EndReconstruction(/*discard=*/false);
           AlignReconstructionToOrigRigScalesUnlessMetric(
               *options_, *database_cache_, reconstruction.get());
+          Callback(SUCCESSFUL_RECONSTRUCTION_CALLBACK);
         }
 
         Callback(LAST_IMAGE_REG_CALLBACK);
@@ -901,6 +902,7 @@ void IncrementalPipeline::RegisterCallbacks() {
   RegisterCallback(INITIAL_IMAGE_PAIR_REG_CALLBACK);
   RegisterCallback(NEXT_IMAGE_REG_CALLBACK);
   RegisterCallback(LAST_IMAGE_REG_CALLBACK);
+  RegisterCallback(SUCCESSFUL_RECONSTRUCTION_CALLBACK);
 }
 
 bool IncrementalPipeline::CheckReachedMaxRuntime() const {

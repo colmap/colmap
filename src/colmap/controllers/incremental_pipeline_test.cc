@@ -33,8 +33,12 @@ TEST(IncrementalPipeline, WithoutNoise) {
   IncrementalPipeline mapper(std::make_shared<IncrementalPipelineOptions>(),
                              database,
                              reconstruction_manager);
+  size_t num_successful = 0;
+  mapper.AddCallback(IncrementalPipeline::SUCCESSFUL_RECONSTRUCTION_CALLBACK,
+                     [&]() { ++num_successful; });
   mapper.Run();
 
+  EXPECT_EQ(num_successful, 1);
   ASSERT_EQ(reconstruction_manager->Size(), 1);
   EXPECT_THAT(gt_reconstruction,
               ReconstructionNear(*reconstruction_manager->Get(0),
@@ -132,8 +136,12 @@ TEST(IncrementalPipeline, UnknownSensorFromRigExitsGracefully) {
   auto reconstruction_manager = std::make_shared<ReconstructionManager>();
   auto options = std::make_shared<IncrementalPipelineOptions>();
   IncrementalPipeline mapper(options, database, reconstruction_manager);
+  size_t num_successful = 0;
+  mapper.AddCallback(IncrementalPipeline::SUCCESSFUL_RECONSTRUCTION_CALLBACK,
+                     [&]() { ++num_successful; });
   mapper.Run();
 
+  EXPECT_EQ(num_successful, 0);
   ASSERT_EQ(reconstruction_manager->Size(), 0);
 }
 

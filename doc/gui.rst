@@ -21,9 +21,11 @@ editing, dense visualization, or advanced rendering functionality.
 On macOS, the app bundle can show system notifications when feature
 extraction, matching, reconstruction, bundle adjustment, undistortion, dense
 stereo, or fusion finishes. macOS requests notification permission the first
-time; it can also be changed in System Settings. Notifications indicate that a
-step ended, not necessarily that it produced a valid result. They are subject
-to macOS notification and Focus settings.
+time; it can also be changed in System Settings. Incremental reconstruction
+notifications include the number of successful models kept and elapsed time;
+other notifications indicate that a step ended, not necessarily that it
+produced a valid result. They are subject to macOS notification and Focus
+settings.
 
 
 Model Viewer Controls
