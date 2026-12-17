@@ -141,13 +141,14 @@ bool EstimateTriangulation(const EstimateTriangulationOptions& options,
   point_data.reserve(points.size());
   std::vector<TriangulationEstimator::PoseData> pose_data;
   pose_data.reserve(points.size());
-  std::vector<size_t> discarded_indices;
+  std::vector<size_t> valid_indices;
+  valid_indices.reserve(points.size());
   for (size_t i = 0; i < points.size(); ++i) {
     const auto cam_ray = cameras[i]->CamRayFromImg(points[i]);
     if (!cam_ray) {
-      discarded_indices.push_back(i);
       continue;
     }
+    valid_indices.push_back(i);
     point_data.push_back({points[i], *cam_ray});
     pose_data.emplace_back(cams_from_world[i].ToMatrix(),
                            cams_from_world[i].TgtOriginInSrc(),
@@ -171,18 +172,12 @@ bool EstimateTriangulation(const EstimateTriangulationOptions& options,
     return false;
   }
 
-  if (discarded_indices.empty()) {
+  if (valid_indices.size() == points.size()) {
     *inlier_mask = std::move(report.inlier_mask);
   } else {
     inlier_mask->assign(points.size(), false);
-    auto discarded = discarded_indices.begin();
-    size_t kept = 0;
-    for (size_t i = 0; i < points.size(); ++i) {
-      if (discarded != discarded_indices.end() && *discarded == i) {
-        ++discarded;
-      } else {
-        (*inlier_mask)[i] = report.inlier_mask[kept++];
-      }
+    for (size_t i = 0; i < valid_indices.size(); ++i) {
+      (*inlier_mask)[valid_indices[i]] = report.inlier_mask[i];
     }
   }
   *xyz = report.model;
