@@ -164,8 +164,16 @@ class CasparBundleAdjuster : public BundleAdjuster {
     std::vector<std::pair<camera_t, image_t>> sorted_images;
     sorted_images.reserve(config_.Images().size());
     for (const image_t image_id : config_.Images()) {
-      sorted_images.emplace_back(reconstruction_.Image(image_id).CameraId(),
-                                 image_id);
+      const Image& image = reconstruction_.Image(image_id);
+      sorted_images.emplace_back(image.CameraId(), image_id);
+      for (const Point2D& point2D : image.Points2D()) {
+        if (point2D.HasPoint3D() &&
+            !config_.IsIgnoredPoint(point2D.point3D_id) &&
+            point3D_id_to_idx_.count(point2D.point3D_id)) {
+          camera_num_images_[image.CameraId()] += 1;
+          break;
+        }
+      }
     }
     std::sort(sorted_images.begin(), sorted_images.end());
 
@@ -469,9 +477,14 @@ class CasparBundleAdjuster : public BundleAdjuster {
   }
 
   bool IsPrincipalPointVariable(const camera_t camera_id) const {
-    return options_.refine_principal_point &&
-           !config_.HasConstantCamIntrinsics(camera_id) &&
-           !cameras_from_outside_config_.count(camera_id);
+    if (!options_.refine_principal_point ||
+        config_.HasConstantCamIntrinsics(camera_id) ||
+        cameras_from_outside_config_.count(camera_id)) {
+      return false;
+    }
+    const auto it = camera_num_images_.find(camera_id);
+    return it != camera_num_images_.end() &&
+           it->second >= options_.min_num_images_for_principal_point_refinement;
   }
 
   bool AreIntrinsicsVariable(const camera_t camera_id) const {
@@ -888,6 +901,7 @@ class CasparBundleAdjuster : public BundleAdjuster {
       pose_index_to_frame_per_model_;
 
   FlatHashMap<point3D_t, size_t> point3D_id_to_idx_;
+  FlatHashMap<camera_t, int> camera_num_images_;
   std::vector<point3D_t> point3D_idx_to_id_;
 
   FlatHashSet<frame_t> frames_from_outside_config_;

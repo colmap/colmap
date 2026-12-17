@@ -642,6 +642,11 @@ void OptionManager::AddBundleAdjustmentOptions() {
                    &bundle_adjustment->refine_focal_length);
   AddDefaultOption("BundleAdjustment.refine_principal_point",
                    &bundle_adjustment->refine_principal_point);
+  AddDefaultOption(
+      "BundleAdjustment.min_num_images_for_principal_point_refinement",
+      &bundle_adjustment->min_num_images_for_principal_point_refinement);
+  AddDefaultOption("BundleAdjustment.principal_point_prior_stddev_ratio",
+                   &bundle_adjustment->principal_point_prior_stddev_ratio);
   AddDefaultOption("BundleAdjustment.refine_extra_params",
                    &bundle_adjustment->refine_extra_params);
   AddDefaultOption("BundleAdjustment.refine_rig_from_world",
@@ -781,6 +786,10 @@ void OptionManager::AddMapperOptions() {
                    &mapper->ba_refine_focal_length);
   AddDefaultOption("Mapper.ba_refine_principal_point",
                    &mapper->ba_refine_principal_point);
+  AddDefaultOption("Mapper.ba_min_num_images_for_principal_point_refinement",
+                   &mapper->ba_min_num_images_for_principal_point_refinement);
+  AddDefaultOption("Mapper.ba_principal_point_prior_stddev_ratio",
+                   &mapper->ba_principal_point_prior_stddev_ratio);
   AddDefaultOption("Mapper.ba_refine_extra_params",
                    &mapper->ba_refine_extra_params);
   AddDefaultOption("Mapper.ba_refine_sensor_from_rig",
@@ -985,6 +994,13 @@ void OptionManager::AddGlobalMapperOptions() {
   AddDefaultOption(
       "GlobalMapper.ba_refine_principal_point",
       &global_mapper->mapper.bundle_adjustment.refine_principal_point);
+  AddDefaultOption(
+      "GlobalMapper.ba_min_num_images_for_principal_point_refinement",
+      &global_mapper->mapper.bundle_adjustment
+           .min_num_images_for_principal_point_refinement);
+  AddDefaultOption("GlobalMapper.ba_principal_point_prior_stddev_ratio",
+                   &global_mapper->mapper.bundle_adjustment
+                        .principal_point_prior_stddev_ratio);
   AddDefaultOption(
       "GlobalMapper.ba_refine_extra_params",
       &global_mapper->mapper.bundle_adjustment.refine_extra_params);

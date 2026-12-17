@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "colmap/util/logging.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -219,6 +221,66 @@ class EssentialManifoldFocalLengthSameCameraCostFunctor {
 
  private:
   const EssentialManifoldFocalLengthCostFunctor functor_;
+};
+
+// Analytic isotropic Gaussian prior on a camera's principal point (cx, cy):
+//
+//   r = [(cx - prior_cx) / stddev, (cy - prior_cy) / stddev]^T
+//
+// Works with any camera parameter vector layout given the indices of cx and cy.
+class PrincipalPointPriorCostFunction : public ceres::CostFunction {
+ public:
+  PrincipalPointPriorCostFunction(size_t num_params,
+                                  size_t cx_idx,
+                                  size_t cy_idx,
+                                  double prior_cx,
+                                  double prior_cy,
+                                  double stddev)
+      : num_params_(num_params),
+        cx_idx_(cx_idx),
+        cy_idx_(cy_idx),
+        prior_cx_(prior_cx),
+        prior_cy_(prior_cy),
+        inv_stddev_(1.0 / stddev) {
+    THROW_CHECK_GT(stddev, 0.0);
+    THROW_CHECK_LT(cx_idx, num_params);
+    THROW_CHECK_LT(cy_idx, num_params);
+    set_num_residuals(2);
+    mutable_parameter_block_sizes()->push_back(static_cast<int>(num_params));
+  }
+
+  static ceres::CostFunction* Create(size_t num_params,
+                                     size_t cx_idx,
+                                     size_t cy_idx,
+                                     double prior_cx,
+                                     double prior_cy,
+                                     double stddev) {
+    return new PrincipalPointPriorCostFunction(
+        num_params, cx_idx, cy_idx, prior_cx, prior_cy, stddev);
+  }
+
+  bool Evaluate(double const* const* parameters,
+                double* residuals,
+                double** jacobians) const override {
+    residuals[0] = (parameters[0][cx_idx_] - prior_cx_) * inv_stddev_;
+    residuals[1] = (parameters[0][cy_idx_] - prior_cy_) * inv_stddev_;
+    if (jacobians != nullptr && jacobians[0] != nullptr) {
+      Eigen::Map<Eigen::Matrix<double, 2, Eigen::Dynamic, Eigen::RowMajor>>
+          jacobian(jacobians[0], 2, static_cast<Eigen::Index>(num_params_));
+      jacobian.setZero();
+      jacobian(0, static_cast<Eigen::Index>(cx_idx_)) = inv_stddev_;
+      jacobian(1, static_cast<Eigen::Index>(cy_idx_)) = inv_stddev_;
+    }
+    return true;
+  }
+
+ private:
+  const size_t num_params_;
+  const size_t cx_idx_;
+  const size_t cy_idx_;
+  const double prior_cx_;
+  const double prior_cy_;
+  const double inv_stddev_;
 };
 
 }  // namespace colmap
