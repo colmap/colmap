@@ -4,7 +4,9 @@
 
 #include "colmap/math/random.h"
 
+#include <cfenv>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 #include <ceres/ceres.h>
@@ -470,6 +472,58 @@ TEST(FOV, Nominal) {
   EXPECT_EQ(CameraModelInitializeParams(FOVCameraModel::model_id, 100, 100, 100)
                 .back(),
             1e-2);
+}
+
+TEST(FOV, PreparedProjection) {
+  const int initial_rounding = std::fegetround();
+  ASSERT_NE(initial_rounding, -1);
+  struct RestoreRounding {
+    int mode;
+    ~RestoreRounding() { std::fesetround(mode); }
+  } restore_rounding{initial_rounding};
+
+  const double below = std::nextafter(0.01, 0.0);
+  const double above = std::nextafter(0.01, 1.0);
+  const double depth_threshold = std::numeric_limits<double>::epsilon();
+  struct Projection {
+    double omega, u, v, w;
+  };
+  const Projection cases[] = {
+      {0.0, 0.0, 0.0, 1.0},
+      {-0.0, -0.0, 0.0, 1.0},
+      {0.001, -0.1, 0.2, 0.5},
+      {-0.001, 0.1, -0.2, 2.0},
+      {below, 0.1, 0.0, 1.0},
+      {0.01, 0.1, 0.0, 1.0},
+      {above, 0.1, 0.0, 1.0},
+      {-above, 0.1, 0.0, 1.0},
+      {0.9, below, 0.0, 1.0},
+      {0.9, 0.01, 0.0, 1.0},
+      {0.9, above, 0.0, 1.0},
+      {-0.9, 0.0, -below, 1.0},
+      {2.4, -0.1, 2.0, 1.0},
+      {-2.4, 2.0, 0.1, 1.0},
+      {0.9, 0.1, 0.0, -1.0},
+      {0.9, 0.1, 0.0, 0.0},
+      {0.9, 0.1, 0.0, std::nextafter(depth_threshold, 0.0)},
+      {0.9, 0.1, 0.0, depth_threshold}};
+  for (const int mode : {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO}) {
+    ASSERT_EQ(std::fesetround(mode), 0);
+    for (const auto& [omega, u, v, w] : cases) {
+      SCOPED_TRACE(testing::Message()
+                   << mode << ' ' << omega << ' ' << u << ' ' << v << ' ' << w);
+      const double params[] = {500, 510, 640.25, 512.5, omega};
+      const auto project = FOVCameraModel::PrepareImgFromCam(params);
+      double expected[] = {-12345.5, 67890.25};
+      double actual[] = {expected[0], expected[1]};
+      EXPECT_EQ(project(u, v, w, &actual[0], &actual[1]),
+                FOVCameraModel::ImgFromCam(
+                    params, u, v, w, &expected[0], &expected[1]));
+      // Compare bits, including the output sentinels for rejected depths.
+      // NOLINTNEXTLINE(bugprone-suspicious-memory-comparison)
+      EXPECT_EQ(std::memcmp(actual, expected, sizeof(actual)), 0);
+    }
+  }
 }
 
 TEST(FOV, SmallOmegaProjection) {
