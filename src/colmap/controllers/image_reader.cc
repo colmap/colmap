@@ -199,8 +199,17 @@ ImageReader::Status ImageReader::Next(Rig* rig,
     const auto shared_camera = camera_key ? shared_camera_ids_.find(*camera_key)
                                           : shared_camera_ids_.end();
     if (shared_camera != shared_camera_ids_.end()) {
+      Camera camera = prev_camera_.camera_id == shared_camera->second
+                          ? prev_camera_
+                          : database_->ReadCamera(shared_camera->second);
+      if (camera.width != static_cast<size_t>(bitmap->Width()) ||
+          camera.height != static_cast<size_t>(bitmap->Height())) {
+        return options_.single_camera_per_folder
+                   ? Status::CAMERA_SINGLE_DIM_ERROR
+                   : Status::CAMERA_EXIST_DIM_ERROR;
+      }
       if (prev_camera_.camera_id != shared_camera->second) {
-        prev_camera_ = database_->ReadCamera(shared_camera->second);
+        prev_camera_ = std::move(camera);
         if (std::optional<Rig> rig =
                 database_->ReadRigWithSensor(prev_camera_.SensorId());
             rig.has_value()) {
@@ -211,12 +220,6 @@ ImageReader::Status ImageReader::Next(Rig* rig,
           prev_rig_.AddRefSensor(prev_camera_.SensorId());
           prev_rig_.SetRigId(database_->WriteRig(prev_rig_));
         }
-      }
-      if (prev_camera_.width != static_cast<size_t>(bitmap->Width()) ||
-          prev_camera_.height != static_cast<size_t>(bitmap->Height())) {
-        return options_.single_camera_per_folder
-                   ? Status::CAMERA_SINGLE_DIM_ERROR
-                   : Status::CAMERA_EXIST_DIM_ERROR;
       }
     }
 
