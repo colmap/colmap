@@ -8,6 +8,7 @@
 #include "colmap/util/file.h"
 #include "colmap/util/testing.h"
 
+#include <atomic>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -64,6 +65,31 @@ TEST_P(ParameterizedDatabaseTests, OpenFileWithNonASCIIPath) {
   std::filesystem::create_directories(database_path.parent_path());
   std::shared_ptr<Database> database = GetParam()(database_path);
   EXPECT_TRUE(ExistsPath(database_path));
+}
+
+TEST_P(ParameterizedDatabaseTests, OpenFileWaitsForLock) {
+  const std::filesystem::path database_path = CreateTestDir() / "database.db";
+  std::shared_ptr<Database> database = GetParam()(database_path);
+
+  // Opening a database writes to it, so it needs the lock that the other
+  // connection holds until the end of its transaction.
+  std::thread open_thread;
+  std::atomic<bool> transaction_ended{false};
+  {
+    DatabaseTransaction database_transaction(database.get());
+    database->WriteCamera(Camera::CreateFromModelId(
+        kInvalidCameraId, SimplePinholeCameraModel::model_id, 1.0, 1, 1));
+    open_thread = std::thread([&]() {
+      std::shared_ptr<Database> other_database;
+      EXPECT_NO_THROW(other_database = GetParam()(database_path));
+      EXPECT_TRUE(transaction_ended);
+      ASSERT_NE(other_database, nullptr);
+      EXPECT_EQ(other_database->NumCameras(), 1);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    transaction_ended = true;
+  }
+  open_thread.join();
 }
 
 TEST_P(ParameterizedDatabaseTests, Transaction) {
