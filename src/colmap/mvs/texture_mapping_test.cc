@@ -3,6 +3,7 @@
 #include "colmap/mvs/texture_mapping.h"
 
 #include <cmath>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -634,6 +635,70 @@ TEST(MeshTextureMapping, GlobalColorCorrectionNoSeams) {
       EXPECT_EQ(c1->g, c2->g);
       EXPECT_EQ(c1->b, c2->b);
     }
+  }
+}
+
+TEST(MeshTextureMapping, GlobalColorCorrectionSolvesSeam) {
+  PlyMesh mesh;
+  mesh.vertices = {PlyMeshVertex(0, 0, 0),
+                   PlyMeshVertex(1, 0, 0),
+                   PlyMeshVertex(0, 1, 0),
+                   PlyMeshVertex(0, 0, 1)};
+  mesh.faces = {PlyMeshFace(0, 1, 2), PlyMeshFace(1, 0, 3)};
+
+  const float K[9] = {64, 0, 32, 0, 64, 32, 0, 0, 1};
+  const float R_front[9] = {1, 0, 0, 0, -1, 0, 0, 0, -1};
+  const float R_side[9] = {1, 0, 0, 0, 0, 1, 0, -1, 0};
+  const float T_side[3] = {-0.5f, -0.5f, 5};
+  Image side("side.png", 64, 64, K, R_side, T_side);
+  Bitmap side_bitmap(64, 64, /*as_rgb=*/true);
+  side_bitmap.Fill(BitmapColor<uint8_t>(210, 60, 80));
+  side.SetBitmap(std::move(side_bitmap));
+
+  MeshTextureMappingOptions options;
+  options.min_cos_normal_angle = 0.5;
+  options.view_selection_smoothing_iterations = 0;
+  options.inpaint_radius = 0;
+  options.num_threads = 1;
+  for (const bool missing_samples : {false, true}) {
+    SCOPED_TRACE(missing_samples);
+    // Keep the edge visible but outside bilinear support in the second case.
+    const float T_front[3] = {-0.5f, missing_samples ? 2.48046875f : 0.5f, 5};
+    Image front("front.png", 64, 64, K, R_front, T_front);
+    Bitmap front_bitmap(64, 64, /*as_rgb=*/true);
+    front_bitmap.Fill(BitmapColor<uint8_t>(30, 100, 200));
+    front.SetBitmap(std::move(front_bitmap));
+    const std::vector<Image> images{front, side};
+
+    options.apply_color_correction = false;
+    const auto base = MeshTextureMapping(mesh, images, options);
+    ASSERT_EQ(base.face_view_ids, (std::vector<int>{0, 1}));
+    options.apply_color_correction = true;
+    options.color_correction_regularization =
+        missing_samples ? std::numeric_limits<double>::denorm_min() : 2;
+    const auto corrected = MeshTextureMapping(mesh, images, options);
+    ASSERT_EQ(corrected.face_uvs, base.face_uvs);
+    if (missing_samples) {
+      EXPECT_EQ(corrected.texture_atlas.RowMajorData(),
+                base.texture_atlas.RowMajorData());
+      continue;
+    }
+
+    // At the front face centroid, two thirds of the weight is on the seam.
+    // The RGB offset there is (2/3) times (side - front) / (2 + 2).
+    const int x = (base.face_uvs[0] + base.face_uvs[2] + base.face_uvs[4]) / 3 *
+                  base.atlas_width;
+    const int y =
+        (1 - (base.face_uvs[1] + base.face_uvs[3] + base.face_uvs[5]) / 3) *
+        base.atlas_height;
+    ASSERT_EQ(base.texture_atlas.GetPixel(x, y),
+              BitmapColor<uint8_t>(30, 100, 200));
+    const auto color = corrected.texture_atlas.GetPixel(x, y);
+    ASSERT_TRUE(color);
+    // The sampled texel center may be slightly off the exact centroid.
+    EXPECT_NEAR(color->r, 60, 4);
+    EXPECT_NEAR(color->g, 93, 2);
+    EXPECT_NEAR(color->b, 180, 3);
   }
 }
 
