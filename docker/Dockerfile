@@ -8,7 +8,10 @@ ARG NVIDIA_CUDA_VERSION=12.9.2
 #
 FROM nvidia/cuda:${NVIDIA_CUDA_VERSION}-devel-ubuntu${UBUNTU_VERSION} AS builder
 
-ARG CUDA_ARCHITECTURES=all-major
+# Set by BuildKit: amd64 or arm64.
+ARG TARGETARCH
+
+ARG CUDA_ARCHITECTURES="75;80;86;87;89;90;100;120;121"
 ARG CCACHE_MAXSIZE=500M
 ENV QT_XCB_GL_INTEGRATION=xcb_egl
 ENV CCACHE_DIR=/colmap/build/.ccache
@@ -46,8 +49,22 @@ RUN apt-get update && \
         libcgal-dev \
         libceres-dev \
         libcurl4-openssl-dev \
-        libssl-dev \
-        libmkl-full-dev
+        libssl-dev && \
+    # BLAS/LAPACK for Ceres. amd64 uses Intel MKL. Ubuntu publishes MKL for amd64 only, so arm64
+    # uses the OpenMP build of OpenBLAS (the variant COLMAP's install guide recommends) and makes
+    # it the system BLAS/LAPACK.
+    case "${TARGETARCH}" in \
+        amd64) \
+            apt-get install -y libmkl-full-dev ;; \
+        arm64) \
+            apt-get install -y libopenblas-openmp-dev && \
+            multiarch="$(uname -m)-linux-gnu" && \
+            for lib in libblas.so libblas.so.3 liblapack.so liblapack.so.3 libopenblas.so; do \
+                update-alternatives --set "${lib}-${multiarch}" "/usr/lib/${multiarch}/openblas-openmp/${lib}"; \
+            done ;; \
+        *) \
+            echo "Unsupported TARGETARCH '${TARGETARCH}'" >&2; exit 1 ;; \
+    esac
 
 # Fix issue in Ubuntu's openimageio CMake config.
 # We don't depend on any of openimageio's OpenCV functionality,
@@ -58,16 +75,17 @@ RUN mkdir -p /usr/include/opencv4
 COPY . /colmap
 
 # Build and install COLMAP.
-RUN cd /colmap && \
-    mkdir -p build/.ccache && \
+RUN --mount=type=cache,target=/colmap/build/.ccache \
+    cd /colmap && \
     ccache --zero-stats && \
-    cd build && \
+    mkdir -p build && cd build && \
     cmake .. \
         -GNinja \
         -DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCHITECTURES} \
         -DCMAKE_INSTALL_PREFIX=/colmap-install \
-        -DBLA_VENDOR=Intel10_64lp && \
-    ninja install
+        $(if [ "${TARGETARCH}" = "arm64" ]; then echo -DBLA_VENDOR=OpenBLAS; else echo -DBLA_VENDOR=Intel10_64lp; fi) && \
+    ninja install && \
+    ccache --show-stats
 
 #
 # Stage to export build caches for CI round-tripping via actions/cache.
@@ -79,6 +97,9 @@ COPY --from=builder /colmap/build/.ccache/ /.ccache/
 # Docker runtime stage.
 #
 FROM nvidia/cuda:${NVIDIA_CUDA_VERSION}-runtime-ubuntu${UBUNTU_VERSION} AS runtime
+
+# Set by BuildKit: amd64 or arm64.
+ARG TARGETARCH
 
 # Minimal dependencies to run COLMAP binary compiled in the builder stage.
 # Note: this reduces the size of the final image considerably, since all the
@@ -102,11 +123,20 @@ RUN apt-get update && \
         libqt6openglwidgets6 \
         libqt6svg6 \
         libcurl4 \
-        libssl3t64 \
-        libmkl-locale \
-        libmkl-intel-lp64 \
-        libmkl-intel-thread \
-        libmkl-core && \
+        libssl3t64 && \
+    case "${TARGETARCH}" in \
+        amd64) \
+            apt-get install -y --no-install-recommends --no-install-suggests \
+                libmkl-locale libmkl-intel-lp64 libmkl-intel-thread libmkl-core ;; \
+        arm64) \
+            apt-get install -y --no-install-recommends --no-install-suggests libopenblas0-openmp && \
+            multiarch="$(uname -m)-linux-gnu" && \
+            for lib in libblas.so.3 liblapack.so.3; do \
+                update-alternatives --set "${lib}-${multiarch}" "/usr/lib/${multiarch}/openblas-openmp/${lib}"; \
+            done ;; \
+        *) \
+            echo "Unsupported TARGETARCH '${TARGETARCH}'" >&2; exit 1 ;; \
+    esac && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
