@@ -4,6 +4,7 @@
 
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 #include "colmap/estimators/global_positioning.h"
+#include "colmap/estimators/global_positioning_imu.h"
 #include "colmap/estimators/rotation_averaging.h"
 #include "colmap/inertial/imu_edges.h"
 #include "colmap/inertial/preintegration.h"
@@ -16,6 +17,8 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <optional>
+#include <unordered_map>
 #include <vector>
 
 namespace colmap {
@@ -106,7 +109,10 @@ struct GlobalMapperOptions {
   bool ba_skip_joint_optimization_stage = false;
 
   // Use the IMU data of the database cache: preintegrated IMU edges between
-  // the frames of each rig with IMU data constrain rotation averaging.
+  // the frames of each rig with IMU data constrain rotation averaging and
+  // global positioning, which then estimates metric scale and gravity. The
+  // later bundle adjustment and retriangulation do not use the IMU, so the
+  // reconstruction keeps the metric scale only if both are skipped.
   bool use_imu = true;
 
   // Preintegration of the IMU between frames.
@@ -124,6 +130,9 @@ struct GlobalMapperOptions {
   // to relative rotations with a standard deviation of 1 degree. Disabled if
   // <= 0. Otherwise, rotation averaging uses the CERES backend.
   double imu_rotation_averaging_weight = 1.0;
+
+  // Global positioning with IMU.
+  GlobalPositioningImuOptions imu_global_positioning;
 
   // Control the flow of the global sfm
   bool skip_rotation_averaging = false;
@@ -160,7 +169,7 @@ class GlobalMapper {
 
   // Preintegrate the IMU data of the database cache between consecutive
   // frames with a timestamp, see SelectImuStateFrames and
-  // PreintegrateImuEdges.
+  // PreintegrateImuEdges. Resets the IMU states.
   void PreintegrateImu(const ImuPreintegrationOptions& options,
                        double state_time_step = 0);
 
@@ -173,11 +182,16 @@ class GlobalMapper {
   // Establish tracks from feature matches.
   void EstablishTracks(const GlobalMapperOptions& options);
 
-  // Estimate global camera positions.
+  // Estimate global camera positions. With IMU options and IMU edges, global
+  // positioning uses the IMU (RunGlobalPositioningWithImu), which yields a
+  // metric reconstruction and the IMU states. Fails if global positioning
+  // with IMU fails, instead of continuing without the IMU.
   bool GlobalPositioning(const GlobalPositionerOptions& options,
                          double max_angular_reproj_error_deg,
                          double max_normalized_reproj_error,
-                         double min_tri_angle_deg);
+                         double min_tri_angle_deg,
+                         const std::optional<GlobalPositioningImuOptions>&
+                             imu_options = std::nullopt);
 
   // Run iterative bundle adjustment to refine poses and structure. The optional
   // `on_progress` callback is invoked after each iteration and returns true if
@@ -201,12 +215,22 @@ class GlobalMapper {
   std::shared_ptr<class Reconstruction> Reconstruction() const;
   // The preintegrated IMU edges per rig.
   const std::vector<RigImuEdges>& ImuEdges() const;
+  // Velocities (in the units of the reconstruction) and biases of the frames
+  // with an IMU state, estimated by global positioning with IMU. Cleared by
+  // Solve if bundle adjustment or retriangulation run afterwards, as they do
+  // not use the IMU.
+  const std::unordered_map<frame_t, ImuState>& ImuStates() const;
+  // Summary of the last global positioning with IMU, including the gravity
+  // direction in the world frame.
+  const GlobalPositioningImuSummary& ImuGlobalPositioningSummary() const;
 
  private:
   std::shared_ptr<const DatabaseCache> database_cache_;
   std::shared_ptr<class PoseGraph> pose_graph_;
   std::shared_ptr<class Reconstruction> reconstruction_;
   std::vector<RigImuEdges> imu_edges_;
+  std::unordered_map<frame_t, ImuState> imu_states_;
+  GlobalPositioningImuSummary imu_global_positioning_summary_;
 };
 
 }  // namespace colmap

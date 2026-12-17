@@ -169,9 +169,12 @@ GlobalPipeline::ReconstructSingleComponent(
     return std::nullopt;
   }
 
-  // Align reconstruction to the original metric scales in rig extrinsics.
-  AlignReconstructionToOrigRigScales(database_cache->Rigs(),
-                                     reconstruction.get());
+  // Align reconstruction to the original metric scales in rig extrinsics,
+  // unless it is already metric, e.g., from the IMU.
+  if (!reconstruction->HasMetricScale()) {
+    AlignReconstructionToOrigRigScales(database_cache->Rigs(),
+                                       reconstruction.get());
+  }
 
   return reconstruction;
 }

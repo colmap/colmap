@@ -140,9 +140,19 @@ const std::vector<RigImuEdges>& GlobalMapper::ImuEdges() const {
   return imu_edges_;
 }
 
+const std::unordered_map<frame_t, ImuState>& GlobalMapper::ImuStates() const {
+  return imu_states_;
+}
+
+const GlobalPositioningImuSummary& GlobalMapper::ImuGlobalPositioningSummary()
+    const {
+  return imu_global_positioning_summary_;
+}
+
 void GlobalMapper::PreintegrateImu(const ImuPreintegrationOptions& options,
                                    double state_time_step) {
   imu_edges_.clear();
+  imu_states_.clear();
   size_t num_edges = 0;
   for (const ImuData& imu_data : database_cache_->ImuData()) {
     std::vector<frame_t> frame_ids;
@@ -383,11 +393,27 @@ void GlobalMapper::EstablishTracks(const GlobalMapperOptions& options) {
             << ", after filtering: " << reconstruction_->NumPoints3D();
 }
 
-bool GlobalMapper::GlobalPositioning(const GlobalPositionerOptions& options,
-                                     double max_angular_reproj_error_deg,
-                                     double max_normalized_reproj_error,
-                                     double min_tri_angle_deg) {
-  if (!RunGlobalPositioning(options, *pose_graph_, *reconstruction_)) {
+bool GlobalMapper::GlobalPositioning(
+    const GlobalPositionerOptions& options,
+    double max_angular_reproj_error_deg,
+    double max_normalized_reproj_error,
+    double min_tri_angle_deg,
+    const std::optional<GlobalPositioningImuOptions>& imu_options) {
+  imu_states_.clear();
+  imu_global_positioning_summary_ = GlobalPositioningImuSummary();
+  if (imu_options.has_value() && !imu_edges_.empty()) {
+    if (!RunGlobalPositioningWithImu(options,
+                                     *imu_options,
+                                     *pose_graph_,
+                                     imu_edges_,
+                                     *reconstruction_,
+                                     &imu_states_,
+                                     &imu_global_positioning_summary_)) {
+      LOG(ERROR) << "Global positioning with IMU failed";
+      imu_states_.clear();
+      return false;
+    }
+  } else if (!RunGlobalPositioning(options, *pose_graph_, *reconstruction_)) {
     return false;
   }
 
@@ -437,10 +463,11 @@ bool GlobalMapper::GlobalPositioning(const GlobalPositionerOptions& options,
       reconstruction_->Point3DIds(),
       ReprojectionErrorType::NORMALIZED);
 
-  // Normalize the structure for numerical stability.
+  // Normalize the structure for numerical stability, keeping a metric scale.
   // TODO: Skip normalization when position priors are used (similar to
   // incremental mapper's !HasMetricScale() condition).
-  reconstruction_->Normalize();
+  reconstruction_->Normalize(
+      /*fixed_scale=*/reconstruction_->HasMetricScale());
 
   return true;
 }
@@ -481,10 +508,12 @@ bool GlobalMapper::IterativeBundleAdjustment(
     LOG(INFO) << "Global bundle adjustment iteration " << ite + 1 << " / "
               << num_iterations << " finished";
 
-    // Normalize the structure for numerical stability.
+    // Normalize the structure for numerical stability, keeping a metric
+    // scale.
     // TODO: Skip normalization when position priors are used (similar to
     // incremental mapper's !HasMetricScale() condition).
-    reconstruction_->Normalize();
+    reconstruction_->Normalize(
+        /*fixed_scale=*/reconstruction_->HasMetricScale());
 
     // Report progress for this refinement iteration and stop early if
     // requested. The filter passes above leave point3D.error in normalized
@@ -590,10 +619,11 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
     return false;
   }
 
-  // Normalize the structure for numerical stability.
+  // Normalize the structure for numerical stability, keeping a metric scale.
   // TODO: Skip normalization when position priors are used (similar to
   // incremental mapper's !HasMetricScale() condition).
-  reconstruction_->Normalize();
+  reconstruction_->Normalize(
+      /*fixed_scale=*/reconstruction_->HasMetricScale());
 
   obs_manager.FilterPoints3DWithLargeReprojectionError(
       max_normalized_reproj_error,
@@ -664,10 +694,13 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     LOG_HEADING1("Running global positioning");
     Timer run_timer;
     run_timer.Start();
-    if (!GlobalPositioning(options.GlobalPositioning(),
-                           options.max_angular_reproj_error_deg,
-                           options.max_normalized_reproj_error,
-                           options.min_tri_angle_deg)) {
+    if (!GlobalPositioning(
+            options.GlobalPositioning(),
+            options.max_angular_reproj_error_deg,
+            options.max_normalized_reproj_error,
+            options.min_tri_angle_deg,
+            use_imu ? std::make_optional(options.imu_global_positioning)
+                    : std::nullopt)) {
       return false;
     }
     LOG(INFO) << "Global positioning done in " << run_timer.ElapsedSeconds()
@@ -678,6 +711,15 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     if (report_and_check_stop()) {
       return true;
     }
+  }
+
+  // Bundle adjustment and retriangulation do not use the IMU. They change the
+  // scale of the reconstruction, so the metric scale and the IMU states of
+  // global positioning with IMU no longer hold afterwards.
+  if (!imu_states_.empty() &&
+      (!options.skip_bundle_adjustment || !options.skip_retriangulation)) {
+    reconstruction_->SetHasMetricScale(false);
+    imu_states_.clear();
   }
 
   // Bundle adjustment

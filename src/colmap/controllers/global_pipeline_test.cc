@@ -71,16 +71,26 @@ TEST(GlobalPipeline, WithImuData) {
   imu_testing::WriteSceneToDatabase(
       scene.gt, /*min_num_matches=*/20, *database);
 
-  auto reconstruction_manager = std::make_shared<ReconstructionManager>();
-  GlobalPipelineOptions options;
-  options.random_seed = 1;
-  GlobalPipeline mapper(std::move(options), database, reconstruction_manager);
-  mapper.AddImuData(scene.imu_data);
-  mapper.Run();
+  for (const bool add_imu_data : {true, false}) {
+    auto reconstruction_manager = std::make_shared<ReconstructionManager>();
+    GlobalPipelineOptions options;
+    options.random_seed = 1;
+    options.mapper.imu_global_positioning.min_num_edges = 5;
+    // Bundle adjustment and retriangulation do not use the IMU and would drop
+    // the metric scale of global positioning with IMU.
+    options.mapper.skip_bundle_adjustment = true;
+    options.mapper.skip_retriangulation = true;
+    GlobalPipeline mapper(std::move(options), database, reconstruction_manager);
+    if (add_imu_data) {
+      mapper.AddImuData(scene.imu_data);
+    }
+    mapper.Run();
 
-  ASSERT_EQ(reconstruction_manager->Size(), 1);
-  EXPECT_EQ(reconstruction_manager->Get(0)->NumRegFrames(),
-            scene.frame_ids.size());
+    ASSERT_EQ(reconstruction_manager->Size(), 1);
+    const auto reconstruction = reconstruction_manager->Get(0);
+    EXPECT_EQ(reconstruction->NumRegFrames(), scene.frame_ids.size());
+    EXPECT_EQ(reconstruction->HasMetricScale(), add_imu_data);
+  }
 }
 
 TEST(GlobalPipeline, SfMWithRandomSeedStability) {
