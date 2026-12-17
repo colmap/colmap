@@ -56,4 +56,12 @@ std::vector<ImuEdge> PreintegrateImuEdges(
     const ImuPreintegrationOptions& options,
     const Eigen::Vector6d& linearization_biases = Eigen::Vector6d::Zero());
 
+// Composes the preintegrations of two consecutive intervals (the second starts
+// where the first ends) at the same linearization biases into one over both.
+// The deltas are exact; the covariance and the bias Jacobians are composed to
+// first order, including the effect of the bias error of the first interval on
+// the second.
+PreintegratedImuData ComposePreintegratedImuData(
+    const PreintegratedImuData& first, const PreintegratedImuData& second);
+
 }  // namespace colmap

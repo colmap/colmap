@@ -16,6 +16,7 @@ set(ESTIMATORS_SRCS
     fundamental_matrix_degensac.h fundamental_matrix_degensac.cc
     generalized_pose.h generalized_pose.cc
     global_positioning.h global_positioning.cc
+    global_positioning_imu.h global_positioning_imu.cc
     gravity_refinement.h gravity_refinement.cc
     pose.h pose.cc
     rotation_averaging.h rotation_averaging.cc
@@ -151,5 +152,11 @@ COLMAP_ADD_TEST(
 COLMAP_ADD_TEST(
     NAME global_positioning_test
     SRCS global_positioning_test.cc
+    LINK_LIBS colmap_estimators
+)
+
+COLMAP_ADD_TEST(
+    NAME global_positioning_imu_test
+    SRCS global_positioning_imu_test.cc
     LINK_LIBS colmap_estimators
 )

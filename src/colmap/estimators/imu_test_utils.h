@@ -282,6 +282,104 @@ inline SyntheticImuScene CreateSyntheticImuScene(
   return scene;
 }
 
+// GT rotations (optionally perturbed, as after rotation averaging), unknown
+// translations.
+inline Reconstruction RotationsOnly(const Reconstruction& gt,
+                                    double rotation_noise_deg = 0) {
+  Reconstruction reconstruction = gt;
+  for (const auto& [frame_id, _] : reconstruction.Frames()) {
+    Frame& frame = reconstruction.Frame(frame_id);
+    Eigen::Quaterniond rotation = frame.RigFromWorld().rotation();
+    if (rotation_noise_deg > 0) {
+      const Eigen::Vector3d noise =
+          RandomGaussianVector3d(DegToRad(rotation_noise_deg));
+      rotation = QuaternionFromAngleAxis(noise) * rotation;
+    }
+    frame.SetRigFromWorld(Rigid3d(rotation, Eigen::Vector3d::Zero()));
+  }
+  return reconstruction;
+}
+
+struct ScaleStats {
+  // metric_from_estimate over all frames.
+  double global_scale = 0;
+  // Relative spread (max - min) of the per-segment scales.
+  double segment_scale_spread = 0;
+  // Over all frame pairs (k, k + baseline): estimated / GT distance divided
+  // by the global scale, minus 1. Max absolute value and RMS.
+  double baseline_scale_max_error = 0;
+  double baseline_scale_rms_error = 0;
+};
+
+// Least-squares scale between centered trajectories (both share the world
+// rotation because global positioning keeps the given rotations).
+inline double FitScale(const std::vector<Eigen::Vector3d>& estimate,
+                       const std::vector<Eigen::Vector3d>& gt) {
+  Eigen::Vector3d mean_estimate = Eigen::Vector3d::Zero();
+  Eigen::Vector3d mean_gt = Eigen::Vector3d::Zero();
+  for (size_t i = 0; i < estimate.size(); ++i) {
+    mean_estimate += estimate[i];
+    mean_gt += gt[i];
+  }
+  mean_estimate /= estimate.size();
+  mean_gt /= gt.size();
+  double numerator = 0;
+  double denominator = 0;
+  for (size_t i = 0; i < estimate.size(); ++i) {
+    numerator += (estimate[i] - mean_estimate).dot(gt[i] - mean_gt);
+    denominator += (estimate[i] - mean_estimate).squaredNorm();
+  }
+  return numerator / denominator;
+}
+
+inline ScaleStats ComputeScaleStats(const Reconstruction& estimate,
+                                    const Reconstruction& gt,
+                                    int segment_length,
+                                    int baseline_length) {
+  std::vector<Eigen::Vector3d> estimate_centers;
+  std::vector<Eigen::Vector3d> gt_centers;
+  std::vector<frame_t> frame_ids;
+  for (const auto& [frame_id, _] : gt.Frames()) frame_ids.push_back(frame_id);
+  std::sort(frame_ids.begin(), frame_ids.end());
+  for (const frame_t frame_id : frame_ids) {
+    estimate_centers.push_back(
+        estimate.Frame(frame_id).RigFromWorld().TgtOriginInSrc());
+    gt_centers.push_back(gt.Frame(frame_id).RigFromWorld().TgtOriginInSrc());
+  }
+  ScaleStats stats;
+  stats.global_scale = FitScale(estimate_centers, gt_centers);
+  std::vector<double> segment_scales;
+  for (size_t begin = 0; begin + segment_length <= frame_ids.size();
+       begin += segment_length) {
+    segment_scales.push_back(
+        FitScale({estimate_centers.begin() + begin,
+                  estimate_centers.begin() + begin + segment_length},
+                 {gt_centers.begin() + begin,
+                  gt_centers.begin() + begin + segment_length}) /
+        stats.global_scale);
+  }
+  const auto [min_it, max_it] =
+      std::minmax_element(segment_scales.begin(), segment_scales.end());
+  stats.segment_scale_spread = *max_it - *min_it;
+
+  double sum_squared = 0;
+  int num_baselines = 0;
+  for (size_t k = 0; k + baseline_length < frame_ids.size(); ++k) {
+    const double ratio =
+        stats.global_scale *
+            (estimate_centers[k + baseline_length] - estimate_centers[k])
+                .norm() /
+            (gt_centers[k + baseline_length] - gt_centers[k]).norm() -
+        1;
+    stats.baseline_scale_max_error =
+        std::max(stats.baseline_scale_max_error, std::abs(ratio));
+    sum_squared += ratio * ratio;
+    ++num_baselines;
+  }
+  stats.baseline_scale_rms_error = std::sqrt(sum_squared / num_baselines);
+  return stats;
+}
+
 // Writes the cameras, rig, frames and images of the reconstruction to the
 // database, with matches and calibrated two-view geometries between the images
 // that share at least `min_num_matches` points.

@@ -6,6 +6,8 @@
 
 #include <cmath>
 #include <functional>
+#include <utility>
+#include <vector>
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
@@ -202,6 +204,54 @@ TEST(PreintegrateImuEdges, ReintegrateAtNewBias) {
       0.0,
       1e-12);
   EXPECT_EQ(edges[0].data.biases, biases);
+}
+
+TEST(ComposePreintegratedImuData, MatchesPreintegrationOverBothIntervals) {
+  // Varying rotation rate and acceleration, the split on an IMU sample.
+  ImuData imu_data;
+  std::vector<ImuMeasurement> ms;
+  for (int i = 0; i <= 400; ++i) {
+    const double t = i / 200.0;
+    ms.emplace_back(
+        TimestampFromSeconds(t),
+        Eigen::Vector3d(0.3 * std::sin(t), 0.2, -0.4 * std::cos(2 * t)),
+        Eigen::Vector3d(1 + 0.5 * std::sin(3 * t), -0.3, 9.81 + 0.2 * t));
+  }
+  imu_data.measurements = ImuMeasurements(std::move(ms));
+  imu_data.frame_timestamps = {{1, TimestampFromSeconds(0.1)},
+                               {2, TimestampFromSeconds(1.0)},
+                               {3, TimestampFromSeconds(1.9)}};
+  // Midpoint integration composes exactly. The bias Jacobians of RK4 are
+  // approximate, so they would not match their composition.
+  ImuPreintegrationOptions options;
+  options.method = ImuIntegrationMethod::MIDPOINT;
+  const std::vector<ImuEdge> split =
+      PreintegrateImuEdges(imu_data, {1, 2, 3}, options);
+  const std::vector<ImuEdge> whole =
+      PreintegrateImuEdges(imu_data, {1, 3}, options);
+  ASSERT_EQ(split.size(), 2);
+  ASSERT_EQ(whole.size(), 1);
+
+  const PreintegratedImuData composed =
+      ComposePreintegratedImuData(split[0].data, split[1].data);
+  const PreintegratedImuData& expected = whole[0].data;
+  EXPECT_NEAR(composed.delta_t, expected.delta_t, 1e-12);
+  EXPECT_NEAR(composed.delta_R.angularDistance(expected.delta_R), 0, 1e-9);
+  EXPECT_LT((composed.delta_p - expected.delta_p).norm(), 1e-9);
+  EXPECT_LT((composed.delta_v - expected.delta_v).norm(), 1e-9);
+  const Eigen::Matrix<double, 15, 15> covariance_error =
+      composed.covariance - expected.covariance;
+  EXPECT_LT(covariance_error.norm(), 1e-9 * expected.covariance.norm());
+  for (const auto& [actual, reference] :
+       std::vector<std::pair<Eigen::Matrix3d, Eigen::Matrix3d>>{
+           {composed.dR_dbg, expected.dR_dbg},
+           {composed.dp_dbg, expected.dp_dbg},
+           {composed.dp_dba, expected.dp_dba},
+           {composed.dv_dbg, expected.dv_dbg},
+           {composed.dv_dba, expected.dv_dba}}) {
+    EXPECT_LT((actual - reference).norm(), 1e-9 * reference.norm());
+  }
+  EXPECT_TRUE(composed.sqrt_info.allFinite());
 }
 
 }  // namespace
