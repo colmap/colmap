@@ -11,6 +11,8 @@ if [[ $# -ne 1 ]]; then
 fi
 
 BINARY_PATH=$1
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ICON_SOURCE="$SCRIPT_DIR/../../src/colmap/ui/media/colmap_app.png"
 BASE_PATH=$(dirname "$BINARY_PATH")
 APP_PATH="$BASE_PATH/COLMAP.app"
 APP_BINARY="$APP_PATH/Contents/MacOS/colmap"
@@ -20,7 +22,19 @@ ARCHIVE_PATH="$BASE_PATH/COLMAP-mac.zip"
 rm -rf "$APP_PATH" "$ARCHIVE_PATH"
 
 echo "Creating bundle directory"
-mkdir -p "$APP_PATH/Contents/MacOS"
+mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
+
+echo "Creating app icon"
+icon_tmp=$(mktemp -d)
+trap 'rm -rf "$icon_tmp"' EXIT
+iconset="$icon_tmp/COLMAP.iconset"
+mkdir -p "$iconset"
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$ICON_SOURCE" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    double_size=$((size * 2))
+    sips -z "$double_size" "$double_size" "$ICON_SOURCE" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$APP_PATH/Contents/Resources/COLMAP.icns"
 
 echo "Copying binary"
 cp "$BINARY_PATH" "$APP_BINARY"
@@ -41,6 +55,8 @@ cat <<EOM >"$APP_PATH/Contents/Info.plist"
     <string>COLMAP</string>
     <key>CFBundleDisplayName</key>
     <string>COLMAP</string>
+    <key>CFBundleIconFile</key>
+    <string>COLMAP.icns</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSAppSleepDisabled</key>
@@ -50,7 +66,16 @@ cat <<EOM >"$APP_PATH/Contents/Info.plist"
 EOM
 
 echo "Linking dynamic libraries"
-"$(brew --prefix qt)/bin/macdeployqt" "$APP_PATH" -no-codesign
+# Homebrew also offers Qt as split formulae (qtbase, qtsvg, etc.). Allow an
+# explicit tool path for builds that use a different Qt installation.
+if [[ -n ${MACDEPLOYQT:-} ]]; then
+    macdeployqt=$MACDEPLOYQT
+elif [[ -x "$(brew --prefix qt)/bin/macdeployqt" ]]; then
+    macdeployqt="$(brew --prefix qt)/bin/macdeployqt"
+else
+    macdeployqt="$(brew --prefix qtbase)/bin/macdeployqt"
+fi
+"$macdeployqt" "$APP_PATH" -no-codesign
 
 echo "Wrapping binary"
 cat <<'EOM' >"$APP_LAUNCHER"

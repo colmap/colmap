@@ -315,6 +315,18 @@ Run COLMAP::
     colmap -h
     colmap gui
 
+To package the GUI as a macOS application after building, run from the source
+root::
+
+    ./scripts/shell/build_mac_app.sh build/src/colmap/exe/colmap
+    open build/src/colmap/exe/COLMAP.app
+
+The script also creates ``build/src/colmap/exe/COLMAP-mac.zip``. It uses
+Homebrew's ``macdeployqt`` to bundle dependencies and signs the app ad hoc;
+it does not notarize it. Set ``MACDEPLOYQT`` to the path of the tool from the
+Qt installation used for the build if it is not the Homebrew default. The
+app retains the Qt GUI and its OpenGL-based 3D viewer.
+
 
 Windows
 -------
