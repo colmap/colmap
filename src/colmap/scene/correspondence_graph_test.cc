@@ -155,6 +155,30 @@ TEST_P(CorrespondenceGraphFinalizeTest, TwoView) {
   EXPECT_EQ(correspondence_graph.NumCorrespondencesForImage(1), 4);
 }
 
+TEST_P(CorrespondenceGraphFinalizeTest, ExtractOrderedSparsePairMatches) {
+  CorrespondenceGraph graph;
+  for (const image_t id : {0, 1, 2}) {
+    graph.AddImage(id, 10);
+  }
+  TwoViewGeometry first;
+  first.inlier_matches = {{2, 0}, {5, 5}};
+  graph.AddTwoViewGeometry(0, 2, std::move(first));
+  TwoViewGeometry second;
+  second.inlier_matches = {{7, 4}, {2, 6}, {2, 4}, {2, 1}};
+  graph.AddTwoViewGeometry(0, 1, std::move(second));
+  if (GetParam()) {
+    graph.Finalize();
+  }
+
+  FeatureMatches matches;
+  graph.ExtractMatchesBetweenImages(0, 1, matches);
+  EXPECT_EQ(matches, (FeatureMatches{{2, 6}, {2, 4}, {2, 1}, {7, 4}}));
+  graph.ExtractMatchesBetweenImages(1, 0, matches);
+  EXPECT_EQ(matches, (FeatureMatches{{1, 2}, {4, 7}, {4, 2}, {6, 2}}));
+  graph.ExtractMatchesBetweenImages(1, 2, matches);
+  EXPECT_TRUE(matches.empty());
+}
+
 TEST_P(CorrespondenceGraphFinalizeTest, ThreeView) {
   const bool finalize = GetParam();
   CorrespondenceGraph correspondence_graph;

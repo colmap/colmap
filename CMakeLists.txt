@@ -52,13 +52,6 @@ option(ALL_SOURCE_TARGET "Whether to create a target for all source files (for V
 option(CASPAR_ENABLED "Whether to enable CASPAR-accelerated bundle adjustment" OFF)
 option(CASPAR_USE_DOUBLE "Use double precision in Caspar solver" OFF)
 
-if(CASPAR_ENABLED)
-    add_compile_definitions(CASPAR_ENABLED)
-    if(CASPAR_USE_DOUBLE)
-        add_compile_definitions(CASPAR_USE_DOUBLE)
-    endif()
-endif()
-
 # Disables default features, as we specify each required feature manually below.
 list(APPEND VCPKG_MANIFEST_FEATURES "core")
 
@@ -177,6 +170,23 @@ endif()
 
 set(COLMAP_FIND_QUIETLY FALSE)
 include(cmake/FindDependencies.cmake)
+
+set(CASPAR_CONFIG_ENABLED_DEFINE "/* #undef CASPAR_ENABLED */")
+set(CASPAR_CONFIG_USE_DOUBLE_DEFINE "/* #undef CASPAR_USE_DOUBLE */")
+if(CASPAR_ENABLED AND CUDA_ENABLED)
+    list(APPEND COLMAP_COMPILE_DEFINITIONS CASPAR_ENABLED)
+    set(CASPAR_CONFIG_ENABLED_DEFINE "#define CASPAR_ENABLED 1")
+    if(CASPAR_USE_DOUBLE)
+        list(APPEND COLMAP_COMPILE_DEFINITIONS CASPAR_USE_DOUBLE)
+        set(CASPAR_CONFIG_USE_DOUBLE_DEFINE "#define CASPAR_USE_DOUBLE 1")
+    endif()
+endif()
+
+configure_file(
+    src/colmap/util/caspar_config.h.in
+    include/colmap/util/caspar_config.h
+    @ONLY)
+include_directories("${CMAKE_CURRENT_BINARY_DIR}/include")
 
 ################################################################################
 # Compiler specific configuration
@@ -471,7 +481,7 @@ endif()
 if(FETCH_FAISS)
     list(APPEND COLMAP_EXPORT_LIBS faiss)
 endif()
-if(CASPAR_ENABLED)
+if(CASPAR_ENABLED AND CUDA_ENABLED)
     list(APPEND COLMAP_EXPORT_LIBS caspar_lib_core)
 endif()
 
@@ -482,6 +492,7 @@ target_include_directories(
     colmap
     INTERFACE
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
 
 install(
@@ -512,6 +523,9 @@ install(
 
 # Install header files.
 install(
+    FILES "${CMAKE_CURRENT_BINARY_DIR}/include/colmap/util/caspar_config.h"
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/colmap/util)
+install(
     DIRECTORY src/colmap
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
     FILES_MATCHING PATTERN "*.h")
@@ -524,7 +538,7 @@ install(
 
 # Only ship the active Caspar precision tree (avoids bundling unused kernel
 # headers and the inactive precision when CASPAR_ENABLED is off).
-if(CASPAR_ENABLED)
+if(CASPAR_ENABLED AND CUDA_ENABLED)
     if(CASPAR_USE_DOUBLE)
         set(_caspar_install_precision "f64")
     else()

@@ -13,25 +13,26 @@ namespace caspar {
 template <typename T>
 void Zero(T* start, T* end) {
   const size_t num_bytes = (end - start) * sizeof(T);
-  cudaMemset(start, 0, num_bytes);
+  CASPAR_CUDA_CHECK(cudaMemset(start, 0, num_bytes));
 }
 
 template <typename T>
 void Copy(const T* start, const T* end, T* target) {
   const size_t num_bytes = (end - start) * sizeof(T);
-  cudaMemcpy(target, start, num_bytes, cudaMemcpyDeviceToDevice);
+  CASPAR_CUDA_CHECK(cudaMemcpy(target, start, num_bytes, cudaMemcpyDeviceToDevice));
 }
 
 template <typename T>
 T Sum(const T* start, const T* end, T* target_ptr, T* scratch_ptr, const bool copy_to_host) {
   const size_t num_el = (end - start);
-  size_t tmp_storage_bytes;
-  cudaMemset(target_ptr, 0, sizeof(T));
-  cub::DeviceReduce::Sum(nullptr, tmp_storage_bytes, start, target_ptr, num_el);
-  cub::DeviceReduce::Sum(scratch_ptr, tmp_storage_bytes, start, target_ptr, num_el);
+  size_t tmp_storage_bytes = 0;
+  CASPAR_CUDA_CHECK(cudaMemset(target_ptr, 0, sizeof(T)));
+  CASPAR_CUDA_CHECK(cub::DeviceReduce::Sum(nullptr, tmp_storage_bytes, start, target_ptr, num_el));
+  CASPAR_CUDA_CHECK(
+      cub::DeviceReduce::Sum(scratch_ptr, tmp_storage_bytes, start, target_ptr, num_el));
   T result = T{0};
   if (copy_to_host) {
-    cudaMemcpy(&result, target_ptr, sizeof(T), cudaMemcpyDeviceToHost);
+    CASPAR_CUDA_CHECK(cudaMemcpy(&result, target_ptr, sizeof(T), cudaMemcpyDeviceToHost));
   }
   return result;
 }
@@ -39,7 +40,7 @@ T Sum(const T* start, const T* end, T* target_ptr, T* scratch_ptr, const bool co
 template <typename T>
 T ReadCuMem(const T* const data) {
   T result;
-  cudaMemcpy(&result, data, sizeof(T), cudaMemcpyDeviceToHost);
+  CASPAR_CUDA_CHECK(cudaMemcpy(&result, data, sizeof(T), cudaMemcpyDeviceToHost));
   return result;
 }
 
@@ -54,6 +55,7 @@ template <typename T>
 void AlphaFromNumDenom(const T* alpha_numerator, const T* alpha_denominator, T* alpha,
                        T* neg_alpha) {
   AlphaFromNumDenomKernel<T><<<1, 1>>>(alpha_numerator, alpha_denominator, alpha, neg_alpha);
+  CASPAR_CUDA_CHECK(cudaGetLastError());
 }
 
 template <typename T>
@@ -64,6 +66,7 @@ __global__ void BetaFromNumDenomKernel(const T* beta_num, const T* beta_denum, T
 template <typename T>
 void BetaFromNumDenom(const T* beta_num, const T* beta_denum, T* beta) {
   BetaFromNumDenomKernel<T><<<1, 1>>>(beta_num, beta_denum, beta);
+  CASPAR_CUDA_CHECK(cudaGetLastError());
 }
 
 // Explicit instantiations

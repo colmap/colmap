@@ -17,13 +17,16 @@
 #if defined(COLMAP_CUDA_ENABLED) || defined(COLMAP_HIP_ENABLED)
 #include "colmap/util/cuda.h"
 #endif
+#include "thirdparty/VLFeat/covdet.h"
 #include "thirdparty/VLFeat/sift.h"
 
 #include <array>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <set>
 #include <utility>
+#include <vector>
 
 namespace colmap {
 namespace {
@@ -235,6 +238,58 @@ TEST(VLFeatSift, SingletonOctavesHaveNoOrientationOrDescriptor) {
         filter.get(), descriptor.data(), &keypoint, 0);
     EXPECT_EQ(descriptor, expected);
   }
+}
+
+TEST(CovariantSiftCPUFeatureExtractor, NonExtremaSuppressionPreservesOrder) {
+  constexpr double kTol = 8.0;
+  SetPRNGSeed(0);
+  std::vector<float> image(128 * 128);
+  for (float& px : image) {
+    px = RandomUniformReal<float>(0, 1);
+  }
+
+  const std::unique_ptr<VlCovDet, decltype(&vl_covdet_delete)> detector(
+      vl_covdet_new(VL_COVDET_METHOD_DOG), &vl_covdet_delete);
+  ASSERT_EQ(vl_covdet_put_image(detector.get(), image.data(), 128, 128),
+            VL_ERR_OK);
+  vl_covdet_set_non_extrema_suppression_threshold(detector.get(), 0.0);
+  vl_covdet_detect(detector.get(), 8192);
+  const auto* raw = vl_covdet_get_features(detector.get());
+  std::vector<VlCovDetFeature> expected(
+      raw, raw + vl_covdet_get_num_features(detector.get()));
+  ASSERT_FALSE(expected.empty());
+
+  // Reference full scan in detection order.
+  for (const auto& f : expected) {
+    if (f.peakScore == 0) continue;
+    for (auto& g : expected) {
+      if (f.frame.a11 < (1 + kTol) * g.frame.a11 &&
+          g.frame.a11 < (1 + kTol) * f.frame.a11 &&
+          std::abs(g.frame.x - f.frame.x) < kTol * f.frame.a11 &&
+          std::abs(g.frame.y - f.frame.y) < kTol * f.frame.a11 &&
+          std::abs(f.peakScore) > std::abs(g.peakScore)) {
+        g.peakScore = 0;
+      }
+    }
+  }
+
+  vl_covdet_set_non_extrema_suppression_threshold(detector.get(), kTol);
+  vl_covdet_detect(detector.get(), 8192);
+  const auto* survivors = vl_covdet_get_features(detector.get());
+  const size_t num_survivors = vl_covdet_get_num_features(detector.get());
+  ASSERT_GT(num_survivors, 0);
+  ASSERT_LT(num_survivors, expected.size());
+  size_t idx = 0;
+  for (const auto& f : expected) {
+    if (f.peakScore == 0) continue;
+    ASSERT_LT(idx, num_survivors);
+    EXPECT_EQ(survivors[idx].frame.x, f.frame.x);
+    EXPECT_EQ(survivors[idx].frame.y, f.frame.y);
+    EXPECT_EQ(survivors[idx].frame.a11, f.frame.a11);
+    EXPECT_EQ(survivors[idx].peakScore, f.peakScore);
+    ++idx;
+  }
+  EXPECT_EQ(idx, num_survivors);
 }
 
 TEST(ExtractSiftFeaturesGPU, Nominal) {

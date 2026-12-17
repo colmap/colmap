@@ -99,7 +99,7 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.mapper->image_names = {options_.image_names.begin(),
                                          options_.image_names.end()};
 
-  // Must come after quality, which sets the number of SIFT features.
+  // Must come after quality, which sets the feature count per extractor.
   if (options_.max_num_features > 0) {
     option_manager_.feature_extraction->sift->max_num_features =
         options_.max_num_features;

@@ -20,13 +20,22 @@ void Mat<float>::Read(const std::filesystem::path& path) {
   THROW_CHECK_FILE_OPEN(file, path);
   SetFullPrecTextStream(file);
 
+  size_t width, height, depth;
   char unused_char;
-  file >> width_ >> unused_char >> height_ >> unused_char >> depth_ >>
-      unused_char;
-  THROW_CHECK_GT(width_, 0) << path;
-  THROW_CHECK_GT(height_, 0) << path;
-  THROW_CHECK_GT(depth_, 0) << path;
-  data_.resize(width_ * height_ * depth_);
+  THROW_CHECK(file >> width >> unused_char >> height >> unused_char >> depth >>
+              unused_char)
+      << path;
+  THROW_CHECK_GT(width, 0) << path;
+  THROW_CHECK_GT(height, 0) << path;
+  THROW_CHECK_GT(depth, 0) << path;
+  const size_t required_depth = RequiredReadDepth();
+  if (required_depth != 0) {
+    THROW_CHECK_EQ(depth, required_depth) << path;
+  }
+  data_.resize(width * height * depth);
+  width_ = width;
+  height_ = height;
+  depth_ = depth;
 
   ReadBinaryLittleEndian<float>(&file, &data_);
   file.close();

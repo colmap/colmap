@@ -130,6 +130,9 @@ void OptionManager::ModifyForLowQuality() {
   feature_extraction->max_image_size =
       static_cast<int>(0.3125 * feature_extraction->EffMaxImageSize());
   feature_extraction->sift->max_num_features = 2048;
+  feature_extraction->aliked->max_num_features = 1024;
+  feature_extraction->loma->max_num_features = 1024;
+  feature_extraction->loma->use_fast_resize = true;
   sequential_pairing->loop_detection_num_images /= 2;
   vocab_tree_pairing->max_num_features = 256;
   vocab_tree_pairing->num_images /= 2;
@@ -156,6 +159,8 @@ void OptionManager::ModifyForMediumQuality() {
   feature_extraction->max_image_size =
       static_cast<int>(0.5 * feature_extraction->EffMaxImageSize());
   feature_extraction->sift->max_num_features = 4096;
+  feature_extraction->aliked->max_num_features = 2048;
+  feature_extraction->loma->max_num_features = 2048;
   sequential_pairing->loop_detection_num_images /= 1.5;
   vocab_tree_pairing->max_num_features = 1024;
   vocab_tree_pairing->num_images /= 1.5;
@@ -183,6 +188,8 @@ void OptionManager::ModifyForHighQuality() {
   feature_extraction->max_image_size =
       static_cast<int>(0.75 * feature_extraction->EffMaxImageSize());
   feature_extraction->sift->max_num_features = 8192;
+  feature_extraction->aliked->max_num_features = 4096;
+  feature_extraction->loma->max_num_features = 4096;
   feature_matching->guided_matching = true;
   vocab_tree_pairing->max_num_features = 4096;
   mapper->ba_local_max_num_iterations = 30;
@@ -198,6 +205,8 @@ void OptionManager::ModifyForExtremeQuality() {
   // Most of the options are set to extreme quality by default.
   feature_extraction->sift->estimate_affine_shape = true;
   feature_extraction->sift->domain_size_pooling = true;
+  feature_extraction->aliked->max_num_features = 4096;
+  feature_extraction->loma->max_num_features = 4096;
   feature_matching->guided_matching = true;
   mapper->ba_local_max_num_iterations = 40;
   mapper->ba_local_max_refinements = 3;
@@ -645,6 +654,17 @@ void OptionManager::AddBundleAdjustmentOptions() {
                    &bundle_adjustment->constant_rig_from_world_rotation);
   AddDefaultOption("BundleAdjustment.min_track_length",
                    &bundle_adjustment->min_track_length);
+  AddDefaultOption("BundleAdjustment.use_prior_position",
+                   &bundle_adjustment->pose_prior.use_position);
+  AddDefaultOption("BundleAdjustment.prior_position_stddev_x",
+                   &bundle_adjustment->pose_prior.position_stddev.x());
+  AddDefaultOption("BundleAdjustment.prior_position_stddev_y",
+                   &bundle_adjustment->pose_prior.position_stddev.y());
+  AddDefaultOption("BundleAdjustment.prior_position_stddev_z",
+                   &bundle_adjustment->pose_prior.position_stddev.z());
+  AddDefaultOption(
+      "BundleAdjustment.overwrite_prior_position_covariance",
+      &bundle_adjustment->pose_prior.overwrite_position_covariance);
   AddDefaultEnumOption("BundleAdjustment.backend",
                        &bundle_adjustment->backend,
                        BundleAdjustmentBackendToString,
@@ -652,6 +672,14 @@ void OptionManager::AddBundleAdjustmentOptions() {
                        EnumHelpText(BundleAdjustmentBackendStrings()));
 
   // Ceres-specific options
+  AddDefaultEnumOption(
+      "BundleAdjustmentCeres.prior_position_loss_function_type",
+      &bundle_adjustment->ceres->prior_position_loss_function_type,
+      CeresLossFunctionTypeToString,
+      CeresLossFunctionTypeFromString,
+      EnumHelpText(CeresLossFunctionTypeStrings()));
+  AddDefaultOption("BundleAdjustmentCeres.prior_position_loss_scale",
+                   &bundle_adjustment->ceres->prior_position_loss_scale);
   AddDefaultOption(
       "BundleAdjustmentCeres.max_num_iterations",
       &bundle_adjustment->ceres->solver_options.max_num_iterations);
@@ -809,6 +837,19 @@ void OptionManager::AddMapperOptions() {
   AddDefaultOption("Mapper.snapshot_frames_freq",
                    &mapper->snapshot_frames_freq);
   AddDefaultOption("Mapper.fix_existing_frames", &mapper->fix_existing_frames);
+  AddDefaultOption("Mapper.use_prior_position", &mapper->use_prior_position);
+  AddDefaultOption("Mapper.prior_position_stddev_x",
+                   &mapper->prior_position_stddev.x());
+  AddDefaultOption("Mapper.prior_position_stddev_y",
+                   &mapper->prior_position_stddev.y());
+  AddDefaultOption("Mapper.prior_position_stddev_z",
+                   &mapper->prior_position_stddev.z());
+  AddDefaultOption("Mapper.overwrite_prior_position_covariance",
+                   &mapper->overwrite_prior_position_covariance);
+  AddDefaultOption("Mapper.use_robust_loss_on_prior_position",
+                   &mapper->use_robust_loss_on_prior_position);
+  AddDefaultOption("Mapper.prior_position_loss_scale",
+                   &mapper->prior_position_loss_scale);
 
   // IncrementalMapper.
   AddDefaultOption("Mapper.init_min_num_inliers",

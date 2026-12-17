@@ -346,6 +346,13 @@ TEST(FeatureMatcherController, MatchPropagatesMatcherErrors) {
   data.database->ClearMatches();
   data.database->ClearTwoViewGeometries();
 
+  // Imported inliers can exist without raw matches.
+  TwoViewGeometry imported_geometry;
+  imported_geometry.config = TwoViewGeometry::CALIBRATED;
+  imported_geometry.inlier_matches = {{0, 0}, {1, 1}};
+  data.database->WriteTwoViewGeometry(
+      data.image_ids[0], data.image_ids[1], imported_geometry);
+
   // Descriptors of an unexpected dimension make the SIFT matcher throw for all
   // pairs with the first image.
   std::vector<FeatureDescriptors> descriptors;
@@ -373,6 +380,13 @@ TEST(FeatureMatcherController, MatchPropagatesMatcherErrors) {
       testing::HasSubstr("kSiftDescriptorDim"));
   EXPECT_FALSE(
       data.database->ExistsMatches(data.image_ids[0], data.image_ids[1]));
+
+  ASSERT_TRUE(data.database->ExistsTwoViewGeometry(data.image_ids[0],
+                                                   data.image_ids[1]));
+  const auto retained =
+      data.database->ReadTwoViewGeometry(data.image_ids[0], data.image_ids[1]);
+  EXPECT_EQ(retained.config, imported_geometry.config);
+  EXPECT_EQ(retained.inlier_matches, imported_geometry.inlier_matches);
 
   // The controller remains usable for pairs without the broken image.
   controller.Match({{data.image_ids[1], data.image_ids[2]}});
@@ -742,6 +756,21 @@ TEST(FeatureMatcherController, MatchSkipGeometricVerificationTwice) {
   EXPECT_EQ(data.database->ReadAllMatches().size(), 1);
   EXPECT_FALSE(data.database->ExistsTwoViewGeometry(data.image_ids[0],
                                                     data.image_ids[1]));
+
+  const auto [image_id1, image_id2] = pairs.front();
+  data.database->DeleteMatches(image_id1, image_id2);
+  TwoViewGeometry imported_geometry;
+  imported_geometry.config = TwoViewGeometry::CALIBRATED;
+  imported_geometry.inlier_matches = {{0, 0}, {1, 1}};
+  data.database->WriteTwoViewGeometry(image_id1, image_id2, imported_geometry);
+
+  controller.Match(pairs);
+  EXPECT_TRUE(data.database->ExistsMatches(image_id1, image_id2));
+  ASSERT_TRUE(data.database->ExistsTwoViewGeometry(image_id1, image_id2));
+  const auto retained =
+      data.database->ReadTwoViewGeometry(image_id1, image_id2);
+  EXPECT_EQ(retained.config, imported_geometry.config);
+  EXPECT_EQ(retained.inlier_matches, imported_geometry.inlier_matches);
 }
 
 TEST(GeometricVerifierController, OptionsAccessor) {
