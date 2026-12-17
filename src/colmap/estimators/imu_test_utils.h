@@ -4,11 +4,13 @@
 
 #pragma once
 
+#include "colmap/geometry/essential_matrix.h"
 #include "colmap/geometry/pose.h"
 #include "colmap/inertial/imu_edges.h"
 #include "colmap/inertial/preintegration.h"
 #include "colmap/math/math.h"
 #include "colmap/math/random.h"
+#include "colmap/scene/database.h"
 #include "colmap/scene/imu.h"
 #include "colmap/scene/reconstruction.h"
 #include "colmap/util/timestamp.h"
@@ -278,6 +280,60 @@ inline SyntheticImuScene CreateSyntheticImuScene(
       SelectImuStateFrames(imu_data, scene.frame_ids, options.state_time_step),
       preintegration_options);
   return scene;
+}
+
+// Writes the cameras, rig, frames and images of the reconstruction to the
+// database, with matches and calibrated two-view geometries between the images
+// that share at least `min_num_matches` points.
+inline void WriteSceneToDatabase(const Reconstruction& reconstruction,
+                                 int min_num_matches,
+                                 Database& database) {
+  for (const auto& [_, camera] : reconstruction.Cameras()) {
+    database.WriteCamera(camera, /*use_camera_id=*/true);
+  }
+  for (const auto& [_, rig] : reconstruction.Rigs()) {
+    database.WriteRig(rig, /*use_rig_id=*/true);
+  }
+  for (const auto& [_, frame] : reconstruction.Frames()) {
+    database.WriteFrame(frame, /*use_frame_id=*/true);
+  }
+  std::map<image_t, std::map<point3D_t, point2D_t>> observations;
+  for (const auto& [image_id, image] : reconstruction.Images()) {
+    database.WriteImage(image, /*use_image_id=*/true);
+    FeatureKeypoints keypoints;
+    for (point2D_t idx = 0; idx < image.NumPoints2D(); ++idx) {
+      const Point2D& point2D = image.Point2D(idx);
+      keypoints.emplace_back(point2D.xy.x(), point2D.xy.y());
+      if (point2D.HasPoint3D()) {
+        observations[image_id][point2D.point3D_id] = idx;
+      }
+    }
+    database.WriteKeypoints(image_id, keypoints);
+  }
+  for (auto it1 = observations.begin(); it1 != observations.end(); ++it1) {
+    for (auto it2 = std::next(it1); it2 != observations.end(); ++it2) {
+      TwoViewGeometry two_view_geometry;
+      for (const auto& [point3D_id, idx1] : it1->second) {
+        const auto match = it2->second.find(point3D_id);
+        if (match != it2->second.end()) {
+          two_view_geometry.inlier_matches.emplace_back(idx1, match->second);
+        }
+      }
+      if (two_view_geometry.inlier_matches.size() <
+          static_cast<size_t>(min_num_matches)) {
+        continue;
+      }
+      two_view_geometry.config = TwoViewGeometry::CALIBRATED;
+      two_view_geometry.cam2_from_cam1 =
+          reconstruction.Image(it2->first).CamFromWorld() *
+          Inverse(reconstruction.Image(it1->first).CamFromWorld());
+      two_view_geometry.E =
+          EssentialMatrixFromPose(*two_view_geometry.cam2_from_cam1);
+      database.WriteMatches(
+          it1->first, it2->first, two_view_geometry.inlier_matches);
+      database.WriteTwoViewGeometry(it1->first, it2->first, two_view_geometry);
+    }
+  }
 }
 
 }  // namespace imu_testing

@@ -2,6 +2,8 @@
 
 #include "colmap/sfm/global_mapper.h"
 
+#include "colmap/estimators/imu_test_utils.h"
+#include "colmap/math/math.h"
 #include "colmap/scene/database_cache.h"
 #include "colmap/scene/database_sqlite.h"
 #include "colmap/scene/reconstruction_matchers.h"
@@ -197,6 +199,54 @@ TEST(GlobalMapper, WithGivenPoseGraph) {
   EXPECT_FALSE(reconstruction->ExistsImage(kIsolatedImageId));
   EXPECT_EQ(reconstruction->NumRegImages(),
             gt_reconstruction.NumRegImages() - 1);
+}
+
+TEST(GlobalMapper, WithImu) {
+  imu_testing::SyntheticImuSceneOptions scene_options;
+  scene_options.duration = 8;
+  scene_options.num_points = 1500;
+  scene_options.pixel_noise = 0.5;
+  const imu_testing::SyntheticImuScene scene =
+      imu_testing::CreateSyntheticImuScene(scene_options);
+  auto database = Database::Open(CreateTestDir() / "database.db");
+  imu_testing::WriteSceneToDatabase(
+      scene.gt, /*min_num_matches=*/20, *database);
+  std::shared_ptr<DatabaseCache> database_cache =
+      CreateDatabaseCache(*database);
+  database_cache->AddImuData(scene.imu_data);
+
+  // Rotation averaging only.
+  GlobalMapperOptions options;
+  options.random_seed = 1;
+  options.skip_track_establishment = true;
+  options.skip_global_positioning = true;
+  options.skip_bundle_adjustment = true;
+  options.skip_retriangulation = true;
+
+  for (const bool use_imu : {true, false}) {
+    options.use_imu = use_imu;
+    auto reconstruction = std::make_shared<Reconstruction>();
+    GlobalMapper global_mapper(database_cache);
+    global_mapper.BeginReconstruction(reconstruction);
+    ASSERT_TRUE(global_mapper.Solve(options));
+    ASSERT_EQ(reconstruction->NumRegFrames(), scene.frame_ids.size());
+    EXPECT_EQ(global_mapper.ImuEdges().empty(), !use_imu);
+    if (use_imu) {
+      ASSERT_EQ(global_mapper.ImuEdges().size(), 1);
+      EXPECT_EQ(global_mapper.ImuEdges()[0].edges.size(),
+                scene.frame_ids.size() - 1);
+    }
+    // Rotations relative to the first frame.
+    const auto rotation = [&](const Reconstruction& r, size_t k) {
+      return r.Frame(scene.frame_ids[k]).RigFromWorld().rotation() *
+             r.Frame(scene.frame_ids[0]).RigFromWorld().rotation().inverse();
+    };
+    for (size_t i = 1; i < scene.frame_ids.size(); ++i) {
+      EXPECT_LT(RadToDeg(rotation(*reconstruction, i)
+                             .angularDistance(rotation(scene.gt, i))),
+                1.0);
+    }
+  }
 }
 
 TEST(GlobalMapperOptions, RefineSensorFromRigPropagatesToSubOptions) {
