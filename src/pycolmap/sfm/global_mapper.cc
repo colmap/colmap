@@ -139,6 +139,11 @@ void BindGlobalMapper(py::module& m) {
            "database"_a,
            "reconstruction_manager"_a,
            py::call_guard<py::gil_scoped_release>())
+      .def("add_imu_data",
+           &GlobalPipeline::AddImuData,
+           "imu_data"_a,
+           "Add the IMU data of a rig, used by the mapper if "
+           "GlobalMapperOptions.use_imu. Call before run().")
       .def("add_callback",
            &GlobalPipeline::AddCallback,
            "id"_a,

@@ -128,3 +128,16 @@ def test_global_pipeline_run(tmp_path: Path) -> None:
     for error in result["errors"]:
         assert error.rotation_error_deg < 1e-2
         assert error.proj_center_error < 1e-4
+
+
+def test_global_pipeline_add_imu_data(tmp_path: Path) -> None:
+    database_path = tmp_path / "database.db"
+    database = pycolmap.Database.open(database_path)
+    pipeline = pycolmap.GlobalPipeline(
+        pycolmap.GlobalPipelineOptions(),
+        database,
+        pycolmap.ReconstructionManager(),
+    )
+    imu_data = pycolmap.ImuData()
+    imu_data.rig_id = 1
+    pipeline.add_imu_data(imu_data)
