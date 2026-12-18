@@ -1831,5 +1831,189 @@ TEST(DefaultBundleAdjuster, BoundCameraParams) {
   }
 }
 
+TEST(DefaultBundleAdjuster, CameraParamsPriors) {
+  auto make_scene = [](const CameraModelId model_id,
+                       const std::vector<double>& camera_params) {
+    Reconstruction reconstruction;
+    SyntheticDatasetOptions synth_options;
+    synth_options.num_rigs = 1;
+    synth_options.num_cameras_per_rig = 1;
+    synth_options.num_frames_per_rig = 4;
+    synth_options.num_points3D = 40;
+    synth_options.camera_model_id = model_id;
+    synth_options.camera_width = 1600;
+    synth_options.camera_height = 1200;
+    synth_options.camera_params = camera_params;
+    synth_options.camera_has_prior_focal_length = true;
+    SynthesizeDataset(synth_options, &reconstruction);
+
+    BundleAdjustmentConfig config;
+    for (const image_t image_id : reconstruction.RegImageIds()) {
+      config.AddImage(image_id);
+    }
+    return std::pair(std::move(reconstruction), std::move(config));
+  };
+
+  // Separate per-group residual blocks, anchored focal prior via
+  // BundleAdjustmentPriors, and skipping when has_prior_focal_length is false.
+  {
+    // Synthesize with off-center principal point and non-zero distortion, and
+    // anchor focal length at 1150 != GT 1000 so all three priors must pull
+    // away from the noiseless reprojection optimum.
+    auto [reconstruction, config] =
+        make_scene(SimpleRadialCameraModel::model_id, {1000, 840, 560, 0.1});
+    Camera anchor_camera = reconstruction.Camera(1);
+    anchor_camera.params[0] = 1150.0;
+
+    BundleAdjustmentOptions base_options;
+    base_options.print_summary = false;
+    base_options.refine_principal_point = true;
+    const int base_blocks =
+        CreateDefaultCeresBundleAdjuster(base_options, config, reconstruction)
+            ->Problem()
+            ->NumResidualBlocks();
+
+    BundleAdjustmentOptions options = base_options;
+    options.camera_prior.focal_length_stddev = 1e-4;
+    options.camera_prior.principal_point_stddev = 1e-4;
+    options.camera_prior.extra_params_stddev = 1e-4;
+    options.ceres->prior_camera_loss_function_type =
+        CeresLossFunctionType::HUBER;
+    options.ceres->prior_camera_loss_scale = 2.0;
+
+    BundleAdjustmentPriors priors;
+    priors.camera_priors.emplace(1, anchor_camera);
+
+    auto adjuster = CreateDefaultCeresBundleAdjuster(
+        options, config, reconstruction, priors);
+    // One residual block per active parameter group (focal, pp, extra).
+    EXPECT_EQ(adjuster->Problem()->NumResidualBlocks(), base_blocks + 3);
+    ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+    EXPECT_NEAR(reconstruction.Camera(1).params[0], 1150.0, 2.0);
+    EXPECT_NEAR(reconstruction.Camera(1).params[1], 800.0, 2.0);
+    EXPECT_NEAR(reconstruction.Camera(1).params[2], 600.0, 2.0);
+    EXPECT_NEAR(reconstruction.Camera(1).params[3], 0.0, 1e-2);
+
+    // Without prior focal length flag, focal prior residual is skipped while
+    // principal point and extra parameter priors are still added.
+    priors.camera_priors.at(1).source = CameraSource::GUESS;
+    auto adjuster_no_focal_prior = CreateDefaultCeresBundleAdjuster(
+        options, config, reconstruction, priors);
+    EXPECT_EQ(adjuster_no_focal_prior->Problem()->NumResidualBlocks(),
+              base_blocks + 2);
+
+    // Mismatched prior camera resolution fails loudly.
+    priors.camera_priors.at(1) = anchor_camera;
+    priors.camera_priors.at(1).width = 800;
+    EXPECT_THROW(CreateDefaultCeresBundleAdjuster(
+                     options, config, reconstruction, priors),
+                 std::invalid_argument);
+
+    // Mismatched prior camera model fails loudly.
+    priors.camera_priors.at(1) =
+        Camera::CreateFromModelId(1,
+                                  PinholeCameraModel::model_id,
+                                  1000.0,
+                                  1600,
+                                  1200,
+                                  CameraSource::USER);
+    EXPECT_THROW(CreateDefaultCeresBundleAdjuster(
+                     options, config, reconstruction, priors),
+                 std::invalid_argument);
+  }
+
+  // EUCM extra parameter prior pulls toward model defaults (alpha=0, beta=1).
+  {
+    auto [reconstruction, config] =
+        make_scene(EUCMCameraModel::model_id, {1000, 1000, 800, 600, 0.3, 0.6});
+
+    BundleAdjustmentOptions options;
+    options.print_summary = false;
+    options.camera_prior.extra_params_stddev = 1e-4;
+
+    auto adjuster =
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+    ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+    EXPECT_NEAR(reconstruction.Camera(1).params[4], 0.0, 1e-2);
+    EXPECT_NEAR(reconstruction.Camera(1).params[5], 1.0, 1e-2);
+  }
+
+  // SKEWED_PINHOLE: extra_params_stddev is in dimensionless shear (s / f), so
+  // stddev=0.1 corresponds to 100 px at f=1000 and allows a 50 px skew without
+  // collapsing it to 0.
+  {
+    auto [reconstruction, config] = make_scene(
+        SkewedPinholeCameraModel::model_id, {1000, 1000, 800, 600, 50.0});
+
+    BundleAdjustmentOptions options;
+    options.print_summary = false;
+    options.camera_prior.extra_params_stddev = 0.1;
+
+    auto adjuster =
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+    ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+    EXPECT_NEAR(reconstruction.Camera(1).params[4], 50.0, 2.0);
+  }
+
+  // Combined with camera_bounds: degenerate max_extra_param == 0 pins k1
+  // constant and skips adding a redundant extra-param prior residual.
+  {
+    auto [reconstruction, config] =
+        make_scene(SimpleRadialCameraModel::model_id, {1000, 800, 600, 0.1});
+
+    BundleAdjustmentOptions base_options;
+    base_options.print_summary = false;
+    const int base_blocks =
+        CreateDefaultCeresBundleAdjuster(base_options, config, reconstruction)
+            ->Problem()
+            ->NumResidualBlocks();
+
+    BundleAdjustmentOptions options = base_options;
+    options.camera_bounds.enabled = true;
+    options.camera_bounds.max_extra_param = 0.0;
+    options.camera_prior.extra_params_stddev = 0.1;
+
+    auto adjuster =
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+    EXPECT_EQ(adjuster->Problem()->NumResidualBlocks(), base_blocks);
+    ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+    EXPECT_DOUBLE_EQ(reconstruction.Camera(1).params[3], 0.0);
+  }
+
+  // Combined with camera_bounds: a prior focal length outside [lower, upper]
+  // is clamped into the feasible box, and a non-finite prior fails loudly.
+  {
+    // Upper bound at ratio 0.7 * 1600 = 1120; synthesize at 1120 so
+    // reprojection cost is zero there and total cost is zero iff the prior
+    // target (2000) was clamped to 1120.
+    auto [reconstruction, config] =
+        make_scene(SimpleRadialCameraModel::model_id, {1120, 800, 600, 0.0});
+    Camera prior_camera = reconstruction.Camera(1);
+    prior_camera.params[0] = 2000.0;
+    BundleAdjustmentPriors priors;
+    priors.camera_priors.emplace(1, prior_camera);
+
+    BundleAdjustmentOptions options;
+    options.print_summary = false;
+    options.camera_bounds.enabled = true;
+    options.camera_bounds.min_focal_length_ratio = 0.5;
+    options.camera_bounds.max_focal_length_ratio = 0.7;
+    options.camera_prior.focal_length_stddev = 1e-3;
+
+    auto adjuster = CreateDefaultCeresBundleAdjuster(
+        options, config, reconstruction, priors);
+    double cost = -1.0;
+    ASSERT_TRUE(adjuster->Problem()->Evaluate(
+        ceres::Problem::EvaluateOptions(), &cost, nullptr, nullptr, nullptr));
+    EXPECT_NEAR(cost, 0.0, 1e-12);
+
+    priors.camera_priors.at(1).params[0] =
+        std::numeric_limits<double>::infinity();
+    EXPECT_THROW(CreateDefaultCeresBundleAdjuster(
+                     options, config, reconstruction, priors),
+                 std::invalid_argument);
+  }
+}
+
 }  // namespace
 }  // namespace colmap

@@ -355,3 +355,50 @@ def test_camera_bounds_options() -> None:
     assert pipeline_options.ba_bound_camera_params is False
     pipeline_options.ba_bound_camera_params = True
     assert pipeline_options.ba_bound_camera_params is True
+
+
+def test_camera_prior_options_and_priors(
+    synthetic_reconstruction: pycolmap.Reconstruction,
+) -> None:
+    options = pycolmap.BundleAdjustmentOptions()
+    assert not options.camera_prior.has_any_prior()
+    assert options.camera_prior.check()
+    assert (
+        options.ceres.prior_camera_loss_function_type
+        == pycolmap.LossFunctionType.TRIVIAL
+    )
+    assert options.ceres.prior_camera_loss_scale == 1.0
+
+    options.camera_prior.focal_length_stddev = -0.1
+    assert not options.camera_prior.check()
+    assert not options.check()
+
+    options.camera_prior.focal_length_stddev = 0.05
+    options.camera_prior.extra_params_stddev = 0.1
+    options.ceres.prior_camera_loss_function_type = (
+        pycolmap.LossFunctionType.HUBER
+    )
+    options.ceres.prior_camera_loss_scale = 2.0
+    assert options.camera_prior.has_any_prior()
+    assert options.check()
+
+    pipeline_options = pycolmap.IncrementalPipelineOptions()
+    assert pipeline_options.ba_prior_focal_length_stddev == 0.0
+    assert pipeline_options.ba_prior_principal_point_stddev == 0.0
+    assert pipeline_options.ba_prior_extra_params_stddev == 0.0
+
+    reconstruction = pycolmap.Reconstruction(synthetic_reconstruction)
+    config = pycolmap.BundleAdjustmentConfig()
+    for image_id in reconstruction.reg_image_ids():
+        config.add_image(image_id)
+    priors = pycolmap.BundleAdjustmentPriors(
+        camera_priors=dict(reconstruction.cameras)
+    )
+    assert set(priors.camera_priors.keys()) == set(
+        reconstruction.cameras.keys()
+    )
+    options.print_summary = False
+    adjuster = pycolmap.create_default_ceres_bundle_adjuster(
+        options, config, reconstruction, priors
+    )
+    assert adjuster.solve().is_solution_usable()

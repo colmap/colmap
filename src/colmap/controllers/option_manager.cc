@@ -649,6 +649,12 @@ void OptionManager::AddBundleAdjustmentOptions() {
                    &bundle_adjustment->camera_bounds.max_focal_length_ratio);
   AddDefaultOption("BundleAdjustment.max_extra_param",
                    &bundle_adjustment->camera_bounds.max_extra_param);
+  AddDefaultOption("BundleAdjustment.prior_focal_length_stddev",
+                   &bundle_adjustment->camera_prior.focal_length_stddev);
+  AddDefaultOption("BundleAdjustment.prior_principal_point_stddev",
+                   &bundle_adjustment->camera_prior.principal_point_stddev);
+  AddDefaultOption("BundleAdjustment.prior_extra_params_stddev",
+                   &bundle_adjustment->camera_prior.extra_params_stddev);
   AddDefaultOption("BundleAdjustment.refine_rig_from_world",
                    &bundle_adjustment->refine_rig_from_world);
   AddDefaultOption("BundleAdjustment.refine_sensor_from_rig",
@@ -685,6 +691,14 @@ void OptionManager::AddBundleAdjustmentOptions() {
       EnumHelpText(CeresLossFunctionTypeStrings()));
   AddDefaultOption("BundleAdjustmentCeres.prior_position_loss_scale",
                    &bundle_adjustment->ceres->prior_position_loss_scale);
+  AddDefaultEnumOption(
+      "BundleAdjustmentCeres.prior_camera_loss_function_type",
+      &bundle_adjustment->ceres->prior_camera_loss_function_type,
+      CeresLossFunctionTypeToString,
+      CeresLossFunctionTypeFromString,
+      EnumHelpText(CeresLossFunctionTypeStrings()));
+  AddDefaultOption("BundleAdjustmentCeres.prior_camera_loss_scale",
+                   &bundle_adjustment->ceres->prior_camera_loss_scale);
   AddDefaultOption(
       "BundleAdjustmentCeres.max_num_iterations",
       &bundle_adjustment->ceres->solver_options.max_num_iterations);
@@ -790,6 +804,12 @@ void OptionManager::AddMapperOptions() {
                    &mapper->ba_refine_extra_params);
   AddDefaultOption("Mapper.ba_bound_camera_params",
                    &mapper->ba_bound_camera_params);
+  AddDefaultOption("Mapper.ba_prior_focal_length_stddev",
+                   &mapper->ba_prior_focal_length_stddev);
+  AddDefaultOption("Mapper.ba_prior_principal_point_stddev",
+                   &mapper->ba_prior_principal_point_stddev);
+  AddDefaultOption("Mapper.ba_prior_extra_params_stddev",
+                   &mapper->ba_prior_extra_params_stddev);
   AddDefaultOption("Mapper.ba_refine_sensor_from_rig",
                    &mapper->ba_refine_sensor_from_rig);
   AddDefaultOption("Mapper.ba_local_function_tolerance",
@@ -1007,6 +1027,15 @@ void OptionManager::AddGlobalMapperOptions() {
   AddDefaultOption(
       "GlobalMapper.ba_max_extra_param",
       &global_mapper->mapper.bundle_adjustment.camera_bounds.max_extra_param);
+  AddDefaultOption("GlobalMapper.ba_prior_focal_length_stddev",
+                   &global_mapper->mapper.bundle_adjustment.camera_prior
+                        .focal_length_stddev);
+  AddDefaultOption("GlobalMapper.ba_prior_principal_point_stddev",
+                   &global_mapper->mapper.bundle_adjustment.camera_prior
+                        .principal_point_stddev);
+  AddDefaultOption("GlobalMapper.ba_prior_extra_params_stddev",
+                   &global_mapper->mapper.bundle_adjustment.camera_prior
+                        .extra_params_stddev);
   AddDefaultOption("GlobalMapper.refine_sensor_from_rig",
                    &global_mapper->mapper.refine_sensor_from_rig);
   AddDefaultOption(
@@ -1029,6 +1058,15 @@ void OptionManager::AddGlobalMapperOptions() {
   AddDefaultOption(
       "GlobalMapper.ba_ceres_loss_function_scale",
       &global_mapper->mapper.bundle_adjustment.ceres->loss_function_scale);
+  AddDefaultEnumOption("GlobalMapper.ba_ceres_prior_camera_loss_function_type",
+                       &global_mapper->mapper.bundle_adjustment.ceres
+                            ->prior_camera_loss_function_type,
+                       CeresLossFunctionTypeToString,
+                       CeresLossFunctionTypeFromString,
+                       EnumHelpText(CeresLossFunctionTypeStrings()));
+  AddDefaultOption(
+      "GlobalMapper.ba_ceres_prior_camera_loss_scale",
+      &global_mapper->mapper.bundle_adjustment.ceres->prior_camera_loss_scale);
   AddDefaultOption("GlobalMapper.ba_ceres_max_num_iterations",
                    &global_mapper->mapper.bundle_adjustment.ceres
                         ->solver_options.max_num_iterations);

@@ -151,5 +151,61 @@ TEST(BundleAdjustmentController, MissingDatabasePathThrowsWhenPriorsEnabled) {
   EXPECT_FALSE(std::filesystem::exists(missing_db_path));
 }
 
+TEST(BundleAdjustmentController, CameraPriorsFromDatabase) {
+  const auto database_path = CreateTestDir() / "database.db";
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_options;
+  synthetic_options.num_rigs = 1;
+  synthetic_options.num_cameras_per_rig = 1;
+  synthetic_options.num_frames_per_rig = 4;
+  synthetic_options.num_points3D = 40;
+  synthetic_options.camera_model_id = SimpleRadialCameraModel::model_id;
+  synthetic_options.camera_width = 1600;
+  synthetic_options.camera_height = 1200;
+  synthetic_options.camera_params = {1000.0, 800.0, 600.0, 0.0};
+  synthetic_options.camera_has_prior_focal_length = true;
+  SynthesizeDataset(synthetic_options,
+                    &gt_reconstruction,
+                    Database::Open(database_path).get());
+
+  // Missing database_path throws when focal prior is active with
+  // refine_focal_length=true, but succeeds when refine_focal_length=false.
+  {
+    auto reconstruction = std::make_shared<Reconstruction>(gt_reconstruction);
+    OptionManager options;
+    options.bundle_adjustment->print_summary = false;
+    options.bundle_adjustment->camera_prior.focal_length_stddev = 1e-3;
+    BundleAdjustmentController empty_db_controller(options, reconstruction);
+    EXPECT_THAT([&]() { empty_db_controller.Run(); },
+                testing::ThrowsMessage<std::invalid_argument>(
+                    testing::HasSubstr("database_path must be specified")));
+
+    options.bundle_adjustment->refine_focal_length = false;
+    BundleAdjustmentController no_focal_refine_controller(options,
+                                                          reconstruction);
+    EXPECT_NO_THROW(no_focal_refine_controller.Run());
+  }
+
+  // With database_path set, a tight focal prior pulls the camera focal length
+  // away from the noiseless synthetic ground truth (1000) toward the database
+  // prior (1150).
+  {
+    auto database = Database::Open(database_path);
+    Camera db_camera = database->ReadCamera(1);
+    db_camera.params[0] = 1150.0;
+    database->UpdateCamera(db_camera);
+    database->Close();
+
+    auto reconstruction = std::make_shared<Reconstruction>(gt_reconstruction);
+    OptionManager options;
+    *options.database_path = database_path;
+    options.bundle_adjustment->print_summary = false;
+    options.bundle_adjustment->camera_prior.focal_length_stddev = 1e-4;
+    BundleAdjustmentController controller(options, reconstruction);
+    controller.Run();
+    EXPECT_NEAR(reconstruction->Camera(1).params[0], 1150.0, 2.0);
+  }
+}
+
 }  // namespace
 }  // namespace colmap

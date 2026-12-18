@@ -654,5 +654,56 @@ TEST_F(IncrementalMapperTest, RegStatsResetBetweenReconstructions) {
   mapper_->EndReconstruction(/*discard=*/false);
 }
 
+TEST(IncrementalMapper, CameraFocalPriorAnchoredToDatabaseCache) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_options = DefaultSyntheticOptions();
+  synthetic_options.camera_has_prior_focal_length = true;
+  SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+  // Set the database camera prior focal length to differ from the noiseless
+  // ground truth so that a tight prior must pull optimization away from GT
+  // toward the database_cache anchor.
+  const camera_t camera_id = 1;
+  Camera db_camera = database->ReadCamera(camera_id);
+  const double prior_focal = db_camera.FocalLength() * 1.15;
+  db_camera.params[0] = prior_focal;
+  database->UpdateCamera(db_camera);
+  const auto cache = DatabaseCache::Create(*database, DatabaseCache::Options());
+  ASSERT_TRUE(cache->Camera(camera_id).HasPriorFocalLength());
+
+  IncrementalMapper mapper(cache);
+  auto reconstruction = std::make_shared<Reconstruction>(gt_reconstruction);
+  mapper.BeginReconstruction(reconstruction);
+
+  IncrementalMapper::Options options;
+  IncrementalTriangulator::Options tri_options;
+  BundleAdjustmentOptions ba_options;
+  ba_options.print_summary = false;
+  ba_options.camera_prior.focal_length_stddev = 1e-4;
+
+  // AdjustLocalBundle anchors focal length to the immutable database cache
+  // prior when all registered images of camera_id are in the local bundle.
+  {
+    const image_t image_id = reconstruction->RegImageIds().front();
+    IncrementalMapper::Options local_options = options;
+    local_options.ba_local_num_images = reconstruction->NumRegImages();
+    mapper.AdjustLocalBundle(
+        local_options, ba_options, tri_options, image_id, {});
+    EXPECT_NEAR(
+        reconstruction->Camera(camera_id).FocalLength(), prior_focal, 2.0);
+  }
+
+  // AdjustGlobalBundle likewise anchors focal length to database_cache_.
+  {
+    reconstruction->Camera(camera_id).params[0] =
+        gt_reconstruction.Camera(camera_id).FocalLength();
+    ASSERT_TRUE(mapper.AdjustGlobalBundle(options, ba_options));
+    EXPECT_NEAR(
+        reconstruction->Camera(camera_id).FocalLength(), prior_focal, 2.0);
+  }
+
+  mapper.EndReconstruction(/*discard=*/false);
+}
+
 }  // namespace
 }  // namespace colmap

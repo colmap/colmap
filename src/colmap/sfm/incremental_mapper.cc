@@ -1038,8 +1038,21 @@ IncrementalMapper::AdjustLocalBundle(
     // Adjust the local bundle.
     image_ids = ba_config.Images();
 
-    auto bundle_adjuster =
-        CreateDefaultBundleAdjuster(ba_options, ba_config, *reconstruction_);
+    BundleAdjustmentPriors priors;
+    if (ba_options.refine_focal_length &&
+        ba_options.camera_prior.focal_length_stddev > 0) {
+      const auto& cameras = database_cache_->Cameras();
+      priors.camera_priors.reserve(num_images_per_camera.size());
+      for (const auto& [camera_id, _] : num_images_per_camera) {
+        if (!ba_config.HasConstantCamIntrinsics(camera_id)) {
+          if (const auto it = cameras.find(camera_id); it != cameras.end()) {
+            priors.camera_priors.emplace(camera_id, it->second);
+          }
+        }
+      }
+    }
+    auto bundle_adjuster = CreateDefaultBundleAdjuster(
+        ba_options, ba_config, *reconstruction_, priors);
     const auto summary = bundle_adjuster->Solve();
 
     report.num_adjusted_observations = summary->num_residuals / 2;
@@ -1145,11 +1158,22 @@ bool IncrementalMapper::AdjustGlobalBundle(
     }
   }
 
-  std::unique_ptr<BundleAdjuster> bundle_adjuster =
-      CreateDefaultBundleAdjuster(custom_ba_options,
-                                  ba_config,
-                                  *reconstruction_,
-                                  {database_cache_->PosePriors()});
+  BundleAdjustmentPriors priors;
+  priors.pose_priors = database_cache_->PosePriors();
+  if (custom_ba_options.refine_focal_length &&
+      custom_ba_options.camera_prior.focal_length_stddev > 0) {
+    const auto& cameras = database_cache_->Cameras();
+    priors.camera_priors.reserve(reconstruction_->NumCameras());
+    for (const auto& [camera_id, _] : reconstruction_->Cameras()) {
+      if (!ba_config.HasConstantCamIntrinsics(camera_id)) {
+        if (const auto it = cameras.find(camera_id); it != cameras.end()) {
+          priors.camera_priors.emplace(camera_id, it->second);
+        }
+      }
+    }
+  }
+  std::unique_ptr<BundleAdjuster> bundle_adjuster = CreateDefaultBundleAdjuster(
+      custom_ba_options, ba_config, *reconstruction_, priors);
 
   // Optimize the redundant 3D points with all other parameters fixed.
   if (!is_small_reconstruction && options.ba_global_ignore_redundant_points3D) {
