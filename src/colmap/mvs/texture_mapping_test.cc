@@ -637,6 +637,51 @@ TEST(MeshTextureMapping, GlobalColorCorrectionNoSeams) {
   }
 }
 
+TEST(MeshTextureMapping, CorrectsSharedTexelOnce) {
+  PlyMesh mesh;
+  mesh.vertices = {PlyMeshVertex(0, 0, 0),
+                   PlyMeshVertex(1, 0, 0),
+                   PlyMeshVertex(0, 1, 0),
+                   PlyMeshVertex(0, 0, 1),
+                   PlyMeshVertex(0.5f, 0.5f, 0)};
+  mesh.faces = {
+      PlyMeshFace(0, 1, 4), PlyMeshFace(0, 4, 2), PlyMeshFace(1, 0, 3)};
+
+  const float K[9] = {64, 0, 32, 0, 64, 32, 0, 0, 1};
+  const float R_front[9] = {1, 0, 0, 0, -1, 0, 0, 0, -1};
+  const float R_side[9] = {1, 0, 0, 0, 0, 1, 0, -1, 0};
+  const float T_front[3] = {-0.5f, 0.5f, 5};
+  const float T_side[3] = {-0.5f, -0.5f, 5};
+  Image front("front.png", 64, 64, K, R_front, T_front);
+  Image side("side.png", 64, 64, K, R_side, T_side);
+  Bitmap front_bitmap(64, 64, /*as_rgb=*/true);
+  Bitmap side_bitmap(64, 64, /*as_rgb=*/true);
+  front_bitmap.Fill(BitmapColor<uint8_t>(30, 100, 200));
+  side_bitmap.Fill(BitmapColor<uint8_t>(210, 60, 80));
+  front.SetBitmap(std::move(front_bitmap));
+  side.SetBitmap(std::move(side_bitmap));
+
+  MeshTextureMappingOptions options;
+  options.min_cos_normal_angle = 0.5;
+  options.view_selection_smoothing_iterations = 0;
+  options.inpaint_radius = 0;
+  options.num_threads = 1;
+  options.apply_color_correction = true;
+  options.color_correction_regularization = 2;
+  const auto result = MeshTextureMapping(mesh, {front, side}, options);
+  ASSERT_EQ(result.face_view_ids, (std::vector<int>{0, 0, 1}));
+  ASSERT_EQ(result.face_uvs.size(), 18);
+
+  // Both front triangles touch this texel. Adding two offsets raises red to 78.
+  const int x =
+      (result.face_uvs[0] + result.face_uvs[4]) / 2 * result.atlas_width;
+  const int y =
+      (1 - (result.face_uvs[1] + result.face_uvs[5]) / 2) * result.atlas_height;
+  const auto pixel = result.texture_atlas.GetPixel(x, y);
+  ASSERT_TRUE(pixel);
+  EXPECT_NEAR(pixel->r, 52, 4);
+}
+
 TEST(MeshTextureMapping, PyramidMultiFace) {
   const PlyMesh mesh = MakePyramidMesh();
   std::vector<Image> images;
