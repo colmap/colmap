@@ -2,6 +2,8 @@
 
 import weakref
 
+import pytest
+
 import pycolmap
 
 
@@ -69,3 +71,28 @@ def test_find_image_with_name_keeps_cache_alive() -> None:
     del cache
     assert cache_ref() is not None
     assert image.name == "a.jpg"
+
+
+def test_database_cache_imu_data() -> None:
+    cache = pycolmap.DatabaseCache()
+    assert cache.num_imu_data() == 0
+    imu_data = pycolmap.ImuData()
+    imu_data.rig_id = 1
+    imu_data.time_offset = 0.0125
+    imu_data.frame_timestamps = {1: 0, 2: 33333333}
+    imu_data.measurements.insert(
+        [
+            pycolmap.ImuMeasurement(0, [0.0, 0.0, 0.1], [0.0, 0.0, 9.81]),
+            pycolmap.ImuMeasurement(1000000, [0.0, 0.0, 0.1], [0.0, 0.0, 9.81]),
+        ]
+    )
+    cache.add_imu_data(imu_data)
+    assert cache.num_imu_data() == 1
+    cached = cache.imu_data[0]
+    assert cached.rig_id == 1
+    assert cached.time_offset == 0.0125
+    assert cached.frame_timestamps == {1: 0, 2: 33333333}
+    assert len(cached.measurements) == 2
+    # One IMU per rig.
+    with pytest.raises(ValueError):
+        cache.add_imu_data(imu_data)

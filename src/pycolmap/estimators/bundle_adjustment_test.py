@@ -175,6 +175,17 @@ def test_ba_options_min_track_length_readwrite() -> None:
     assert options.min_track_length == 5
 
 
+def test_ba_options_imu() -> None:
+    options = pycolmap.BundleAdjustmentOptions()
+    assert options.imu.weight == 1.0
+    assert options.imu.refine_gravity
+    assert not options.imu.refine_imu_from_rig_rotation
+    options.imu.weight = 0.0
+    assert not options.check()
+    reintegration = options.ceres.imu_reintegration
+    assert reintegration.reintegrate_angle_norm_thres > 0
+
+
 def test_ba_options_print_summary_readwrite() -> None:
     options = pycolmap.BundleAdjustmentOptions()
     original = options.print_summary
