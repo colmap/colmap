@@ -1667,6 +1667,191 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
   expect_invalid({1, 2}, {shared_point3D_id}, drop_track_el);
   expect_invalid({1, 2}, {}, drop_track_el);
   expect_invalid({1, 2, 3}, {}, drop_track_el);
+
+  // Corrupted or non-finite camera parameters must be rejected before indexing.
+  expect_invalid({1, 2}, {}, [](Reconstruction& copy) {
+    copy.Camera(copy.Image(1).CameraId()).params.resize(1);
+  });
+  expect_invalid({1, 2}, {}, [](Reconstruction& copy) {
+    copy.Camera(copy.Image(1).CameraId()).params[0] =
+        std::numeric_limits<double>::quiet_NaN();
+  });
+}
+
+TEST(DefaultBundleAdjuster, BoundCameraParams) {
+  auto make_scene = [](const CameraModelId model_id,
+                       const std::vector<double>& camera_params) {
+    Reconstruction reconstruction;
+    SyntheticDatasetOptions synth_options;
+    synth_options.num_rigs = 1;
+    synth_options.num_cameras_per_rig = 1;
+    synth_options.num_frames_per_rig = 5;
+    synth_options.num_points3D = 80;
+    synth_options.camera_model_id = model_id;
+    synth_options.camera_width = 1600;
+    synth_options.camera_height = 1200;
+    synth_options.camera_params = camera_params;
+    SynthesizeDataset(synth_options, &reconstruction);
+    SyntheticNoiseOptions noise_options;
+    noise_options.point2D_stddev = 2.0;
+    SynthesizeNoise(noise_options, &reconstruction);
+
+    BundleAdjustmentConfig config;
+    for (const image_t image_id : reconstruction.RegImageIds()) {
+      config.AddImage(image_id);
+    }
+    return std::pair(std::move(reconstruction), std::move(config));
+  };
+
+  // Both refine_principal_point = false (SubsetManifold + bounds) and true.
+  for (const bool refine_principal_point : {false, true}) {
+    auto [reconstruction, config] =
+        make_scene(SimpleRadialCameraModel::model_id, {1000, 800, 600, 0.05});
+    Camera& camera = reconstruction.Camera(1);
+    // Start outside the tight bounds to verify pre-solve clamping as well.
+    camera.params[0] = 2000.0;
+    camera.params[3] = 0.5;
+    if (refine_principal_point) {
+      camera.params[1] = 2000.0;
+    }
+
+    BundleAdjustmentOptions options;
+    options.print_summary = false;
+    options.refine_principal_point = refine_principal_point;
+    options.camera_bounds.enabled = true;
+    options.camera_bounds.min_focal_length_ratio = 0.5;
+    options.camera_bounds.max_focal_length_ratio = 0.7;
+    options.camera_bounds.max_extra_param = 0.02;
+
+    auto adjuster =
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+    ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+
+    const CameraParamBounds bounds =
+        camera.ParamsBounds(options.camera_bounds.min_focal_length_ratio,
+                            options.camera_bounds.max_focal_length_ratio,
+                            options.camera_bounds.max_extra_param);
+    EXPECT_GE(camera.params[0], bounds.lower[0]);
+    EXPECT_LE(camera.params[0], bounds.upper[0]);
+    EXPECT_GE(camera.params[3], bounds.lower[3]);
+    EXPECT_LE(camera.params[3], bounds.upper[3]);
+    if (refine_principal_point) {
+      EXPECT_GE(camera.params[1], bounds.lower[1]);
+      EXPECT_LE(camera.params[1], bounds.upper[1]);
+      EXPECT_GE(camera.params[2], bounds.lower[2]);
+      EXPECT_LE(camera.params[2], bounds.upper[2]);
+    } else {
+      EXPECT_DOUBLE_EQ(camera.params[1], 800.0);
+      EXPECT_DOUBLE_EQ(camera.params[2], 600.0);
+    }
+  }
+
+  // Degenerate bound interval (max_extra_param == 0): must clamp k1 to 0 and
+  // hold it constant rather than leaving it unconstrained.
+  {
+    auto [reconstruction, config] =
+        make_scene(SimpleRadialCameraModel::model_id, {1000, 800, 600, 0.25});
+    Camera& camera = reconstruction.Camera(1);
+    camera.params[3] = 0.1;
+
+    BundleAdjustmentOptions options;
+    options.print_summary = false;
+    options.camera_bounds.enabled = true;
+    options.camera_bounds.max_extra_param = 0.0;
+
+    auto adjuster =
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+    ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+    EXPECT_DOUBLE_EQ(camera.params[3], 0.0);
+  }
+
+  // Constant cameras are neither clamped nor bounded.
+  {
+    auto [reconstruction, config] =
+        make_scene(SimpleRadialCameraModel::model_id, {1000, 800, 600, 0.0});
+    Camera& camera = reconstruction.Camera(1);
+    camera.params[3] = 0.5;
+    config.SetConstantCamIntrinsics(1);
+
+    BundleAdjustmentOptions options;
+    options.print_summary = false;
+    options.camera_bounds.enabled = true;
+    options.camera_bounds.max_extra_param = 0.01;
+
+    auto adjuster =
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+    ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+    EXPECT_DOUBLE_EQ(camera.params[3], 0.5);
+  }
+
+  // EUCM: valid bounds keep alpha in [0, min(1, m)] and beta in
+  // [max(1e-6, 1 - m), 1 + m], allowing beta > 1 and singleton pinhole bounds
+  // at max_extra_param == 0.
+  {
+    auto [reconstruction, config] =
+        make_scene(EUCMCameraModel::model_id, {500, 500, 800, 600, 0.5, 1.3});
+    Camera& camera = reconstruction.Camera(1);
+    camera.params[4] = -0.5;
+    camera.params[5] = -0.5;
+
+    BundleAdjustmentOptions options;
+    options.print_summary = false;
+    options.camera_bounds.enabled = true;
+
+    auto adjuster =
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+    ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+    EXPECT_GE(camera.params[4], 0.0);
+    EXPECT_LE(camera.params[4], 1.0);
+    EXPECT_GE(camera.params[5], 1e-6);
+    EXPECT_LE(camera.params[5], 2.0);
+    EXPECT_GT(camera.params[5], 1.0);
+    EXPECT_FALSE(
+        camera.HasBogusParams(options.camera_bounds.min_focal_length_ratio,
+                              options.camera_bounds.max_focal_length_ratio,
+                              options.camera_bounds.max_extra_param));
+
+    // max_extra_param == 0 pins EUCM to the pinhole neutral point (0, 1).
+    options.camera_bounds.max_extra_param = 0.0;
+    auto pinned_adjuster =
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+    ASSERT_TRUE(pinned_adjuster->Solve()->IsSolutionUsable());
+    EXPECT_DOUBLE_EQ(camera.params[4], 0.0);
+    EXPECT_DOUBLE_EQ(camera.params[5], 1.0);
+
+    // Zero-sized perspective camera has infeasible focal bounds and fails
+    // loudly without mutating camera parameters, even when focal length is
+    // held constant.
+    options.camera_bounds.max_extra_param = kDefaultMaxExtraParam;
+    camera.width = 0;
+    camera.height = 0;
+    camera.params[4] = -0.5;
+    const std::vector<double> params_before_throw = camera.params;
+    EXPECT_THROW(
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction),
+        std::invalid_argument);
+    EXPECT_EQ(camera.params, params_before_throw);
+    options.refine_focal_length = false;
+    EXPECT_THROW(
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction),
+        std::invalid_argument);
+    EXPECT_EQ(camera.params, params_before_throw);
+  }
+
+  // SKEWED_PINHOLE: pixel-scale skew must not be clamped to [-1, 1] px.
+  {
+    auto [reconstruction, config] = make_scene(
+        SkewedPinholeCameraModel::model_id, {1000, 1000, 800, 600, 50.0});
+
+    BundleAdjustmentOptions options;
+    options.print_summary = false;
+    options.camera_bounds.enabled = true;
+
+    auto adjuster =
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+    ASSERT_TRUE(adjuster->Solve()->IsSolutionUsable());
+    EXPECT_NEAR(reconstruction.Camera(1).params[4], 50.0, 5.0);
+  }
 }
 
 }  // namespace
