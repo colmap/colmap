@@ -240,7 +240,7 @@ Eigen::Matrix3d EstimateManhattanWorldFrame(
           (world_from_cam_rotation * vertical_axis_in_cam).normalized();
       // Make sure axis points downwards in the image, assuming that the image
       // was taken in upright orientation.
-      if (vertical_axis_in_world.dot(Eigen::Vector3d(0, 1, 0)) < 0) {
+      if (vertical_axis_in_cam.y() < 0) {
         vertical_axis_in_world = -vertical_axis_in_world;
       }
       downward_axes.push_back(vertical_axis_in_world);

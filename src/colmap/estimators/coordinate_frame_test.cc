@@ -217,7 +217,7 @@ TEST(EstimateManhattanWorldFrame, Synthetic) {
   // dot product.
   EXPECT_LT(std::abs(std::abs(frame.col(0).dot(expected_rightward)) - 1), 1e-3);
   // Gravity direction (col 1) must align with the rotated Y axis.
-  // The sign is deterministic (flipped to match +Y in the implementation).
+  // The sign is determined by the downward direction in the upright images.
   EXPECT_LT(std::abs(frame.col(1).dot(expected_downward) - 1), 1e-3);
   // Forward direction (col 2) must align with the rotated Z axis.
   EXPECT_LT(std::abs(std::abs(frame.col(2).dot(expected_forward)) - 1), 1e-3);
@@ -229,6 +229,33 @@ TEST(EstimateManhattanWorldFrame, Synthetic) {
   EXPECT_NEAR(std::abs(frame.col(0).dot(frame.col(1))), 0.0, 1e-6);
   EXPECT_NEAR(std::abs(frame.col(0).dot(frame.col(2))), 0.0, 1e-6);
   EXPECT_NEAR(std::abs(frame.col(1).dot(frame.col(2))), 0.0, 1e-6);
+}
+
+TEST(EstimateManhattanWorldFrame, RotatedWorldCoordinates) {
+  const auto scene = CreateManhattanScene();
+  const auto test_dir = CreateTestDir();
+  Reconstruction reconstruction;
+  ASSERT_NO_FATAL_FAILURE(RenderLineImages(reconstruction, scene, test_dir));
+
+  // Changing the reconstruction's world frame leaves the images unchanged.
+  // Its downward direction must rotate with the poses, even when it points
+  // against the new world's Y axis.
+  for (const double angle_deg : {0.0, 90.0, 180.0}) {
+    SCOPED_TRACE(angle_deg);
+    const Eigen::Quaterniond new_from_old_world(
+        Eigen::AngleAxisd(DegToRad(angle_deg), Eigen::Vector3d::UnitZ()));
+    Reconstruction rotated_reconstruction = reconstruction;
+    rotated_reconstruction.Transform(
+        Sim3d(1.0, new_from_old_world, Eigen::Vector3d::Zero()));
+    const Eigen::Vector3d expected_downward =
+        new_from_old_world * scene.manhattan_from_world.col(1);
+    SetPRNGSeed(kDefaultPRNGSeed);
+    const Eigen::Matrix3d frame =
+        EstimateManhattanWorldFrame(ManhattanWorldFrameEstimationOptions(),
+                                    rotated_reconstruction,
+                                    test_dir);
+    EXPECT_GT(frame.col(1).dot(expected_downward), 1 - 1e-3);
+  }
 }
 
 TEST(EstimateManhattanWorldFrame, ParallelHorizontalLines) {
