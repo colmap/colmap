@@ -453,9 +453,11 @@ void BindIncrementalMapperOptions(py::module& m) {
                      &Opts::max_extra_param,
                      "The threshold used to filter and ignore images with "
                      "degenerate intrinsics.")
-      .def_readwrite("filter_max_reproj_error",
-                     &Opts::filter_max_reproj_error,
-                     "Maximum reprojection error in pixels for observations.")
+      .def_readwrite(
+          "filter_max_reproj_error",
+          &Opts::filter_max_reproj_error,
+          "Maximum reprojection error for observations (scaled by each "
+          "image's keypoint scale).")
       .def_readwrite(
           "filter_min_tri_angle",
           &Opts::filter_min_tri_angle,

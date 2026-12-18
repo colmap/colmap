@@ -321,7 +321,6 @@ void GlobalMapper::EstablishTracks(const GlobalMapperOptions& options) {
 
 bool GlobalMapper::GlobalPositioning(const GlobalPositionerOptions& options,
                                      double max_angular_reproj_error_deg,
-                                     double max_normalized_reproj_error,
                                      double min_tri_angle_deg) {
   if (!RunGlobalPositioning(options, *pose_graph_, *reconstruction_)) {
     return false;
@@ -367,9 +366,11 @@ bool GlobalMapper::GlobalPositioning(const GlobalPositionerOptions& options,
   // Filter tracks based on triangulation angle and reprojection error
   obs_manager.FilterPoints3DWithSmallTriangulationAngle(
       min_tri_angle_deg, reconstruction_->Point3DIds());
-  // Set the threshold to be larger to avoid removing too many tracks
+  // Set a loose normalized threshold to filter gross outliers without removing
+  // too many tracks before bundle adjustment.
+  constexpr double kMaxNormalizedReprojError = 0.1;
   obs_manager.FilterPoints3DWithLargeReprojectionError(
-      10 * max_normalized_reproj_error,
+      kMaxNormalizedReprojError,
       reconstruction_->Point3DIds(),
       ReprojectionErrorType::NORMALIZED);
 
@@ -383,12 +384,14 @@ bool GlobalMapper::GlobalPositioning(const GlobalPositionerOptions& options,
 
 bool GlobalMapper::IterativeBundleAdjustment(
     const BundleAdjustmentOptions& options,
-    double max_normalized_reproj_error,
+    double max_reproj_error,
     double min_tri_angle_deg,
     int num_iterations,
     bool skip_fixed_rotation_stage,
     bool skip_joint_optimization_stage,
     const std::function<bool()>& on_progress) {
+  ObservationManager obs_manager(
+      *reconstruction_, nullptr, database_cache_->ImageKeypointScales());
   for (int ite = 0; ite < num_iterations; ite++) {
     // Optional fixed-rotation stage: optimize positions only
     if (!skip_fixed_rotation_stage) {
@@ -423,9 +426,9 @@ bool GlobalMapper::IterativeBundleAdjustment(
     reconstruction_->Normalize();
 
     // Report progress for this refinement iteration and stop early if
-    // requested. The filter passes above leave point3D.error in normalized
-    // units, so recompute it in pixels first to keep intermediate
-    // visualizations consistent with the final reconstruction.
+    // requested. Recompute point3D.error in pixels first because
+    // GlobalPositioning leaves non-pixel errors and BA updates poses/points
+    // without updating point3D.error.
     if (on_progress) {
       reconstruction_->UpdatePoint3DErrors();
       if (on_progress()) {
@@ -439,15 +442,14 @@ bool GlobalMapper::IterativeBundleAdjustment(
     // adjustment right away. Instead, use a more strict criteria to filter
     LOG(INFO) << "Filtering tracks by reprojection ...";
 
-    ObservationManager obs_manager(*reconstruction_);
     bool status = true;
     size_t filtered_num = 0;
     while (status && ite < num_iterations) {
       double scaling = std::max(3 - ite, 1);
       filtered_num += obs_manager.FilterPoints3DWithLargeReprojectionError(
-          scaling * max_normalized_reproj_error,
+          scaling * max_reproj_error,
           reconstruction_->Point3DIds(),
-          ReprojectionErrorType::NORMALIZED);
+          ReprojectionErrorType::PIXEL);
 
       if (filtered_num > 1e-3 * reconstruction_->NumPoints3D()) {
         status = false;
@@ -463,15 +465,12 @@ bool GlobalMapper::IterativeBundleAdjustment(
 
   // Filter tracks based on the estimation
   LOG(INFO) << "Filtering tracks by reprojection ...";
-  {
-    ObservationManager obs_manager(*reconstruction_);
-    obs_manager.FilterPoints3DWithLargeReprojectionError(
-        max_normalized_reproj_error,
-        reconstruction_->Point3DIds(),
-        ReprojectionErrorType::NORMALIZED);
-    obs_manager.FilterPoints3DWithSmallTriangulationAngle(
-        min_tri_angle_deg, reconstruction_->Point3DIds());
-  }
+  obs_manager.FilterPoints3DWithLargeReprojectionError(
+      max_reproj_error,
+      reconstruction_->Point3DIds(),
+      ReprojectionErrorType::PIXEL);
+  obs_manager.FilterPoints3DWithSmallTriangulationAngle(
+      min_tri_angle_deg, reconstruction_->Point3DIds());
 
   return true;
 }
@@ -479,7 +478,7 @@ bool GlobalMapper::IterativeBundleAdjustment(
 bool GlobalMapper::IterativeRetriangulateAndRefine(
     const IncrementalTriangulator::Options& options,
     const BundleAdjustmentOptions& ba_options,
-    double max_normalized_reproj_error,
+    double max_reproj_error,
     double min_tri_angle_deg) {
   // Delete all existing 3D points and re-establish 2D-3D correspondences.
   reconstruction_->DeleteAllPoints2DAndPoints3D();
@@ -496,6 +495,7 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
   // Iterative global refinement.
   IncrementalMapper::Options mapper_options;
   mapper_options.random_seed = options.random_seed;
+  mapper_options.filter_max_reproj_error = max_reproj_error;
   mapper.IterativeGlobalRefinement(
       /*max_num_refinements=*/5,
       /*max_refinement_change=*/0.0005,
@@ -507,20 +507,21 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
   mapper.EndReconstruction(/*discard=*/false);
 
   // Final filtering and bundle adjustment.
-  ObservationManager obs_manager(*reconstruction_);
+  ObservationManager obs_manager(
+      *reconstruction_, nullptr, database_cache_->ImageKeypointScales());
   obs_manager.FilterPoints3DWithLargeReprojectionError(
-      max_normalized_reproj_error,
+      max_reproj_error,
       reconstruction_->Point3DIds(),
-      ReprojectionErrorType::NORMALIZED);
+      ReprojectionErrorType::PIXEL);
 
   if (!RunBundleAdjustment(ba_options, *reconstruction_)) {
     return false;
   }
 
   obs_manager.FilterPoints3DWithLargeReprojectionError(
-      max_normalized_reproj_error,
+      max_reproj_error,
       reconstruction_->Point3DIds(),
-      ReprojectionErrorType::NORMALIZED);
+      ReprojectionErrorType::PIXEL);
 
   if (!RunBundleAdjustment(ba_options, *reconstruction_)) {
     return false;
@@ -532,9 +533,9 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
   reconstruction_->Normalize();
 
   obs_manager.FilterPoints3DWithLargeReprojectionError(
-      max_normalized_reproj_error,
+      max_reproj_error,
       reconstruction_->Point3DIds(),
-      ReprojectionErrorType::NORMALIZED);
+      ReprojectionErrorType::PIXEL);
   obs_manager.FilterPoints3DWithSmallTriangulationAngle(
       min_tri_angle_deg, reconstruction_->Point3DIds());
 
@@ -552,10 +553,9 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
   }
 
   // Reports the current reconstruction and returns whether a stop was
-  // requested. Point errors are recomputed in pixels before reporting because
-  // the preceding filter passes leave point3D.error in normalized units, which
-  // would otherwise make intermediate visualizations inconsistent with the
-  // final reconstruction.
+  // requested. Recompute point3D.error in pixels first because
+  // GlobalPositioning filters with non-pixel errors and BA updates poses and
+  // points without updating point3D.error.
   const auto report_and_check_stop = [&]() {
     if (!on_progress) {
       return false;
@@ -593,7 +593,6 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     run_timer.Start();
     if (!GlobalPositioning(options.GlobalPositioning(),
                            options.max_angular_reproj_error_deg,
-                           options.max_normalized_reproj_error,
                            options.min_tri_angle_deg)) {
       return false;
     }
@@ -613,7 +612,7 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     Timer run_timer;
     run_timer.Start();
     if (!IterativeBundleAdjustment(options.BundleAdjustment(),
-                                   options.max_normalized_reproj_error,
+                                   options.max_reproj_error,
                                    options.min_tri_angle_deg,
                                    options.ba_num_iterations,
                                    options.ba_skip_fixed_rotation_stage,
@@ -632,7 +631,7 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     run_timer.Start();
     if (!IterativeRetriangulateAndRefine(options.Retriangulation(),
                                          options.BundleAdjustment(),
-                                         options.max_normalized_reproj_error,
+                                         options.max_reproj_error,
                                          options.min_tri_angle_deg)) {
       return false;
     }
@@ -645,9 +644,9 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     }
   }
 
-  // Filter passes here use NORMALIZED/ANGULAR error, so point3D.error is
-  // left in non-pixel units. Recompute in pixels for consistent reporting
-  // in model_analyzer.
+  // GlobalPositioning uses ANGULAR/NORMALIZED error and BA updates poses and
+  // points without updating point3D.error. Recompute in pixels for consistent
+  // reporting in model_analyzer.
   reconstruction_->UpdatePoint3DErrors();
 
   return true;

@@ -32,14 +32,18 @@ class ObservationManager {
     size_t num_total_corrs = 0;
   };
 
-  explicit ObservationManager(class Reconstruction& reconstruction,
-                              std::shared_ptr<const CorrespondenceGraph>
-                                  correspondence_graph = nullptr);
+  explicit ObservationManager(
+      class Reconstruction& reconstruction,
+      std::shared_ptr<const CorrespondenceGraph> correspondence_graph = nullptr,
+      FlatHashMap<image_t, double> keypoint_scales = {});
 
   inline const class Reconstruction& Reconstruction() const;
   inline class Reconstruction& Reconstruction();
 
   inline const FlatHashMap<image_pair_t, ImagePairStat>& ImagePairs() const;
+
+  inline const FlatHashMap<image_t, double>& KeypointScales() const;
+  inline double KeypointScale(image_t image_id) const;
 
   // Add image stats for streaming/online SfM, so that the image can be
   // registered and triangulated without rebuilding the ObservationManager.
@@ -109,9 +113,11 @@ class ObservationManager {
 
   // Filter observations with large reprojection error.
   //
-  // @param max_error       Maximum error threshold. For PIXEL and NORMALIZED,
-  //                        this is the reprojection error. For ANGULAR, this
-  //                        is the angular error in degrees.
+  // @param max_error       Maximum error threshold. For PIXEL, multiplied by
+  //                        per-image keypoint_scales if provided (defaulting to
+  //                        1.0 if absent). For NORMALIZED, this is the
+  //                        normalized reprojection error. For ANGULAR, this is
+  //                        the angular error in degrees.
   // @param point3D_ids     The points to be filtered.
   // @param error_type      Type of error metric to use.
   //
@@ -214,6 +220,9 @@ class ObservationManager {
 
   class Reconstruction& reconstruction_;
   const std::shared_ptr<const CorrespondenceGraph> correspondence_graph_;
+  // Optional per-image keypoint scales in pixels that multiply PIXEL
+  // reprojection error thresholds (empty means unscaled 1.0 for all images).
+  const FlatHashMap<image_t, double> keypoint_scales_;
   // These stat maps are fully populated at construction and only their values
   // are mutated thereafter (no key insert/erase during mapping), so a flat map
   // is safe and faster.
@@ -236,6 +245,18 @@ class Reconstruction& ObservationManager::Reconstruction() {
 const FlatHashMap<image_pair_t, ObservationManager::ImagePairStat>&
 ObservationManager::ImagePairs() const {
   return image_pair_stats_;
+}
+
+const FlatHashMap<image_t, double>& ObservationManager::KeypointScales() const {
+  return keypoint_scales_;
+}
+
+double ObservationManager::KeypointScale(const image_t image_id) const {
+  if (keypoint_scales_.empty()) {
+    return 1.0;
+  }
+  const auto it = keypoint_scales_.find(image_id);
+  return it != keypoint_scales_.end() ? it->second : 1.0;
 }
 
 point2D_t ObservationManager::NumObservations(const image_t image_id) const {

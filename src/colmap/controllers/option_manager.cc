@@ -1082,8 +1082,8 @@ void OptionManager::AddGlobalMapperOptions() {
   // Threshold options.
   AddDefaultOption("GlobalMapper.max_angular_reproj_error_deg",
                    &global_mapper->mapper.max_angular_reproj_error_deg);
-  AddDefaultOption("GlobalMapper.max_normalized_reproj_error",
-                   &global_mapper->mapper.max_normalized_reproj_error);
+  AddDefaultOption("GlobalMapper.max_reproj_error",
+                   &global_mapper->mapper.max_reproj_error);
   AddDefaultOption("GlobalMapper.min_tri_angle_deg",
                    &global_mapper->mapper.min_tri_angle_deg);
 }

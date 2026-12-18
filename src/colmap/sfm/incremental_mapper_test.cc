@@ -654,5 +654,50 @@ TEST_F(IncrementalMapperTest, RegStatsResetBetweenReconstructions) {
   mapper_->EndReconstruction(/*discard=*/false);
 }
 
+TEST(IncrementalMapper, FilterPointsRespectsDatabaseKeypointScales) {
+  auto run_filter = [](float keypoint_scale) {
+    auto database = Database::Open(kInMemorySqliteDatabasePath);
+    Reconstruction reconstruction;
+    SyntheticDatasetOptions synthetic_options;
+    synthetic_options.num_rigs = 1;
+    synthetic_options.num_cameras_per_rig = 1;
+    synthetic_options.num_frames_per_rig = 4;
+    synthetic_options.num_points3D = 1;
+    SynthesizeDataset(synthetic_options, &reconstruction, database.get());
+
+    const point3D_t point3D_id = reconstruction.Points3D().begin()->first;
+    const TrackElement target_el =
+        reconstruction.Point3D(point3D_id).track.Element(0);
+    // Perturb one observation by 5px: between k=2.0 (unit scale) and
+    // k*4.0=8.0 (scale=4.0).
+    for (const auto& [image_id, image] : reconstruction.Images()) {
+      FeatureKeypoints keypoints = database->ReadKeypoints(image_id);
+      for (auto& kp : keypoints) {
+        kp.a11 = keypoint_scale;
+        kp.a12 = 0.0f;
+        kp.a21 = 0.0f;
+        kp.a22 = keypoint_scale;
+      }
+      database->UpdateKeypoints(image_id, keypoints);
+    }
+    reconstruction.Image(target_el.image_id)
+        .Point2D(target_el.point2D_idx)
+        .xy.x() += 5.0;
+
+    auto cache = DatabaseCache::Create(*database, DatabaseCache::Options());
+    auto recon_ptr = std::make_shared<Reconstruction>(reconstruction);
+    IncrementalMapper mapper(cache);
+    mapper.BeginReconstruction(recon_ptr);
+    IncrementalMapper::Options options;
+    options.filter_min_tri_angle = 0.0;
+    const size_t num_filtered = mapper.FilterPoints(options);
+    mapper.EndReconstruction(/*discard=*/false);
+    return num_filtered;
+  };
+
+  EXPECT_EQ(run_filter(/*keypoint_scale=*/1.0f), 1);
+  EXPECT_EQ(run_filter(/*keypoint_scale=*/4.0f), 0);
+}
+
 }  // namespace
 }  // namespace colmap

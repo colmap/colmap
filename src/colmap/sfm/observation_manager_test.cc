@@ -5,6 +5,7 @@
 #include "colmap/math/random_eigen.h"
 #include "colmap/util/hash_containers.h"
 
+#include <limits>
 #include <memory>
 #include <stdexcept>
 
@@ -182,6 +183,71 @@ TEST(ObservationManager, FilterPoints3DWithLargeReprojectionErrorTypes) {
   EXPECT_EQ(obs_manager.FilterPoints3DWithLargeReprojectionError(
                 0.5, {id3}, ReprojectionErrorType::ANGULAR),
             2);
+}
+
+TEST(ObservationManager, FilterPoints3DWithKeypointScales) {
+  Reconstruction reconstruction;
+  const camera_t kCameraId = 1;
+  Camera camera = Camera::CreateFromModelId(
+      kCameraId, CameraModelId::kPinhole, 100, 100, 100);
+  reconstruction.AddCameraWithTrivialRig(camera);
+
+  Frame frame;
+  frame.SetFrameId(1);
+  frame.SetRigId(kCameraId);
+  frame.SetRigFromWorld(Rigid3d());
+  for (image_t image_id = 1; image_id <= 3; ++image_id) {
+    frame.AddDataId(data_t(camera.SensorId(), image_id));
+  }
+  reconstruction.AddFrame(frame);
+
+  for (image_t image_id = 1; image_id <= 3; ++image_id) {
+    Image image;
+    image.SetImageId(image_id);
+    image.SetCameraId(kCameraId);
+    image.SetFrameId(1);
+    image.SetPoints2D({Eigen::Vector2d(50, 50)});
+    reconstruction.AddImage(image);
+  }
+
+  // Point (0.06, 0, 2) projects to (53, 50), giving 3px pixel error in all 3.
+  const point3D_t point3D_id =
+      reconstruction.AddPoint3D(Eigen::Vector3d(0.06, 0, 2), Track());
+  for (image_t image_id = 1; image_id <= 3; ++image_id) {
+    reconstruction.AddObservation(point3D_id, TrackElement(image_id, 0));
+  }
+
+  // With max_error=2.0: images 1 and 3 have scale=2.0 (threshold 4px -> kept),
+  // image 2 is absent (defaults to scale=1.0, threshold 2px -> filtered).
+  const FlatHashMap<image_t, double> scales = {{1, 2.0}, {3, 2.0}};
+  ObservationManager obs_manager(reconstruction, nullptr, scales);
+  EXPECT_EQ(obs_manager.KeypointScales(), scales);
+  EXPECT_DOUBLE_EQ(obs_manager.KeypointScale(1), 2.0);
+  EXPECT_DOUBLE_EQ(obs_manager.KeypointScale(2), 1.0);
+  EXPECT_DOUBLE_EQ(obs_manager.KeypointScale(3), 2.0);
+  EXPECT_EQ(obs_manager.FilterAllPoints3D(2.0, /*min_tri_angle=*/0.0), 1);
+  ASSERT_TRUE(reconstruction.ExistsPoint3D(point3D_id));
+  EXPECT_EQ(reconstruction.Point3D(point3D_id).track.Length(), 2);
+  EXPECT_TRUE(reconstruction.Image(1).Point2D(0).HasPoint3D());
+  EXPECT_FALSE(reconstruction.Image(2).Point2D(0).HasPoint3D());
+  EXPECT_TRUE(reconstruction.Image(3).Point2D(0).HasPoint3D());
+  // Point3D::error remains in raw pixels (not divided by scale).
+  EXPECT_NEAR(reconstruction.Point3D(point3D_id).error, 3.0, 1e-6);
+
+  // Non-PIXEL error types are not scaled by pixel keypoint_scales.
+  // 3px at focal=100 is atan(3/100) ~= 1.72 deg -> filtered at 1.0 deg even
+  // though keypoint scale is 2.0.
+  EXPECT_EQ(obs_manager.FilterPoints3DWithLargeReprojectionError(
+                1.0, {point3D_id}, ReprojectionErrorType::ANGULAR),
+            2);
+
+  // Invalid scale entries throw upfront in constructor without mutating state.
+  for (const double bad_scale :
+       {0.0, -1.0, std::numeric_limits<double>::quiet_NaN()}) {
+    const FlatHashMap<image_t, double> bad_scales = {{1, bad_scale}};
+    EXPECT_THROW(ObservationManager(reconstruction, nullptr, bad_scales),
+                 std::invalid_argument);
+  }
 }
 
 TEST(ObservationManager, FilterPoints3DSphericalSeam) {
