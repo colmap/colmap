@@ -36,7 +36,8 @@ struct CamRayWithJac {
 // Result is sign-corrected to align with the majority of input vectors.
 //
 // @param vectors        Matrix where each column is a unit vector.
-// @param weights        Non-negative weights (uniform if empty).
+// @param weights        Non-negative weights with a positive, finite sum
+//                       (uniform if empty).
 //
 // @return               The average unit vector.
 Eigen::VectorXd AverageUnitVectors(const Eigen::MatrixXd& vectors,
@@ -96,7 +97,7 @@ Eigen::Matrix3d EulerAnglesToRotationMatrix(double rx, double ry, double rz);
 //    Journal of Guidance, Control, and Dynamics 30.4 (2007): 1193-1197.
 //
 // @param quats         The Quaternions to be averaged.
-// @param weights       Non-negative weights.
+// @param weights       Non-negative weights with a positive, finite sum.
 //
 // @return              The average Quaternion.
 Eigen::Quaterniond AverageQuaternions(
