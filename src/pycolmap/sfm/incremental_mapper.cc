@@ -108,6 +108,18 @@ void BindIncrementalPipeline(py::module& m) {
                      "Whether to bound camera parameters during bundle "
                      "adjustment using min_focal_length_ratio, "
                      "max_focal_length_ratio, and max_extra_param.")
+      .def_readwrite("ba_prior_focal_length_stddev",
+                     &Opts::ba_prior_focal_length_stddev,
+                     "Relative focal length prior standard deviation during "
+                     "bundle adjustment (0 disables the prior).")
+      .def_readwrite("ba_prior_principal_point_stddev",
+                     &Opts::ba_prior_principal_point_stddev,
+                     "Relative principal point prior standard deviation during "
+                     "bundle adjustment (0 disables the prior).")
+      .def_readwrite("ba_prior_extra_params_stddev",
+                     &Opts::ba_prior_extra_params_stddev,
+                     "Extra parameter prior standard deviation during bundle "
+                     "adjustment (0 disables the prior).")
       .def_readwrite("ba_refine_sensor_from_rig",
                      &Opts::ba_refine_sensor_from_rig,
                      "Whether to refine rig poses during the reconstruction.")
