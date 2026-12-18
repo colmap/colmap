@@ -135,8 +135,8 @@ class TinyFocalSampsonErrorCostFunctor {
   static constexpr int NUM_RESIDUALS = Eigen::Dynamic;
   static constexpr int NUM_PARAMETERS = 8;
 
-  // ceres::TinySolver-compatible autodiff wrapper for this functor. Note that
-  // it stores the functor by reference, so the wrapped functor must outlive it.
+  // Reference autodiff implementation for checking the batched Jacobian below.
+  // It stores the functor by reference, so the wrapped functor must outlive it.
   using AutoDiffFunction =
       ceres::TinySolverAutoDiffFunction<TinyFocalSampsonErrorCostFunctor,
                                         NUM_RESIDUALS,
@@ -150,20 +150,82 @@ class TinyFocalSampsonErrorCostFunctor {
 
   template <typename T>
   bool operator()(const T* const params, T* residuals) const {
-    // Build E once from the pose, then scale it into the pixel-space
-    // fundamental matrix F = diag(inv_f, inv_f, 1) * E * diag(inv_f, inv_f, 1).
-    Eigen::Matrix<T, 3, 3> F = EssentialMatrixFromPoseParams(params);
-    const T inv_f = ceres::exp(-params[7]);
-    F.template topLeftCorner<2, 2>() *= inv_f * inv_f;
-    F.template block<2, 1>(0, 2) *= inv_f;
-    F.template block<1, 2>(2, 0) *= inv_f;
+    const Eigen::Matrix<T, 3, 3> F = FundamentalFromParams(params);
     for (size_t i = 0; i < points1_.size(); ++i) {
       residuals[i] = SampsonError<T>(F, points1_[i], points2_[i]);
     }
     return true;
   }
 
+  // Differentiate the shared matrix once, then apply the analytic Sampson
+  // derivative for each observation. This avoids propagating eight Jet
+  // derivatives through every observation's scalar operations.
+  bool operator()(const double* params,
+                  double* residuals,
+                  double* jacobian) const {
+    if (jacobian == nullptr) {
+      return (*this)(params, residuals);
+    }
+
+    using Jet = ceres::Jet<double, NUM_PARAMETERS>;
+    Jet jet_params[NUM_PARAMETERS];
+    for (int i = 0; i < NUM_PARAMETERS; ++i) {
+      jet_params[i] = Jet(params[i], i);
+    }
+    const Eigen::Matrix<Jet, 3, 3> jet_F = FundamentalFromParams(jet_params);
+    Eigen::Matrix3d F;
+    Eigen::Matrix<double, 9, NUM_PARAMETERS, Eigen::RowMajor> dF;
+    for (int i = 0; i < 9; ++i) {
+      F.data()[i] = jet_F.data()[i].a;
+      dF.row(i) = jet_F.data()[i].v.transpose();
+    }
+
+    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, NUM_PARAMETERS>> J(
+        jacobian, points1_.size(), NUM_PARAMETERS);
+    for (size_t i = 0; i < points1_.size(); ++i) {
+      const Eigen::Vector3d point1 = points1_[i].homogeneous();
+      const Eigen::Vector3d point2 = points2_[i].homogeneous();
+      const Eigen::Vector3d Fpoint1 = F * point1;
+      const Eigen::Vector3d Ftpoint2 = F.transpose() * point2;
+      const double num = point2.dot(Fpoint1);
+      const Eigen::Vector4d denom(
+          Ftpoint2.x(), Ftpoint2.y(), Fpoint1.x(), Fpoint1.y());
+      const double sqrt_denom = denom.norm();
+      if (sqrt_denom == 0.0) {
+        residuals[i] = 0.0;
+        J.row(i).setZero();
+        continue;
+      }
+      residuals[i] = num / sqrt_denom;
+      const Eigen::Vector3d g1(Ftpoint2.x(), Ftpoint2.y(), 0.0);
+      const Eigen::Vector3d g2(Fpoint1.x(), Fpoint1.y(), 0.0);
+      const double inv_sqrt_denom = 1.0 / sqrt_denom;
+      // Normalize the line gradients before forming the derivative, avoiding
+      // a cubed denominator that can underflow at large focal lengths.
+      const Eigen::Matrix3d drdF =
+          inv_sqrt_denom *
+          (point2 * point1.transpose() -
+           residuals[i] * ((inv_sqrt_denom * g2) * point1.transpose() +
+                           point2 * (inv_sqrt_denom * g1).transpose()));
+      const Eigen::Matrix<double, 1, NUM_PARAMETERS> derivative =
+          Eigen::Map<const Eigen::Matrix<double, 1, 9>>(drdF.data()) * dF;
+      J.row(i) = derivative;
+    }
+    return true;
+  }
+
  private:
+  template <typename T>
+  static Eigen::Matrix<T, 3, 3> FundamentalFromParams(const T* params) {
+    // F = diag(inv_f, inv_f, 1) * E * diag(inv_f, inv_f, 1).
+    Eigen::Matrix<T, 3, 3> F = EssentialMatrixFromPoseParams(params);
+    const T inv_f = ceres::exp(-params[7]);
+    F.template topLeftCorner<2, 2>() *= inv_f * inv_f;
+    F.template block<2, 1>(0, 2) *= inv_f;
+    F.template block<1, 2>(2, 0) *= inv_f;
+    return F;
+  }
+
   const std::vector<Eigen::Vector2d>& points1_;
   const std::vector<Eigen::Vector2d>& points2_;
 };
