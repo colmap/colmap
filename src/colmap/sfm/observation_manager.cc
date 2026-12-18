@@ -364,9 +364,10 @@ size_t ObservationManager::FilterAllPoints3D(const double max_reproj_error,
 size_t ObservationManager::FilterPoints3DWithShortTracks(
     const size_t min_track_length) {
   size_t num_filtered_observations = 0;
-  const FlatHashSet<point3D_t> point3D_ids = reconstruction_.Point3DIds();
-  for (const point3D_t point3D_id : point3D_ids) {
-    const struct Point3D& point3D = reconstruction_.Point3D(point3D_id);
+  const auto& points3D = reconstruction_.Points3D();
+  for (auto it = points3D.begin(); it != points3D.end();) {
+    // Advance before deleting the current point from the node-based map.
+    const auto& [point3D_id, point3D] = *it++;
     if (point3D.track.Length() < min_track_length) {
       num_filtered_observations += point3D.track.Length();
       DeletePoint3D(point3D_id);

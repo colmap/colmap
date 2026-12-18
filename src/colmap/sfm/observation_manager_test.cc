@@ -352,6 +352,49 @@ TEST(ObservationManager, FilterPoints3DWithShortTracks) {
   EXPECT_EQ(reconstruction.NumPoints3D(), 0);
 }
 
+TEST(ObservationManager, FilterShortTracksWithCorrespondences) {
+  Reconstruction reconstruction;
+  GenerateReconstruction(3, reconstruction);
+  auto graph = std::make_shared<CorrespondenceGraph>();
+  for (image_t image_id = 1; image_id <= 3; ++image_id) {
+    graph->AddImage(image_id, 10);
+  }
+  TwoViewGeometry geometry;
+  geometry.inlier_matches = {{0, 0}, {1, 1}, {2, 2}};
+  graph->AddTwoViewGeometry(1, 2, geometry);
+  geometry.inlier_matches = {{1, 1}};
+  graph->AddTwoViewGeometry(1, 3, geometry);
+  graph->AddTwoViewGeometry(2, 3, geometry);
+  graph->Finalize();
+
+  point3D_t retained_id = kInvalidPoint3DId;
+  for (point2D_t point2D_idx = 0; point2D_idx < 3; ++point2D_idx) {
+    Track track;
+    track.AddElement(1, point2D_idx);
+    track.AddElement(2, point2D_idx);
+    if (point2D_idx == 1) {
+      track.AddElement(3, point2D_idx);
+    }
+    const point3D_t id =
+        reconstruction.AddPoint3D(Eigen::Vector3d(0, 0, 1), std::move(track));
+    if (point2D_idx == 1) {
+      retained_id = id;
+    }
+  }
+  ObservationManager obs_manager(reconstruction, graph);
+  EXPECT_EQ(obs_manager.FilterPoints3DWithShortTracks(3), 4);
+  EXPECT_EQ(reconstruction.NumPoints3D(), 1);
+  EXPECT_TRUE(reconstruction.ExistsPoint3D(retained_id));
+  EXPECT_TRUE(reconstruction.IsValid());
+  for (image_t image_id = 1; image_id <= 3; ++image_id) {
+    EXPECT_EQ(reconstruction.Image(image_id).NumPoints3D(), 1);
+    EXPECT_EQ(obs_manager.NumVisiblePoints3D(image_id), 1);
+  }
+  for (const auto& [_, pair] : obs_manager.ImagePairs()) {
+    EXPECT_EQ(pair.num_tri_corrs, 1);
+  }
+}
+
 TEST(ObservationManager, FilterObservationsWithNegativeDepth) {
   Reconstruction reconstruction;
   GenerateReconstruction(2, reconstruction);
