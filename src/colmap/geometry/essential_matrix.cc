@@ -6,6 +6,7 @@
 #include "colmap/util/logging.h"
 
 #include <array>
+#include <cstdint>
 #include <limits>
 
 namespace colmap {
@@ -55,14 +56,48 @@ void PoseFromEssentialMatrix(const Eigen::Matrix3d& E,
                                                  Rigid3d(quat1, -t),
                                                  Rigid3d(quat2, -t)}};
 
+  const std::array<Eigen::Matrix3d, 2> rotations{
+      cams2_from_cams1[0].rotation().toRotationMatrix(),
+      cams2_from_cams1[1].rotation().toRotationMatrix()};
+  std::array<size_t, 4> num_valid{};
+  std::vector<uint8_t> cheirality_masks(cam_rays1.size());
+  for (size_t i = 0; i < cam_rays1.size(); ++i) {
+    const double b2 = cam_rays2[i].dot(t);
+    uint8_t mask = 0;
+    for (size_t rotation_idx = 0; rotation_idx < rotations.size();
+         ++rotation_idx) {
+      // Use the same unscaled depths as CheckCheirality. Negating translation
+      // negates both depths, so each rotated ray serves both translation signs.
+      const Eigen::Vector3d ray1_in_cam2 =
+          rotations[rotation_idx] * cam_rays1[i];
+      const double a = -ray1_in_cam2.dot(cam_rays2[i]);
+      const double b1 = -ray1_in_cam2.dot(t);
+      const double depth1 = b1 - a * b2;
+      const double depth2 = b2 - a * b1;
+      if (depth1 > 0.0 && depth2 > 0.0) {
+        mask |= 1 << rotation_idx;
+        ++num_valid[rotation_idx];
+      } else if (depth1 < 0.0 && depth2 < 0.0) {
+        mask |= 1 << (rotation_idx + 2);
+        ++num_valid[rotation_idx + 2];
+      }
+    }
+    cheirality_masks[i] = mask;
+  }
+
+  // Preserve the last-candidate tie rule, including for empty input.
+  size_t best_idx = 0;
+  for (size_t i = 1; i < num_valid.size(); ++i) {
+    if (num_valid[i] >= num_valid[best_idx]) {
+      best_idx = i;
+    }
+  }
+  *cam2_from_cam1 = cams2_from_cams1[best_idx];
   valid_indices->clear();
-  std::vector<int> tentative_valid_indices;
-  for (size_t i = 0; i < cams2_from_cams1.size(); ++i) {
-    CheckCheirality(
-        cams2_from_cams1[i], cam_rays1, cam_rays2, &tentative_valid_indices);
-    if (tentative_valid_indices.size() >= valid_indices->size()) {
-      *cam2_from_cam1 = cams2_from_cams1[i];
-      std::swap(*valid_indices, tentative_valid_indices);
+  valid_indices->reserve(num_valid[best_idx]);
+  for (size_t i = 0; i < cheirality_masks.size(); ++i) {
+    if (cheirality_masks[i] & (1 << best_idx)) {
+      valid_indices->push_back(static_cast<int>(i));
     }
   }
 }
