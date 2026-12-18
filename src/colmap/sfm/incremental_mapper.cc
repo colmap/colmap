@@ -887,7 +887,8 @@ bool IncrementalMapper::RegisterNextStructureLessImage(const Options& options,
       }
     }
 
-    const point3D_t point3D_id = obs_manager_->AddPoint3D(tri_xyz, track);
+    const point3D_t point3D_id =
+        obs_manager_->AddPoint3D(tri_xyz, std::move(track));
     triangulator_->AddModifiedPoint3D(point3D_id);
     abs_pose_refinement_config.AddVariablePoint(point3D_id);
   }
