@@ -86,6 +86,8 @@ void BindDatabaseCache(py::module& m) {
       .def_property_readonly("images",
                              &DatabaseCache::Images,
                              py::return_value_policy::reference_internal)
+      .def_property_readonly("image_keypoint_scales",
+                             &DatabaseCache::ImageKeypointScales)
       .def_property_readonly("pose_priors", &DatabaseCache::PosePriors)
       .def_property_readonly(
           "correspondence_graph",

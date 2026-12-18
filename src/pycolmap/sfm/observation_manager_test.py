@@ -74,3 +74,21 @@ def test_observation_manager_num_correspondences(
     image_ids = list(synthetic_reconstruction.images.keys())
     count = manager.num_correspondences(image_ids[0])
     assert isinstance(count, int)
+
+
+def test_observation_manager_keypoint_scales(
+    synthetic_reconstruction: pycolmap.Reconstruction,
+) -> None:
+    image_id = next(iter(synthetic_reconstruction.images))
+    assert (
+        pycolmap.ObservationManager(
+            synthetic_reconstruction, keypoint_scales=None
+        )
+        is not None
+    )
+    assert (
+        pycolmap.ObservationManager(
+            synthetic_reconstruction, keypoint_scales={image_id: 2.0}
+        )
+        is not None
+    )

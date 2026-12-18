@@ -7,6 +7,8 @@
 #include "colmap/scene/database_sqlite.h"
 #include "colmap/scene/reconstruction.h"
 
+#include <limits>
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -492,6 +494,59 @@ TEST(DatabaseCache, CreateFromCacheWithRigImageNames) {
     EXPECT_EQ(filtered->CorrespondenceGraph()->NumMatchesBetweenAllImages(),
               expected->CorrespondenceGraph()->NumMatchesBetweenAllImages());
   }
+}
+
+TEST(DatabaseCache, ImageKeypointScales) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const Camera camera = Camera::CreateFromModelId(
+      kInvalidCameraId, SimplePinholeCameraModel::model_id, 1, 1, 1);
+  const camera_t camera_id = database->WriteCamera(camera);
+
+  Image image1;
+  image1.SetName("image1");
+  image1.SetCameraId(camera_id);
+  const image_t image_id1 = database->WriteImage(image1);
+  // 21 positive scales {1, ..., 21} -> 5th percentile is 2.0 (rank 0.05 * 20).
+  // Non-positive and non-finite scales are ignored.
+  FeatureKeypoints keypoints1;
+  keypoints1.reserve(23);
+  for (int i = 21; i >= 1; --i) {
+    keypoints1.emplace_back(
+        static_cast<float>(i), 0.0f, static_cast<float>(i), 0.0f);
+  }
+  keypoints1.emplace_back(0.0f, 0.0f, 0.0f, 0.0f);
+  FeatureKeypoint nan_keypoint(0.0f, 0.0f);
+  nan_keypoint.a11 = std::numeric_limits<float>::quiet_NaN();
+  keypoints1.push_back(nan_keypoint);
+  database->WriteKeypoints(image_id1, keypoints1);
+
+  Image image2;
+  image2.SetName("image2");
+  image2.SetCameraId(camera_id);
+  const image_t image_id2 = database->WriteImage(image2);
+  database->WriteKeypoints(image_id2,
+                           FeatureKeypoints{FeatureKeypoint(0, 0, 3.5f, 0.0f),
+                                            FeatureKeypoint(1, 0, 3.5f, 0.0f)});
+
+  Image image3;
+  image3.SetName("image3");
+  image3.SetCameraId(camera_id);
+  const image_t image_id3 = database->WriteImage(image3);
+
+  DatabaseCache::Options options;
+  options.load_all_images = true;
+  const auto cache = DatabaseCache::Create(*database, options);
+  ASSERT_EQ(cache->ImageKeypointScales().size(), 2);
+  EXPECT_DOUBLE_EQ(cache->ImageKeypointScales().at(image_id1), 2.0);
+  EXPECT_DOUBLE_EQ(cache->ImageKeypointScales().at(image_id2), 3.5);
+  EXPECT_EQ(cache->ImageKeypointScales().count(image_id3), 0);
+
+  DatabaseCache::Options filter_options;
+  filter_options.load_all_images = true;
+  filter_options.image_names = {"image1"};
+  const auto filtered = DatabaseCache::CreateFromCache(*cache, filter_options);
+  ASSERT_EQ(filtered->ImageKeypointScales().size(), 1);
+  EXPECT_DOUBLE_EQ(filtered->ImageKeypointScales().at(image_id1), 2.0);
 }
 
 }  // namespace

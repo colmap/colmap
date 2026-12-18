@@ -212,5 +212,76 @@ TEST(GlobalMapperOptions, RefineSensorFromRigPropagatesToSubOptions) {
   EXPECT_FALSE(options.BundleAdjustment().refine_sensor_from_rig);
 }
 
+TEST(GlobalMapper, KeypointScalesWireIntoBAAndRetriangulation) {
+  auto run_stage4_and_5 = [](float keypoint_scale) {
+    auto database = Database::Open(kInMemorySqliteDatabasePath);
+    Reconstruction gt_reconstruction;
+    SyntheticDatasetOptions synthetic_options;
+    synthetic_options.num_rigs = 1;
+    synthetic_options.num_cameras_per_rig = 1;
+    synthetic_options.num_frames_per_rig = 6;
+    synthetic_options.num_points3D = 20;
+    SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+
+    const point3D_t point3D_id = gt_reconstruction.Points3D().begin()->first;
+    const TrackElement target_el =
+        gt_reconstruction.Point3D(point3D_id).track.Element(0);
+    // Perturb one keypoint by 6px in both DB and reconstruction: exceeds
+    // max_reproj_error=3.0 at unit scale, but accepted at scale=4.0 (12px).
+    for (const auto& [image_id, image] : gt_reconstruction.Images()) {
+      FeatureKeypoints keypoints = database->ReadKeypoints(image_id);
+      for (auto& kp : keypoints) {
+        kp.a11 = keypoint_scale;
+        kp.a12 = 0.0f;
+        kp.a21 = 0.0f;
+        kp.a22 = keypoint_scale;
+      }
+      if (image_id == target_el.image_id) {
+        keypoints[target_el.point2D_idx].x += 6.0f;
+      }
+      database->UpdateKeypoints(image_id, keypoints);
+    }
+    gt_reconstruction.Image(target_el.image_id)
+        .Point2D(target_el.point2D_idx)
+        .xy.x() += 6.0;
+
+    auto cache = CreateDatabaseCache(*database);
+    auto reconstruction = std::make_shared<Reconstruction>(gt_reconstruction);
+    GlobalMapper mapper(cache);
+    mapper.BeginReconstruction(reconstruction);
+
+    GlobalMapperOptions options;
+    options.bundle_adjustment.refine_focal_length = false;
+    options.bundle_adjustment.refine_extra_params = false;
+    options.bundle_adjustment.refine_rig_from_world = false;
+    options.random_seed = 0;
+
+    EXPECT_TRUE(
+        mapper.IterativeBundleAdjustment(options.BundleAdjustment(),
+                                         options.max_reproj_error,
+                                         /*min_tri_angle_deg=*/0.0,
+                                         /*num_iterations=*/1,
+                                         /*skip_fixed_rotation_stage=*/true));
+    const bool kept_after_ba = reconstruction->Image(target_el.image_id)
+                                   .Point2D(target_el.point2D_idx)
+                                   .HasPoint3D();
+
+    EXPECT_TRUE(
+        mapper.IterativeRetriangulateAndRefine(options.Retriangulation(),
+                                               options.BundleAdjustment(),
+                                               options.max_reproj_error,
+                                               /*min_tri_angle_deg=*/0.0));
+    const bool kept_after_retri = reconstruction->Image(target_el.image_id)
+                                      .Point2D(target_el.point2D_idx)
+                                      .HasPoint3D();
+    return std::make_pair(kept_after_ba, kept_after_retri);
+  };
+
+  EXPECT_EQ(run_stage4_and_5(/*keypoint_scale=*/1.0f),
+            std::make_pair(false, false));
+  EXPECT_EQ(run_stage4_and_5(/*keypoint_scale=*/4.0f),
+            std::make_pair(true, true));
+}
+
 }  // namespace
 }  // namespace colmap

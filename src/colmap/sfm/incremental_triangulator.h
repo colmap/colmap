@@ -8,6 +8,7 @@
 #include "colmap/util/hash_containers.h"
 
 #include <memory>
+#include <optional>
 
 namespace colmap {
 
@@ -25,11 +26,13 @@ class IncrementalTriangulator {
     // Maximum angular error to continue existing triangulations.
     double continue_max_angle_error = 2.0;
 
-    // Maximum reprojection error in pixels to merge triangulations.
-    double merge_max_reproj_error = 4.0;
+    // Maximum reprojection error to merge triangulations (scaled by each
+    // image's keypoint scale when keypoint_scales is provided).
+    double merge_max_reproj_error = 2.0;
 
-    // Maximum reprojection error to complete an existing triangulation.
-    double complete_max_reproj_error = 4.0;
+    // Maximum reprojection error to complete an existing triangulation (scaled
+    // by each image's keypoint scale when keypoint_scales is provided).
+    double complete_max_reproj_error = 2.0;
 
     // Maximum transitivity for track completion.
     int complete_max_transitivity = 5;
@@ -68,7 +71,9 @@ class IncrementalTriangulator {
   IncrementalTriangulator(
       std::shared_ptr<const CorrespondenceGraph> correspondence_graph,
       Reconstruction& reconstruction,
-      std::shared_ptr<ObservationManager> obs_manager = nullptr);
+      std::shared_ptr<ObservationManager> obs_manager = nullptr,
+      std::optional<FlatHashMap<image_t, double>> keypoint_scales =
+          std::nullopt);
 
   // Triangulate observations of image.
   //
@@ -174,6 +179,10 @@ class IncrementalTriangulator {
 
   // Class that is responsible for keeping track of 3D point statistics.
   std::shared_ptr<ObservationManager> obs_manager_;
+
+  // Optional per-image keypoint scales in pixels used to scale pixel
+  // reprojection error thresholds.
+  std::optional<FlatHashMap<image_t, double>> keypoint_scales_;
 
   // Cache for cameras with bogus parameters.
   FlatHashMap<camera_t, bool> camera_has_bogus_params_;

@@ -10,6 +10,8 @@
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/types.h"
 
+#include <optional>
+
 namespace colmap {
 
 // Type of error metric used for filtering 3D point observations.
@@ -32,9 +34,11 @@ class ObservationManager {
     size_t num_total_corrs = 0;
   };
 
-  explicit ObservationManager(class Reconstruction& reconstruction,
-                              std::shared_ptr<const CorrespondenceGraph>
-                                  correspondence_graph = nullptr);
+  explicit ObservationManager(
+      class Reconstruction& reconstruction,
+      std::shared_ptr<const CorrespondenceGraph> correspondence_graph = nullptr,
+      std::optional<FlatHashMap<image_t, double>> keypoint_scales =
+          std::nullopt);
 
   inline const class Reconstruction& Reconstruction() const;
   inline class Reconstruction& Reconstruction();
@@ -109,9 +113,11 @@ class ObservationManager {
 
   // Filter observations with large reprojection error.
   //
-  // @param max_error       Maximum error threshold. For PIXEL and NORMALIZED,
-  //                        this is the reprojection error. For ANGULAR, this
-  //                        is the angular error in degrees.
+  // @param max_error       Maximum error threshold. For PIXEL, multiplied by
+  //                        per-image keypoint_scales if provided (defaulting to
+  //                        1.0 if absent). For NORMALIZED, this is the
+  //                        normalized reprojection error. For ANGULAR, this is
+  //                        the angular error in degrees.
   // @param point3D_ids     The points to be filtered.
   // @param error_type      Type of error metric to use.
   //
@@ -214,6 +220,9 @@ class ObservationManager {
 
   class Reconstruction& reconstruction_;
   const std::shared_ptr<const CorrespondenceGraph> correspondence_graph_;
+  // Optional per-image keypoint scales in pixels that multiply PIXEL
+  // reprojection error thresholds.
+  std::optional<FlatHashMap<image_t, double>> keypoint_scales_;
   // These stat maps are fully populated at construction and only their values
   // are mutated thereafter (no key insert/erase during mapping), so a flat map
   // is safe and faster.

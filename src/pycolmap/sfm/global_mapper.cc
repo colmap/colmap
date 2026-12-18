@@ -52,8 +52,7 @@ void BindGlobalMapper(py::module& m) {
         .def_readwrite("keep_max_num_tracks", &Opts::keep_max_num_tracks)
         .def_readwrite("max_angular_reproj_error_deg",
                        &Opts::max_angular_reproj_error_deg)
-        .def_readwrite("max_normalized_reproj_error",
-                       &Opts::max_normalized_reproj_error)
+        .def_readwrite("max_reproj_error", &Opts::max_reproj_error)
         .def_readwrite("min_tri_angle_deg", &Opts::min_tri_angle_deg)
         .def_readwrite("ba_gpu_index", &Opts::ba_gpu_index)
         .def_readwrite("ba_num_iterations", &Opts::ba_num_iterations)
