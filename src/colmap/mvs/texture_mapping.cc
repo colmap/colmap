@@ -767,7 +767,6 @@ void BakeTexture(Bitmap* atlas,
 std::optional<ColorCorrection> ComputeGlobalColorCorrection(
     const PlyMesh& mesh,
     const std::vector<FaceRegion>& regions,
-    const std::vector<RegionProjection>& projections,
     const std::vector<Image>& images,
     const FaceAdjacencyMap& adjacency,
     const std::vector<int>& view_per_face,
@@ -1059,6 +1058,13 @@ MeshTextureMappingResult MeshTextureMapping(
       ExtractFaceRegions(view_per_face, adjacency, mesh.faces.size());
   LOG(INFO) << "Found " << regions.size() << " regions";
 
+  std::optional<ColorCorrection> correction;
+  if (options.apply_color_correction) {
+    LOG(INFO) << "Computing global color correction...";
+    correction = ComputeGlobalColorCorrection(
+        mesh, regions, images, adjacency, view_per_face, options);
+  }
+
   LOG(INFO) << "Computing region projections...";
   std::vector<RegionProjection> projections =
       ComputeRegionProjections(mesh, regions, images);
@@ -1082,33 +1088,20 @@ MeshTextureMappingResult MeshTextureMapping(
       ComputeFaceUVs(regions, projections, layout, mesh.faces.size());
 
   std::vector<bool> baked_mask;
-  {
-    std::optional<ColorCorrection> correction;
-    if (options.apply_color_correction) {
-      LOG(INFO) << "Computing global color correction...";
-      correction = ComputeGlobalColorCorrection(mesh,
-                                                regions,
-                                                projections,
-                                                images,
-                                                adjacency,
-                                                view_per_face,
-                                                options);
-    }
-
-    LOG(INFO) << "Baking texture...";
-    result.texture_atlas =
-        Bitmap(layout.atlas_width, layout.atlas_height, /*as_rgb=*/true);
-    result.texture_atlas.Fill(BitmapColor<uint8_t>(0));
-    BakeTexture(&result.texture_atlas,
-                &baked_mask,
-                mesh,
-                regions,
-                projections,
-                layout,
-                images,
-                options,
-                correction ? &*correction : nullptr);
-  }
+  LOG(INFO) << "Baking texture...";
+  result.texture_atlas =
+      Bitmap(layout.atlas_width, layout.atlas_height, /*as_rgb=*/true);
+  result.texture_atlas.Fill(BitmapColor<uint8_t>(0));
+  BakeTexture(&result.texture_atlas,
+              &baked_mask,
+              mesh,
+              regions,
+              projections,
+              layout,
+              images,
+              options,
+              correction ? &*correction : nullptr);
+  correction.reset();
 
   if (options.inpaint_radius > 0) {
     LOG(INFO) << "Inpainting atlas...";
