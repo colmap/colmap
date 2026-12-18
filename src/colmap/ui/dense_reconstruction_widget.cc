@@ -401,19 +401,9 @@ void DenseReconstructionWidget::Fusion() {
         auto fused_points_visibility =
             fuser->GetController()->GetFusedPointsVisibility();
         const auto output_path = workspace_path / kFusedFileName;
-        try {
-          WriteBinaryPlyPoints(output_path, fused_points);
-          mvs::WritePointsVisibility(AddFileExtension(output_path, ".vis"),
-                                     fused_points_visibility);
-        } catch (const std::exception& e) {
-          QMetaObject::invokeMethod(
-              this,
-              [this, message = QString::fromStdString(e.what())]() {
-                QMessageBox::critical(this, "", message);
-              },
-              Qt::QueuedConnection);
-          return;
-        }
+        WriteBinaryPlyPoints(output_path, fused_points);
+        mvs::WritePointsVisibility(AddFileExtension(output_path, ".vis"),
+                                   fused_points_visibility);
         main_window_->model_viewer_widget_->point_cloud =
             std::move(fused_points);
         write_fused_points_action_->trigger();
