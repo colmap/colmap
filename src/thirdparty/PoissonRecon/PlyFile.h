@@ -237,6 +237,14 @@ namespace PoissonRecon
 
 		PlyFile( FILE *f ) : fp(f) , other_elems(NULL) , version(1.) { }
 		~PlyFile( void ){ if( fp ) fclose(fp) ; if(other_elems) delete other_elems; }
+		bool close( void )
+		{
+			if( !fp ) return true;
+			const bool success = !ferror(fp);
+			const bool closed = !fclose(fp);
+			fp = NULL;
+			return success && closed;
+		}
 
 		inline void describe_element ( const std::string & , size_t , int , const PlyProperty * );
 		inline void describe_property( const std::string & , const PlyProperty * );

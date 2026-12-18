@@ -131,13 +131,14 @@ void BindMeshing(py::module& m) {
       [](const std::filesystem::path& input_path,
          const std::filesystem::path& output_path,
          const PoissonMOpts& options) -> void {
-        mvs::PoissonMeshing(options, input_path, output_path);
+        THROW_CHECK(mvs::PoissonMeshing(options, input_path, output_path))
+            << "Poisson meshing failed: " << output_path;
       },
       "input_path"_a,
       "output_path"_a,
       py::arg_v(
           "options", mvs::PoissonMeshingOptions(), "PoissonMeshingOptions()"),
-      "Perform Poisson surface reconstruction and return true if successful.");
+      "Perform Poisson surface reconstruction.");
 
 #ifdef COLMAP_CGAL_ENABLED
   m.def(

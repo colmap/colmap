@@ -10,14 +10,17 @@
 #include "colmap/util/logging.h"
 #include "colmap/util/threading.h"
 
+#include <cstdio>
 #include <exception>
 #include <fstream>
+#include <memory>
 
 #include <Eigen/Core>
 #include <boost/heap/fibonacci_heap.hpp>
 #include <faiss/Clustering.h>
 #include <faiss/IndexFlat.h>
 #include <faiss/IndexIVF.h>
+#include <faiss/impl/io.h>
 #include <faiss/index_factory.h>
 #include <faiss/index_io.h>
 #ifdef _OPENMP
@@ -511,20 +514,30 @@ class FaissVisualIndex : public VisualIndex {
       file.write(reinterpret_cast<const char*>(&embedding_dim), sizeof(int));
       const int feature_type = static_cast<int>(feature_type_);
       file.write(reinterpret_cast<const char*>(&feature_type), sizeof(int));
+      file.close();
+      THROW_CHECK(file.good()) << "Failed to write " << path;
     }
 
     // Write the visual words search index.
 
     {
+      const std::string filename = path.string();
       FILE* fout = nullptr;
 #ifdef _MSC_VER
-      THROW_CHECK_EQ(fopen_s(&fout, path.string().c_str(), "ab"), 0);
+      THROW_CHECK_EQ(fopen_s(&fout, filename.c_str(), "ab"), 0) << path;
 #else
-      fout = fopen(path.string().c_str(), "ab");
+      fout = fopen(filename.c_str(), "ab");
 #endif
-      THROW_CHECK_NOTNULL(fout);
-      faiss::write_index(index_.get(), fout);
-      fclose(fout);
+      THROW_CHECK(fout != nullptr) << "Could not open " << path;
+      std::unique_ptr<FILE, int (*)(FILE*)> file(fout, &std::fclose);
+      {
+        faiss::FileIOWriter writer(file.get());
+        writer.name = filename;
+        faiss::write_index(index_.get(), &writer);
+      }
+      const bool written = std::ferror(file.get()) == 0;
+      const bool closed = std::fclose(file.release()) == 0;
+      THROW_CHECK(written && closed) << "Failed to write " << path;
     }
 
     // Write the inverted index.
@@ -533,6 +546,8 @@ class FaissVisualIndex : public VisualIndex {
       std::ofstream file(path, std::ios::binary | std::ios::app);
       THROW_CHECK_FILE_OPEN(file, path);
       inverted_index_.Write(&file);
+      file.close();
+      THROW_CHECK(file.good()) << "Failed to write " << path;
     }
   }
 
