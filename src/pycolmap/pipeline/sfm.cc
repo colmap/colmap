@@ -7,6 +7,7 @@
 #include "colmap/controllers/incremental_pipeline.h"
 #include "colmap/estimators/view_graph_calibration.h"
 #include "colmap/scene/database.h"
+#include "colmap/scene/imu.h"
 #include "colmap/scene/reconstruction.h"
 #include "colmap/scene/reconstruction_manager.h"
 #include "colmap/util/file.h"
@@ -17,6 +18,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <vector>
 
 #include <pybind11/functional.h>
 #include <pybind11/pybind11.h>
@@ -116,7 +118,8 @@ std::map<size_t, std::shared_ptr<Reconstruction>> GlobalMapping(
     const std::filesystem::path& database_path,
     const std::filesystem::path& image_path,
     const std::filesystem::path& output_path,
-    GlobalPipelineOptions options) {
+    GlobalPipelineOptions options,
+    const std::vector<ImuData>& imu_data) {
   THROW_CHECK_FILE_EXISTS(database_path);
   THROW_CHECK_DIR_EXISTS(image_path);
   CreateDirIfNotExists(output_path);
@@ -128,7 +131,8 @@ std::map<size_t, std::shared_ptr<Reconstruction>> GlobalMapping(
                            image_path,
                            output_path,
                            options_,
-                           reconstruction_manager)) {
+                           reconstruction_manager,
+                           imu_data)) {
     return {};
   }
 
@@ -253,7 +257,10 @@ void BindSfM(py::module& m) {
       "image_path"_a,
       "output_path"_a,
       py::arg_v("options", GlobalPipelineOptions(), "GlobalPipelineOptions()"),
-      "Recover 3D points and camera poses using global SfM (GLOMAP)");
+      "imu_data"_a = std::vector<ImuData>(),
+      "Recover 3D points and camera poses using global SfM (GLOMAP). The "
+      "optional IMU data of the rigs (not stored in the database) is used by "
+      "the mapper if GlobalMapperOptions.use_imu.");
 
   m.def("hierarchical_mapping",
         &HierarchicalMapping,

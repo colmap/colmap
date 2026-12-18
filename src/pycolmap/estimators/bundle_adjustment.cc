@@ -218,6 +218,10 @@ void BindBundleAdjuster(py::module& m) {
               &CeresBAOpts::prior_position_loss_scale,
               "Threshold on the whitened residual for the robust position "
               "prior loss (sqrt of chi2 for 3DOF at 95% = 2.795).")
+          .def_readwrite("imu_reintegration",
+                         &CeresBAOpts::imu_reintegration,
+                         "Re-integration of the IMU edges when the bias "
+                         "estimates move away from their linearization point.")
           .def_readwrite("use_gpu",
                          &CeresBAOpts::use_gpu,
                          "Whether to use Ceres' CUDA linear algebra library, "
@@ -337,6 +341,23 @@ void BindBundleAdjuster(py::module& m) {
           .def("check", &BAPosePriorOpts::Check);
   MakeDataclass(PyBundleAdjustmentPosePriorOptions);
 
+  using BAImuOpts = BundleAdjustmentImuOptions;
+  auto PyBundleAdjustmentImuOptions =
+      py::classh<BAImuOpts>(m, "BundleAdjustmentImuOptions")
+          .def(py::init<>())
+          .def_readwrite("weight",
+                         &BAImuOpts::weight,
+                         "Weight of the whitened IMU preintegration residuals. "
+                         "It multiplies their squared norm.")
+          .def_readwrite("refine_gravity",
+                         &BAImuOpts::refine_gravity,
+                         "Whether to refine the gravity direction.")
+          .def_readwrite("refine_imu_from_rig_rotation",
+                         &BAImuOpts::refine_imu_from_rig_rotation,
+                         "Whether to refine the rotation of imu_from_rig.")
+          .def("check", &BAImuOpts::Check);
+  MakeDataclass(PyBundleAdjustmentImuOptions);
+
   // Solver-agnostic bundle adjustment options
   using BAOpts = BundleAdjustmentOptions;
   auto PyBundleAdjustmentOptions =
@@ -374,6 +395,7 @@ void BindBundleAdjuster(py::module& m) {
           .def_readwrite("pose_prior",
                          &BAOpts::pose_prior,
                          "Pose-prior bundle adjustment options.")
+          .def_readwrite("imu", &BAOpts::imu, "IMU bundle adjustment options.")
           .def_readwrite("print_summary",
                          &BAOpts::print_summary,
                          "Whether to print a final summary.")

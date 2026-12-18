@@ -3,6 +3,7 @@
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 
 #include "colmap/estimators/cost_functions/manifold.h"
+#include "colmap/estimators/imu_test_utils.h"
 #include "colmap/geometry/gps.h"
 #include "colmap/geometry/rigid3_matchers.h"
 #include "colmap/geometry/sim3_matchers.h"
@@ -1667,6 +1668,192 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
   expect_invalid({1, 2}, {shared_point3D_id}, drop_track_el);
   expect_invalid({1, 2}, {}, drop_track_el);
   expect_invalid({1, 2, 3}, {}, drop_track_el);
+}
+
+// The synthetic IMU scene with the IMU states at the ground truth velocities
+// and zero biases, and all images in the config.
+struct ImuBundleAdjustmentScene {
+  imu_testing::SyntheticImuSceneOptions options;
+  imu_testing::SyntheticImuScene scene;
+  Reconstruction reconstruction;
+  std::vector<RigImuEdges> edges;
+  std::unordered_map<frame_t, ImuState> states;
+  Eigen::Vector3d gravity_direction = -Eigen::Vector3d::UnitZ();
+  BundleAdjustmentConfig config;
+
+  ImuBundleAdjustmentScene() {
+    options.duration = 10;
+    options.num_points = 1500;
+    options.pixel_noise = 0.5;
+    scene = imu_testing::CreateSyntheticImuScene(options);
+    reconstruction = scene.gt;
+    edges = {scene.rig_imu_edges};
+    const imu_testing::ImuTrajectory trajectory;
+    for (size_t i = 0; i < scene.frame_ids.size(); ++i) {
+      states[scene.frame_ids[i]] =
+          ImuState(trajectory.Velocity(i * options.frame_interval),
+                   Eigen::Vector3d::Zero(),
+                   Eigen::Vector3d::Zero());
+    }
+    for (const image_t image_id : reconstruction.RegImageIds()) {
+      config.AddImage(image_id);
+    }
+  }
+
+  BundleAdjustmentPriors Priors() {
+    BundleAdjustmentPriors priors;
+    priors.imu.edges = &edges;
+    priors.imu.states = &states;
+    priors.imu.gravity_direction = &gravity_direction;
+    return priors;
+  }
+
+  // Applies a similarity transform to the reconstruction, the velocities and
+  // the gravity direction.
+  void Transform(const Sim3d& new_from_old) {
+    reconstruction.Transform(new_from_old);
+    for (auto& [_, state] : states) {
+      state.velocity() =
+          new_from_old.scale() * (new_from_old.rotation() * state.velocity());
+    }
+    gravity_direction = new_from_old.rotation() * gravity_direction;
+  }
+
+  double MedianVelocityError() const {
+    const imu_testing::ImuTrajectory trajectory;
+    std::vector<double> errors;
+    for (size_t i = 0; i < scene.frame_ids.size(); ++i) {
+      const auto it = states.find(scene.frame_ids[i]);
+      if (it != states.end()) {
+        errors.push_back((it->second.velocity() -
+                          trajectory.Velocity(i * options.frame_interval))
+                             .norm());
+      }
+    }
+    return Median(errors);
+  }
+
+  double GlobalScale() const {
+    return imu_testing::ComputeScaleStats(reconstruction,
+                                          scene.gt,
+                                          /*segment_length=*/10,
+                                          /*baseline_length=*/10)
+        .global_scale;
+  }
+};
+
+double AngleToDownDeg(const Eigen::Vector3d& gravity_direction) {
+  return RadToDeg(std::acos(
+      std::clamp(gravity_direction.normalized().dot(-Eigen::Vector3d::UnitZ()),
+                 -1.0,
+                 1.0)));
+}
+
+BundleAdjustmentOptions ImuTestBundleAdjustmentOptions() {
+  BundleAdjustmentOptions options;
+  options.print_summary = false;
+  options.refine_focal_length = false;
+  options.refine_extra_params = false;
+  options.refine_sensor_from_rig = false;
+  options.ceres->solver_options.max_num_iterations = 100;
+  return options;
+}
+
+TEST(DefaultCeresBundleAdjuster, ImuRecoversMetricScaleAndGravity) {
+  for (const bool use_imu : {true, false}) {
+    ImuBundleAdjustmentScene scene;
+    // Scale the map without the velocities, and tilt the gravity direction.
+    scene.reconstruction.Transform(
+        Sim3d(1.1, Eigen::Quaterniond::Identity(), Eigen::Vector3d::Zero()));
+    scene.gravity_direction =
+        Eigen::AngleAxisd(DegToRad(3.0), Eigen::Vector3d::UnitX()) *
+        scene.gravity_direction;
+    // Edges of a frame without a state are left out.
+    scene.states.erase(scene.scene.frame_ids.back());
+
+    auto bundle_adjuster = CreateDefaultBundleAdjuster(
+        ImuTestBundleAdjustmentOptions(),
+        scene.config,
+        scene.reconstruction,
+        use_imu ? scene.Priors() : BundleAdjustmentPriors());
+    const auto summary = bundle_adjuster->Solve();
+    ASSERT_TRUE(summary->IsSolutionUsable());
+
+    if (!use_imu) {
+      // Without the IMU, the scale is not observable and stays wrong (0.87 to
+      // 0.93 over random seeds of the scene).
+      EXPECT_GT(std::abs(scene.GlobalScale() - 1.0), 0.05);
+      continue;
+    }
+    EXPECT_NEAR(scene.GlobalScale(), 1.0, 0.01);
+    EXPECT_LT(AngleToDownDeg(scene.gravity_direction), 0.3);
+    EXPECT_NEAR(scene.gravity_direction.norm(), 1.0, 1e-9);
+    EXPECT_LT(scene.MedianVelocityError(), 0.02);
+    EXPECT_EQ(scene.states.size(), scene.scene.frame_ids.size() - 1);
+    // Most of the accelerometer bias is estimated (10 s are short for it), and
+    // the edges are re-integrated at the new estimates.
+    const ImuState& state = scene.states.at(scene.scene.frame_ids.front());
+    EXPECT_LT((state.bias_accel() - scene.options.accel_bias).norm(),
+              0.75 * scene.options.accel_bias.norm());
+    const ImuEdge& edge = scene.edges[0].edges.front();
+    EXPECT_FALSE(edge.data.biases.isZero());
+  }
+}
+
+TEST(DefaultCeresBundleAdjuster, ImuFromRigRotation) {
+  for (const bool refine : {false, true}) {
+    ImuBundleAdjustmentScene scene;
+    const Rigid3d gt_imu_from_rig = scene.edges[0].imu_from_rig;
+    Rigid3d& imu_from_rig = scene.edges[0].imu_from_rig;
+    imu_from_rig.rotation() = Eigen::Quaterniond(Eigen::AngleAxisd(
+                                  DegToRad(1.0), Eigen::Vector3d::UnitY())) *
+                              imu_from_rig.rotation();
+    const Rigid3d initial_imu_from_rig = imu_from_rig;
+
+    BundleAdjustmentOptions options = ImuTestBundleAdjustmentOptions();
+    options.imu.refine_imu_from_rig_rotation = refine;
+    auto bundle_adjuster = CreateDefaultBundleAdjuster(
+        options, scene.config, scene.reconstruction, scene.Priors());
+    ASSERT_TRUE(bundle_adjuster->Solve()->IsSolutionUsable());
+
+    EXPECT_EQ(imu_from_rig.translation(), initial_imu_from_rig.translation());
+    // The refinement removes most of the 1 degree error.
+    EXPECT_LT(RadToDeg(imu_from_rig.rotation().angularDistance(
+                  refine ? gt_imu_from_rig.rotation()
+                         : initial_imu_from_rig.rotation())),
+              refine ? 0.5 : 1e-6);
+  }
+}
+
+TEST(DefaultCeresBundleAdjuster, ImuWithPosePositionPriors) {
+  ImuBundleAdjustmentScene scene;
+  BundleAdjustmentPriors priors = scene.Priors();
+  for (const image_t image_id : scene.reconstruction.RegImageIds()) {
+    const Image& image = scene.reconstruction.Image(image_id);
+    PosePrior& pose_prior = priors.pose_priors.emplace_back();
+    pose_prior.corr_data_id = image.DataId();
+    pose_prior.position = image.ProjectionCenter();
+    pose_prior.position_covariance = 0.01 * Eigen::Matrix3d::Identity();
+    pose_prior.coordinate_system = PosePrior::CoordinateSystem::CARTESIAN;
+  }
+  // Away from the prior frame: the alignment to the priors also rotates the
+  // velocities and the gravity direction.
+  scene.Transform(
+      Sim3d(1.0,
+            Eigen::Quaterniond(
+                Eigen::AngleAxisd(DegToRad(30.0), Eigen::Vector3d::UnitZ()) *
+                Eigen::AngleAxisd(DegToRad(20.0), Eigen::Vector3d::UnitX())),
+            Eigen::Vector3d(1, 2, 3)));
+
+  BundleAdjustmentOptions options = ImuTestBundleAdjustmentOptions();
+  options.pose_prior.use_position = true;
+  auto bundle_adjuster = CreateDefaultBundleAdjuster(
+      options, scene.config, scene.reconstruction, priors);
+  ASSERT_TRUE(bundle_adjuster->Solve()->IsSolutionUsable());
+
+  EXPECT_LT(AngleToDownDeg(scene.gravity_direction), 0.2);
+  EXPECT_LT(scene.MedianVelocityError(), 0.02);
+  EXPECT_NEAR(scene.GlobalScale(), 1.0, 0.005);
 }
 
 }  // namespace

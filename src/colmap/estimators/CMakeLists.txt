@@ -16,10 +16,12 @@ set(ESTIMATORS_SRCS
     fundamental_matrix_degensac.h fundamental_matrix_degensac.cc
     generalized_pose.h generalized_pose.cc
     global_positioning.h global_positioning.cc
+    global_positioning_imu.h global_positioning_imu.cc
     gravity_refinement.h gravity_refinement.cc
     pose.h pose.cc
     rotation_averaging.h rotation_averaging.cc
     rotation_averaging_ceres.h rotation_averaging_ceres.cc
+    rotation_averaging_imu.h rotation_averaging_imu.cc
     rotation_averaging_l1_irls.h rotation_averaging_l1_irls.cc
     triangulation.h triangulation.cc
     two_view_geometry.h two_view_geometry.cc
@@ -37,6 +39,7 @@ COLMAP_ADD_LIBRARY(
         colmap_geometry
         colmap_sensor
         colmap_image
+        colmap_inertial
         colmap_scene
         colmap_optim
         colmap_estimators_cost_functions
@@ -135,6 +138,12 @@ COLMAP_ADD_TEST(
 )
 
 COLMAP_ADD_TEST(
+    NAME rotation_averaging_imu_test
+    SRCS rotation_averaging_imu_test.cc
+    LINK_LIBS colmap_estimators
+)
+
+COLMAP_ADD_TEST(
     NAME gravity_refinement_test
     SRCS gravity_refinement_test.cc
     LINK_LIBS colmap_estimators
@@ -143,5 +152,11 @@ COLMAP_ADD_TEST(
 COLMAP_ADD_TEST(
     NAME global_positioning_test
     SRCS global_positioning_test.cc
+    LINK_LIBS colmap_estimators
+)
+
+COLMAP_ADD_TEST(
+    NAME global_positioning_imu_test
+    SRCS global_positioning_imu_test.cc
     LINK_LIBS colmap_estimators
 )
