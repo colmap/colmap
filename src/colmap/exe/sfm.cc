@@ -368,13 +368,17 @@ bool RunGlobalMapperImpl(
     const std::filesystem::path& image_path,
     const std::filesystem::path& output_path,
     const std::shared_ptr<GlobalPipelineOptions>& mapper_options,
-    std::shared_ptr<ReconstructionManager>& reconstruction_manager) {
+    std::shared_ptr<ReconstructionManager>& reconstruction_manager,
+    const std::vector<ImuData>& imu_data) {
   GlobalPipelineOptions options = *mapper_options;
   options.image_path = image_path;
 
   GlobalPipeline global_mapper(std::move(options),
                                Database::Open(database_path),
                                reconstruction_manager);
+  for (const ImuData& rig_imu_data : imu_data) {
+    global_mapper.AddImuData(rig_imu_data);
+  }
   global_mapper.Run();
 
   if (reconstruction_manager->Size() == 0) {
