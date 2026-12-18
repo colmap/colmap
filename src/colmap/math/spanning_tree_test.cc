@@ -85,5 +85,16 @@ TEST(SpanningTree, EmptyGraph) {
   EXPECT_FALSE(tree.IsValid());
 }
 
+TEST(SpanningTree, ParallelEdgesAndSelfLoops) {
+  const std::vector<std::pair<int, int>> edges = {
+      {0, 1}, {0, 1}, {1, 2}, {2, 3}, {3, 0}, {0, 2}, {2, 2}};
+  const std::vector<float> weights = {1, 10, -3, 2, 4, 0, 100};
+
+  EXPECT_EQ(ComputeMaximumSpanningTree(4, edges, weights, 2).parents,
+            (std::vector<int>{3, 0, 2, 2}));
+  EXPECT_EQ(ComputeMinimumSpanningTree(4, edges, weights, 2).parents,
+            (std::vector<int>{2, 2, 2, 2}));
+}
+
 }  // namespace
 }  // namespace colmap
