@@ -2,11 +2,13 @@
 
 #include "colmap/scene/database_cache.h"
 
+#include "colmap/math/math.h"
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/string.h"
 #include "colmap/util/timer.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace colmap {
 namespace {
@@ -45,6 +47,7 @@ void DatabaseCache::Load(const Database& database, const Options& options) {
   cameras_.clear();
   frames_.clear();
   images_.clear();
+  image_keypoint_scales_.clear();
 
   const bool has_rigs = database.NumRigs() > 0;
   const bool has_frames = database.NumFrames() > 0;
@@ -225,14 +228,32 @@ void DatabaseCache::Load(const Database& database, const Options& options) {
     // are loaded so that their keypoints are populated (e.g., for
     // triangulation on an existing reconstruction).
     images_.reserve(load_frame_ids.size());
+    image_keypoint_scales_.reserve(load_frame_ids.size());
+    std::vector<double> keypoint_scales;
     for (auto& image : images) {
       if (load_frame_ids.count(image.FrameId()) == 0) {
         continue;
       }
 
       const image_t image_id = image.ImageId();
-      image.SetPoints2D(
-          FeatureKeypointsToPointsVector(database.ReadKeypoints(image_id)));
+      const FeatureKeypoints keypoints = database.ReadKeypoints(image_id);
+      keypoint_scales.clear();
+      keypoint_scales.reserve(keypoints.size());
+      for (const FeatureKeypoint& keypoint : keypoints) {
+        const double scale = keypoint.ComputeScale();
+        if (std::isfinite(scale) && scale > 0.0) {
+          keypoint_scales.push_back(scale);
+        }
+      }
+      if (!keypoint_scales.empty()) {
+        // Use the 5th percentile to capture the finest active detection scale
+        // (including extraction downscaling and SIFT octave truncation) while
+        // resisting single-keypoint affine-shrink outliers.
+        constexpr double kKeypointScalePercentile = 5.0;
+        image_keypoint_scales_.emplace(
+            image_id, Percentile(keypoint_scales, kKeypointScalePercentile));
+      }
+      image.SetPoints2D(FeatureKeypointsToPointsVector(keypoints));
       images_.emplace(image_id, std::move(image));
     }
 
@@ -374,11 +395,16 @@ std::shared_ptr<DatabaseCache> DatabaseCache::CreateFromCache(
   // Copy all images of filtered frames (not just the images matching the
   // name filter). This is needed for multi-camera rigs where the generalized
   // pose solver needs all images of a frame.
+  const auto& source_scales = database_cache.ImageKeypointScales();
   FlatHashSet<camera_t> filtered_camera_ids;
   for (const auto& [image_id, image] : database_cache.Images()) {
     if (filtered_frame_ids.count(image.FrameId()) > 0) {
       add_graph_image(image_id);
       cache->images_.emplace(image_id, image);
+      if (const auto it = source_scales.find(image_id);
+          it != source_scales.end()) {
+        cache->image_keypoint_scales_.emplace(image_id, it->second);
+      }
       filtered_camera_ids.insert(image.CameraId());
     }
   }

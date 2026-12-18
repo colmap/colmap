@@ -13,18 +13,30 @@ bool TriangulateTrack(
     const EstimateTriangulationOptions& options,
     const std::vector<IncrementalTriangulator::CorrData>& corrs_data,
     std::vector<char>& inlier_mask,
-    Eigen::Vector3d& xyz) {
+    Eigen::Vector3d& xyz,
+    const ObservationManager* obs_manager = nullptr) {
   std::vector<Eigen::Vector2d> points;
   points.resize(corrs_data.size());
   std::vector<Rigid3d> cams_from_world;
   cams_from_world.resize(corrs_data.size());
   std::vector<Camera const*> cameras;
   cameras.resize(corrs_data.size());
+  std::vector<double> scales;
+  const bool use_scales =
+      obs_manager != nullptr && !obs_manager->KeypointScales().empty() &&
+      options.residual_type ==
+          TriangulationEstimator::ResidualType::REPROJECTION_ERROR;
+  if (use_scales) {
+    scales.resize(corrs_data.size());
+  }
   for (size_t i = 0; i < corrs_data.size(); ++i) {
     const auto& corr_data = corrs_data[i];
     points[i] = corr_data.point2D->xy;
     cams_from_world[i] = corr_data.image->CamFromWorld();
     cameras[i] = corr_data.camera;
+    if (use_scales) {
+      scales[i] = obs_manager->KeypointScale(corr_data.image_id);
+    }
   }
 
   // Enforce exhaustive sampling for small track lengths.
@@ -34,8 +46,13 @@ bool TriangulateTrack(
     options_.ransac_options.min_num_trials = NChooseK(points.size(), 2);
   }
 
-  return EstimateTriangulation(
-      options_, points, cams_from_world, cameras, &inlier_mask, &xyz);
+  return EstimateTriangulation(options_,
+                               points,
+                               cams_from_world,
+                               cameras,
+                               &inlier_mask,
+                               &xyz,
+                               use_scales ? &scales : nullptr);
 }
 
 }  // namespace
@@ -196,7 +213,8 @@ size_t IncrementalTriangulator::CompleteImage(const Options& options,
     // Estimate triangulation.
     Eigen::Vector3d xyz;
     std::vector<char> inlier_mask;
-    if (!TriangulateTrack(tri_options, corrs_data, inlier_mask, xyz)) {
+    if (!TriangulateTrack(
+            tri_options, corrs_data, inlier_mask, xyz, obs_manager_.get())) {
       continue;
     }
 
@@ -621,11 +639,13 @@ size_t IncrementalTriangulator::Merge(const Options& options,
           const Camera& test_camera = *test_image.CameraPtr();
           const Point2D& test_point2D =
               test_image.Point2D(test_track_el.point2D_idx);
+          const double scale =
+              obs_manager_->KeypointScale(test_track_el.image_id);
           if (CalculateSquaredReprojectionError(test_point2D.xy,
                                                 merged_xyz,
                                                 test_image.CamFromWorld(),
                                                 test_camera) >
-              max_squared_reproj_error) {
+              max_squared_reproj_error * scale * scale) {
             merge_success = false;
             break;
           }
@@ -720,9 +740,10 @@ size_t IncrementalTriangulator::Complete(const Options& options,
           continue;
         }
 
+        const double scale = obs_manager_->KeypointScale(corr->image_id);
         if (CalculateSquaredReprojectionError(
                 point2D.xy, point3D.xyz, image.CamFromWorld(), camera) >
-            max_squared_reproj_error) {
+            max_squared_reproj_error * scale * scale) {
           continue;
         }
 

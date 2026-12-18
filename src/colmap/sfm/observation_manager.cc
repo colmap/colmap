@@ -11,6 +11,7 @@
 #include "colmap/util/logging.h"
 
 #include <cassert>
+#include <cmath>
 #include <limits>
 
 namespace colmap {
@@ -29,9 +30,14 @@ bool MergeAndFilterReconstructions(const double max_reproj_error,
 
 ObservationManager::ObservationManager(
     class Reconstruction& reconstruction,
-    std::shared_ptr<const CorrespondenceGraph> correspondence_graph)
+    std::shared_ptr<const CorrespondenceGraph> correspondence_graph,
+    FlatHashMap<image_t, double> keypoint_scales)
     : reconstruction_(reconstruction),
-      correspondence_graph_(std::move(correspondence_graph)) {
+      correspondence_graph_(std::move(correspondence_graph)),
+      keypoint_scales_(std::move(keypoint_scales)) {
+  for (const auto& [image_id, scale] : keypoint_scales_) {
+    THROW_CHECK(std::isfinite(scale) && scale > 0.0);
+  }
   // Add image pairs.
   if (correspondence_graph_) {
     image_pair_stats_.reserve(correspondence_graph_->NumImagePairs());
@@ -548,7 +554,13 @@ size_t ObservationManager::FilterPoints3DWithLargeReprojectionError(
           break;
       }
 
-      if (observation_error > max_error) {
+      double obs_max_error = max_error;
+      if (error_type == ReprojectionErrorType::PIXEL &&
+          !keypoint_scales_.empty()) {
+        obs_max_error *= KeypointScale(track_el.image_id);
+      }
+
+      if (observation_error > obs_max_error) {
         track_els_to_delete.push_back(track_el);
       } else {
         error_sum += observation_error;

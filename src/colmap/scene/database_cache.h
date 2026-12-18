@@ -82,6 +82,7 @@ class DatabaseCache {
   inline const NodeHashMap<camera_t, struct Camera>& Cameras() const;
   inline const NodeHashMap<frame_t, class Frame>& Frames() const;
   inline const NodeHashMap<image_t, class Image>& Images() const;
+  inline const FlatHashMap<image_t, double>& ImageKeypointScales() const;
   inline const std::vector<struct PosePrior>& PosePriors() const;
 
   // Check whether specific object exists.
@@ -103,6 +104,9 @@ class DatabaseCache {
   NodeHashMap<camera_t, struct Camera> cameras_;
   NodeHashMap<frame_t, class Frame> frames_;
   NodeHashMap<image_t, class Image> images_;
+  // Per-image 5th percentile of positive finite FeatureKeypoint::ComputeScale()
+  // values, estimating the finest detection scale (in original image pixels).
+  FlatHashMap<image_t, double> image_keypoint_scales_;
   std::vector<struct PosePrior> pose_priors_;
   std::shared_ptr<class CorrespondenceGraph> correspondence_graph_;
 };
@@ -165,6 +169,10 @@ const NodeHashMap<frame_t, class Frame>& DatabaseCache::Frames() const {
 
 const NodeHashMap<image_t, class Image>& DatabaseCache::Images() const {
   return images_;
+}
+
+const FlatHashMap<image_t, double>& DatabaseCache::ImageKeypointScales() const {
+  return image_keypoint_scales_;
 }
 
 const std::vector<struct PosePrior>& DatabaseCache::PosePriors() const {
