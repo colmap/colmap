@@ -912,7 +912,7 @@ std::optional<ColorCorrection> ComputeGlobalColorCorrection(
 
     for (Eigen::VectorXd& channel : offsets) {
       channel = solver.solve(channel).eval();
-      if (solver.info() != Eigen::Success) {
+      if (solver.info() != Eigen::Success || !channel.allFinite()) {
         LOG(WARNING) << "Color correction: failed to solve system";
         return std::nullopt;
       }
