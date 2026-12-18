@@ -110,5 +110,31 @@ TEST(CenterAndNormalizeImagePoints, Nominal) {
   EXPECT_LT(std::abs(mean_point[1]), 1e-6);
 }
 
+TEST(CenterAndNormalizeImagePoints, LargeCoordinateOffset) {
+  const std::vector<Eigen::Vector2d> points = {
+      {-1, -2}, {-1, 2}, {1, -2}, {1, 2}};
+  std::vector<Eigen::Vector2d> shifted_points;
+  shifted_points.reserve(points.size());
+  for (const auto& point : points) {
+    shifted_points.push_back(point + Eigen::Vector2d(1e12, -1e12));
+  }
+
+  std::vector<Eigen::Vector2d> normed_points;
+  std::vector<Eigen::Vector2d> normed_shifted_points;
+  Eigen::Matrix3d matrix;
+  Eigen::Matrix3d shifted_matrix;
+  CenterAndNormalizeImagePoints(points, &normed_points, &matrix);
+  CenterAndNormalizeImagePoints(
+      shifted_points, &normed_shifted_points, &shifted_matrix);
+
+  ASSERT_EQ(normed_shifted_points.size(), points.size());
+  EXPECT_DOUBLE_EQ(matrix(0, 0), shifted_matrix(0, 0));
+  EXPECT_DOUBLE_EQ(matrix(1, 1), shifted_matrix(1, 1));
+  for (size_t i = 0; i < points.size(); ++i) {
+    EXPECT_THAT(normed_shifted_points[i],
+                EigenMatrixNear(normed_points[i], 1e-14));
+  }
+}
+
 }  // namespace
 }  // namespace colmap
