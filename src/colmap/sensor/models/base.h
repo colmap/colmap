@@ -413,9 +413,8 @@ struct BasePerspectiveCameraModel : public BaseCameraModel<CameraModel> {
     double u_scalar = GetScalarValue(*u);
     double v_scalar = GetScalarValue(*v);
 
-    Eigen::Matrix2d J;
     if (!IterativeUndistortionScalar(
-            extra_params_scalar, &u_scalar, &v_scalar, &J)) {
+            extra_params_scalar, &u_scalar, &v_scalar)) {
       return false;
     }
 
@@ -423,26 +422,33 @@ struct BasePerspectiveCameraModel : public BaseCameraModel<CameraModel> {
       *u = static_cast<T>(u_scalar);
       *v = static_cast<T>(v_scalar);
     } else {
-      const Eigen::Matrix2d J_inv = J.inverse();
-
+      Eigen::Matrix2d J;
       Eigen::Matrix<double, 2, N> dD_dparams;
       {
-        ceres::Jet<double, N> params_jet[N];
+        // Evaluate both derivatives at the returned undistorted coordinates.
+        // The last Newton Jacobian belongs to the preceding iterate.
+        using Jet = ceres::Jet<double, N + 2>;
+        Jet params_jet[N];
         for (size_t i = 0; i < N; ++i) {
           params_jet[i].a = extra_params_scalar[i];
           params_jet[i].v.setZero();
           params_jet[i].v[i] = 1.0;
         }
-        ceres::Jet<double, N> u_jet(u_scalar);
-        ceres::Jet<double, N> v_jet(v_scalar);
-        ceres::Jet<double, N> du_jet, dv_jet;
+        const Jet u_jet(u_scalar, N);
+        const Jet v_jet(v_scalar, N + 1);
+        Jet du_jet, dv_jet;
         CameraModel::Distortion(params_jet, u_jet, v_jet, &du_jet, &dv_jet);
+        J(0, 0) = du_jet.v[N] + 1;
+        J(0, 1) = du_jet.v[N + 1];
+        J(1, 0) = dv_jet.v[N];
+        J(1, 1) = dv_jet.v[N + 1] + 1;
         for (size_t i = 0; i < N; ++i) {
           dD_dparams(0, i) = du_jet.v[i];
           dD_dparams(1, i) = dv_jet.v[i];
         }
       }
 
+      const Eigen::Matrix2d J_inv = J.inverse();
       const Eigen::Matrix<double, 2, N> dUV_dparams = -J_inv * dD_dparams;
 
       u->a = u_scalar;
@@ -462,11 +468,9 @@ struct BasePerspectiveCameraModel : public BaseCameraModel<CameraModel> {
   }
 
  private:
-  static inline bool IterativeUndistortionScalar(
-      const double* extra_params,
-      double* u,
-      double* v,
-      Eigen::Matrix2d* J_out = nullptr) {
+  static inline bool IterativeUndistortionScalar(const double* extra_params,
+                                                 double* u,
+                                                 double* v) {
     // Parameters for Newton iteration. 100 iterations should be enough for
     // complex camera models with higher order terms.
     constexpr size_t kNumIterations = 100;
@@ -513,14 +517,12 @@ struct BasePerspectiveCameraModel : public BaseCameraModel<CameraModel> {
       if (step_x.squaredNorm() < kMinStepSquaredNorm) {
         *u = x(0);
         *v = x(1);
-        if (J_out) *J_out = J;
         return true;
       }
     }
 
     *u = x(0);
     *v = x(1);
-    if (J_out) *J_out = J;
 
     return false;
   }
