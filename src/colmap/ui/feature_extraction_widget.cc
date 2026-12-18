@@ -210,6 +210,7 @@ LomaExtractionWidget::LomaExtractionWidget(QWidget* parent,
   AddOptionDouble(&loma_options.min_score, "loma.min_score", 0.0, 1.0);
   AddOptionBool(&loma_options.use_bf16, "loma.use_bf16");
   AddOptionBool(&loma_options.use_fast_resize, "loma.use_fast_resize");
+  AddOptionBool(&loma_options.shrink_cuda_arenas, "loma.shrink_cuda_arenas");
   AddOptionText(&loma_options.detector_model_path, "loma.detector_model_path");
   AddOptionText(&loma_options.descriptor_model_path,
                 "loma.descriptor_model_path");
