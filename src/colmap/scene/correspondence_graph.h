@@ -72,13 +72,12 @@ class CorrespondenceGraph {
   // All image pairs in the correspondence graph.
   std::vector<image_pair_t> ImagePairs() const;
 
-  // Add new image to the correspondence graph.
+  // Add new image to the correspondence graph before Finalize().
   void AddImage(image_t image_id, size_t num_points2D);
 
-  // Add two-view geometry and inlier matches between images. This function
-  // ignores invalid matches where the point indices are out of bounds or
-  // duplicate matches between the same image points. Whenever either of the two
-  // cases occur this function prints a warning to the standard output.
+  // Add two-view geometry and inlier matches between images before Finalize().
+  // Invalid matches with out-of-bounds indices or duplicate image-point pairs
+  // are ignored with a warning.
   void AddTwoViewGeometry(image_t image_id1,
                           image_t image_id2,
                           struct TwoViewGeometry two_view_geometry);
