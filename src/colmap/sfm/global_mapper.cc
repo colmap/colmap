@@ -5,6 +5,8 @@
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/rotation_averaging.h"
 #include "colmap/estimators/rotation_averaging_ceres.h"
+#include "colmap/estimators/rotation_averaging_imu.h"
+#include "colmap/math/math.h"
 #include "colmap/math/union_find.h"
 #include "colmap/scene/projection.h"
 #include "colmap/sfm/incremental_mapper.h"
@@ -134,7 +136,45 @@ std::shared_ptr<Reconstruction> GlobalMapper::Reconstruction() const {
   return reconstruction_;
 }
 
-bool GlobalMapper::RotationAveraging(const RotationEstimatorOptions& options) {
+const std::vector<RigImuEdges>& GlobalMapper::ImuEdges() const {
+  return imu_edges_;
+}
+
+const std::unordered_map<frame_t, ImuState>& GlobalMapper::ImuStates() const {
+  return imu_states_;
+}
+
+const GlobalPositioningImuSummary& GlobalMapper::ImuGlobalPositioningSummary()
+    const {
+  return imu_global_positioning_summary_;
+}
+
+void GlobalMapper::PreintegrateImu(const ImuPreintegrationOptions& options,
+                                   double state_time_step) {
+  imu_edges_.clear();
+  imu_states_.clear();
+  size_t num_edges = 0;
+  for (const ImuData& imu_data : database_cache_->ImuData()) {
+    std::vector<frame_t> frame_ids;
+    frame_ids.reserve(imu_data.frame_timestamps.size());
+    for (const auto& [frame_id, _] : imu_data.frame_timestamps) {
+      frame_ids.push_back(frame_id);
+    }
+    RigImuEdges& rig_edges = imu_edges_.emplace_back();
+    rig_edges.rig_id = imu_data.rig_id;
+    rig_edges.imu_from_rig = imu_data.imu_from_rig;
+    rig_edges.edges = PreintegrateImuEdges(
+        imu_data,
+        SelectImuStateFrames(imu_data, frame_ids, state_time_step),
+        options);
+    num_edges += rig_edges.edges.size();
+  }
+  LOG(INFO) << "Preintegrated " << num_edges << " IMU edges of "
+            << imu_edges_.size() << " rigs";
+}
+
+bool GlobalMapper::RotationAveraging(const RotationEstimatorOptions& options,
+                                     double imu_weight) {
   THROW_CHECK_NOTNULL(reconstruction_);
   THROW_CHECK_NOTNULL(pose_graph_);
 
@@ -154,6 +194,29 @@ bool GlobalMapper::RotationAveraging(const RotationEstimatorOptions& options) {
   // connected component.
   RotationEstimatorOptions custom_options = options;
   custom_options.filter_unregistered = false;
+
+  // Gyro biases of the inertial rotation residuals, shared by the solves.
+  std::unordered_map<frame_t, ImuState> imu_states;
+  if (imu_weight > 0 && !imu_edges_.empty()) {
+    if (options.use_gravity) {
+      LOG(WARNING) << "The CERES backend of rotation averaging, and with it "
+                      "the inertial rotation residuals, is not used with "
+                      "gravity priors";
+    }
+    custom_options.backend = RotationAveragingBackend::CERES;
+    custom_options.add_ceres_residuals =
+        [this, imu_weight, &imu_states, hook = options.add_ceres_residuals](
+            class Reconstruction& reconstruction, ceres::Problem& problem) {
+          if (hook) {
+            hook(reconstruction, problem);
+          }
+          const size_t num_residuals = AddImuRotationAveragingResiduals(
+              imu_edges_, imu_weight, reconstruction, imu_states, problem);
+          VLOG(1) << "Added " << num_residuals
+                  << " inertial rotation residuals";
+        };
+  }
+
   if (!RunRotationAveraging(
           custom_options, *pose_graph_, *reconstruction_, pose_priors)) {
     return false;
@@ -170,6 +233,17 @@ bool GlobalMapper::RotationAveraging(const RotationEstimatorOptions& options) {
   VLOG(1) << reconstruction_->NumRegImages() << " / "
           << reconstruction_->NumImages()
           << " images are within the connected component.";
+
+  if (!imu_states.empty()) {
+    std::vector<double> gyro_bias_norms;
+    gyro_bias_norms.reserve(imu_states.size());
+    for (const auto& [_, imu_state] : imu_states) {
+      gyro_bias_norms.push_back(imu_state.bias_gyro().norm());
+    }
+    LOG(INFO) << "Rotation averaging with IMU on " << imu_states.size()
+              << " frames, median gyro bias " << Median(gyro_bias_norms)
+              << " rad/s";
+  }
 
   return true;
 }
@@ -319,11 +393,27 @@ void GlobalMapper::EstablishTracks(const GlobalMapperOptions& options) {
             << ", after filtering: " << reconstruction_->NumPoints3D();
 }
 
-bool GlobalMapper::GlobalPositioning(const GlobalPositionerOptions& options,
-                                     double max_angular_reproj_error_deg,
-                                     double max_normalized_reproj_error,
-                                     double min_tri_angle_deg) {
-  if (!RunGlobalPositioning(options, *pose_graph_, *reconstruction_)) {
+bool GlobalMapper::GlobalPositioning(
+    const GlobalPositionerOptions& options,
+    double max_angular_reproj_error_deg,
+    double max_normalized_reproj_error,
+    double min_tri_angle_deg,
+    const std::optional<GlobalPositioningImuOptions>& imu_options) {
+  imu_states_.clear();
+  imu_global_positioning_summary_ = GlobalPositioningImuSummary();
+  if (imu_options.has_value() && !imu_edges_.empty()) {
+    if (!RunGlobalPositioningWithImu(options,
+                                     *imu_options,
+                                     *pose_graph_,
+                                     imu_edges_,
+                                     *reconstruction_,
+                                     &imu_states_,
+                                     &imu_global_positioning_summary_)) {
+      LOG(ERROR) << "Global positioning with IMU failed";
+      imu_states_.clear();
+      return false;
+    }
+  } else if (!RunGlobalPositioning(options, *pose_graph_, *reconstruction_)) {
     return false;
   }
 
@@ -373,10 +463,11 @@ bool GlobalMapper::GlobalPositioning(const GlobalPositionerOptions& options,
       reconstruction_->Point3DIds(),
       ReprojectionErrorType::NORMALIZED);
 
-  // Normalize the structure for numerical stability.
+  // Normalize the structure for numerical stability, keeping a metric scale.
   // TODO: Skip normalization when position priors are used (similar to
   // incremental mapper's !HasMetricScale() condition).
-  reconstruction_->Normalize();
+  reconstruction_->Normalize(
+      /*fixed_scale=*/reconstruction_->HasMetricScale());
 
   return true;
 }
@@ -417,10 +508,12 @@ bool GlobalMapper::IterativeBundleAdjustment(
     LOG(INFO) << "Global bundle adjustment iteration " << ite + 1 << " / "
               << num_iterations << " finished";
 
-    // Normalize the structure for numerical stability.
+    // Normalize the structure for numerical stability, keeping a metric
+    // scale.
     // TODO: Skip normalization when position priors are used (similar to
     // incremental mapper's !HasMetricScale() condition).
-    reconstruction_->Normalize();
+    reconstruction_->Normalize(
+        /*fixed_scale=*/reconstruction_->HasMetricScale());
 
     // Report progress for this refinement iteration and stop early if
     // requested. The filter passes above leave point3D.error in normalized
@@ -526,10 +619,11 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
     return false;
   }
 
-  // Normalize the structure for numerical stability.
+  // Normalize the structure for numerical stability, keeping a metric scale.
   // TODO: Skip normalization when position priors are used (similar to
   // incremental mapper's !HasMetricScale() condition).
-  reconstruction_->Normalize();
+  reconstruction_->Normalize(
+      /*fixed_scale=*/reconstruction_->HasMetricScale());
 
   obs_manager.FilterPoints3DWithLargeReprojectionError(
       max_normalized_reproj_error,
@@ -564,12 +658,21 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     return on_progress();
   };
 
+  const bool use_imu = options.use_imu && database_cache_->NumImuData() > 0;
+  if (use_imu) {
+    PreintegrateImu(options.imu_preintegration, options.imu_state_time_step);
+  } else {
+    imu_edges_.clear();
+  }
+
   // Run rotation averaging
   if (!options.skip_rotation_averaging) {
     LOG_HEADING1("Running rotation averaging");
     Timer run_timer;
     run_timer.Start();
-    if (!RotationAveraging(options.RotationAveraging())) {
+    if (!RotationAveraging(
+            options.RotationAveraging(),
+            use_imu ? options.imu_rotation_averaging_weight : 0.0)) {
       return false;
     }
     LOG(INFO) << "Rotation averaging done in " << run_timer.ElapsedSeconds()
@@ -591,10 +694,13 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     LOG_HEADING1("Running global positioning");
     Timer run_timer;
     run_timer.Start();
-    if (!GlobalPositioning(options.GlobalPositioning(),
-                           options.max_angular_reproj_error_deg,
-                           options.max_normalized_reproj_error,
-                           options.min_tri_angle_deg)) {
+    if (!GlobalPositioning(
+            options.GlobalPositioning(),
+            options.max_angular_reproj_error_deg,
+            options.max_normalized_reproj_error,
+            options.min_tri_angle_deg,
+            use_imu ? std::make_optional(options.imu_global_positioning)
+                    : std::nullopt)) {
       return false;
     }
     LOG(INFO) << "Global positioning done in " << run_timer.ElapsedSeconds()
@@ -605,6 +711,15 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     if (report_and_check_stop()) {
       return true;
     }
+  }
+
+  // Bundle adjustment and retriangulation do not use the IMU. They change the
+  // scale of the reconstruction, so the metric scale and the IMU states of
+  // global positioning with IMU no longer hold afterwards.
+  if (!imu_states_.empty() &&
+      (!options.skip_bundle_adjustment || !options.skip_retriangulation)) {
+    reconstruction_->SetHasMetricScale(false);
+    imu_states_.clear();
   }
 
   // Bundle adjustment
