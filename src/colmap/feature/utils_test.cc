@@ -5,6 +5,9 @@
 #include "colmap/math/random_eigen.h"
 #include "colmap/sensor/bitmap.h"
 
+#include <cmath>
+#include <limits>
+
 #include <gtest/gtest.h>
 
 namespace colmap {
@@ -64,6 +67,42 @@ TEST(FeatureDescriptorsToUnsignedByte, Nominal) {
                 descriptors_uint8(r, c));
     }
   }
+}
+
+TEST(FeatureDescriptorsToUnsignedByte, RoundingBoundaries) {
+  // Use a column block to also cover an input with a non-contiguous row stride.
+  FeatureDescriptorsFloatData descriptors(3, 258);
+  descriptors.setConstant(-1);
+  for (int value = 0; value < 256; ++value) {
+    const float half_integer = (value + 0.5f) / 512.0f;
+    descriptors(0, value + 1) = std::nextafter(half_integer, 0.0f);
+    descriptors(1, value + 1) = half_integer;
+    descriptors(2, value + 1) = std::nextafter(half_integer, 1.0f);
+  }
+
+  const FeatureDescriptorsData quantized =
+      FeatureDescriptorsToUnsignedByte(descriptors.middleCols(1, 256));
+  ASSERT_EQ(quantized.rows(), 3);
+  ASSERT_EQ(quantized.cols(), 256);
+  for (int value = 0; value < 256; ++value) {
+    EXPECT_EQ(quantized(0, value), value);
+    EXPECT_EQ(quantized(1, value), std::min(value + 1, 255));
+    EXPECT_EQ(quantized(2, value), std::min(value + 1, 255));
+  }
+}
+
+TEST(FeatureDescriptorsToUnsignedByte, SaturationAndEmptyInput) {
+  FeatureDescriptorsFloatData descriptors(1, 7);
+  descriptors << -std::numeric_limits<float>::infinity(), -1, -0.5f / 512, 0, 1,
+      std::numeric_limits<float>::max(), std::numeric_limits<float>::infinity();
+  FeatureDescriptorsData expected(1, 7);
+  expected << 0, 0, 0, 0, 255, 255, 255;
+  EXPECT_EQ(FeatureDescriptorsToUnsignedByte(descriptors), expected);
+
+  const FeatureDescriptorsData empty =
+      FeatureDescriptorsToUnsignedByte(FeatureDescriptorsFloatData(0, 128));
+  EXPECT_EQ(empty.rows(), 0);
+  EXPECT_EQ(empty.cols(), 128);
 }
 
 TEST(ExtractTopScaleFeatures, Nominal) {
