@@ -43,7 +43,7 @@ TEST(ProgressiveSampler, Progressive) {
   const size_t kNumSamples = 5;
   ProgressiveSampler sampler(kNumSamples);
   sampler.Initialize(50);
-  size_t prev_last_sample = 5;
+  size_t prev_last_sample = kNumSamples - 1;
   for (size_t i = 0; i < 100; ++i) {
     std::vector<size_t> samples;
     sampler.Sample(&samples);
@@ -52,6 +52,25 @@ TEST(ProgressiveSampler, Progressive) {
       EXPECT_LT(samples[i], samples.back());
       EXPECT_GE(samples.back(), prev_last_sample);
       prev_last_sample = samples.back();
+    }
+  }
+}
+
+TEST(ProgressiveSampler, RankedPrefixSchedule) {
+  ProgressiveSampler sampler(5);
+  // Equations 4 and 5 give cumulative prefix thresholds of 1, 2, 4, and 8 for
+  // prefixes of 5, 6, 7, and 8 correspondences, respectively.
+  for (int repetition = 0; repetition < 2; ++repetition) {
+    sampler.Initialize(50);
+    for (const size_t last_idx : {4, 5, 6, 6, 7, 7, 7, 7, 8}) {
+      std::vector<size_t> samples;
+      sampler.Sample(&samples);
+      ASSERT_EQ(samples.size(), 5);
+      EXPECT_EQ(samples.back(), last_idx);
+      EXPECT_EQ(FlatHashSet<size_t>(samples.begin(), samples.end()).size(), 5);
+      for (const size_t sample : samples) {
+        EXPECT_LE(sample, last_idx);
+      }
     }
   }
 }
