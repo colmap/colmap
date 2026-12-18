@@ -6,6 +6,8 @@
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 #include "colmap/util/hash_containers.h"
 
+#include <cmath>
+
 namespace colmap {
 
 bool BundleAdjustmentSummary::IsSolutionUsable() const {
@@ -272,6 +274,16 @@ BundleAdjustmentBackendOptions& BundleAdjustmentBackendOptions::operator=(
   return *this;
 }
 
+bool BundleAdjustmentCameraBoundsOptions::Check() const {
+  CHECK_OPTION(std::isfinite(min_focal_length_ratio));
+  CHECK_OPTION(std::isfinite(max_focal_length_ratio));
+  CHECK_OPTION(std::isfinite(max_extra_param));
+  CHECK_OPTION_GT(min_focal_length_ratio, 0);
+  CHECK_OPTION_GE(max_focal_length_ratio, min_focal_length_ratio);
+  CHECK_OPTION_GE(max_extra_param, 0);
+  return true;
+}
+
 bool BundleAdjustmentPosePriorOptions::Check() const {
   CHECK_OPTION(position_stddev.allFinite() &&
                (position_stddev.array() > 0).all());
@@ -279,6 +291,9 @@ bool BundleAdjustmentPosePriorOptions::Check() const {
 }
 
 bool BundleAdjustmentOptions::Check() const {
+  CHECK_OPTION(camera_bounds.Check());
+  CHECK_OPTION(!camera_bounds.enabled ||
+               backend != BundleAdjustmentBackend::CASPAR);
   CHECK_OPTION(pose_prior.Check());
   CHECK_OPTION(!pose_prior.use_position ||
                backend != BundleAdjustmentBackend::CASPAR);

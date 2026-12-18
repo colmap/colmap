@@ -335,3 +335,23 @@ def test_bundle_adjustment_pipeline(
     options = pycolmap.BundleAdjustmentOptions()
     options.print_summary = False
     pycolmap.bundle_adjustment(reconstruction, options)
+
+
+def test_camera_bounds_options() -> None:
+    options = pycolmap.BundleAdjustmentOptions()
+    assert options.camera_bounds.enabled is False
+    assert options.camera_bounds.min_focal_length_ratio == 0.1
+    assert options.camera_bounds.max_focal_length_ratio == 10.0
+    assert options.camera_bounds.max_extra_param == 1.0
+    assert options.camera_bounds.check()
+    assert options.check()
+
+    options.camera_bounds.enabled = True
+    options.camera_bounds.max_extra_param = -1.0
+    assert not options.camera_bounds.check()
+    assert not options.check()
+
+    pipeline_options = pycolmap.IncrementalPipelineOptions()
+    assert pipeline_options.ba_bound_camera_params is False
+    pipeline_options.ba_bound_camera_params = True
+    assert pipeline_options.ba_bound_camera_params is True

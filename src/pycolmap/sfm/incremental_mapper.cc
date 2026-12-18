@@ -103,6 +103,11 @@ void BindIncrementalPipeline(py::module& m) {
           "ba_refine_extra_params",
           &Opts::ba_refine_extra_params,
           "Whether to refine extra parameters during the reconstruction.")
+      .def_readwrite("ba_bound_camera_params",
+                     &Opts::ba_bound_camera_params,
+                     "Whether to bound camera parameters during bundle "
+                     "adjustment using min_focal_length_ratio, "
+                     "max_focal_length_ratio, and max_extra_param.")
       .def_readwrite("ba_refine_sensor_from_rig",
                      &Opts::ba_refine_sensor_from_rig,
                      "Whether to refine rig poses during the reconstruction.")

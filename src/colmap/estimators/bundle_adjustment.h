@@ -136,6 +136,19 @@ struct BundleAdjustmentBackendOptions {
       BundleAdjustmentBackendOptions&& other) = default;
 };
 
+// Solver-agnostic camera parameter bounds options for bundle adjustment.
+struct BundleAdjustmentCameraBoundsOptions {
+  // Whether to bound camera parameters to prevent degenerate intrinsics.
+  bool enabled = false;
+
+  // Thresholds passed to Camera::ParamsBounds.
+  double min_focal_length_ratio = kDefaultMinFocalLengthRatio;
+  double max_focal_length_ratio = kDefaultMaxFocalLengthRatio;
+  double max_extra_param = kDefaultMaxExtraParam;
+
+  bool Check() const;
+};
+
 // Solver-agnostic pose-prior options for bundle adjustment.
 struct BundleAdjustmentPosePriorOptions {
   // Whether to use position priors on camera projection centers.
@@ -186,6 +199,9 @@ struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
   // Only takes effect when refine_rig_from_world is true.
   // When true, only translation is refined.
   bool constant_rig_from_world_rotation = false;
+
+  // Camera parameter bounds options.
+  BundleAdjustmentCameraBoundsOptions camera_bounds;
 
   // Pose-prior options.
   BundleAdjustmentPosePriorOptions pose_prior;
