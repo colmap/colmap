@@ -4,8 +4,10 @@
 
 #include "colmap/math/random.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <tuple>
 
 #include <ceres/ceres.h>
 #include <gtest/gtest.h>
@@ -642,6 +644,39 @@ TEST(EUCMCamera, RejectsInvalidExtraParams) {
       0.1,
       2.0,
       1.0));
+  // Beta is centered around its pinhole neutral value 1.0 (|beta - 1| <= m).
+  EXPECT_FALSE(
+      CameraModelHasBogusParams(EUCMCameraModel::model_id,
+                                {651.123, 655.123, 386.123, 511.123, 0.56, 1.3},
+                                1000,
+                                1000,
+                                0.1,
+                                2.0,
+                                1.0));
+  EXPECT_TRUE(CameraModelHasBogusParams(
+      EUCMCameraModel::model_id,
+      {651.123, 655.123, 386.123, 511.123, 0.56, 2.01},
+      1000,
+      1000,
+      0.1,
+      2.0,
+      1.0));
+  EXPECT_FALSE(
+      CameraModelHasBogusParams(EUCMCameraModel::model_id,
+                                {651.123, 655.123, 386.123, 511.123, 0.0, 1.0},
+                                1000,
+                                1000,
+                                0.1,
+                                2.0,
+                                0.0));
+  EXPECT_TRUE(
+      CameraModelHasBogusParams(EUCMCameraModel::model_id,
+                                {651.123, 655.123, 386.123, 511.123, 0.0, 0.4},
+                                1000,
+                                1000,
+                                0.1,
+                                2.0,
+                                0.5));
 }
 
 TEST(SkewedPinhole, Nominal) {
@@ -753,6 +788,167 @@ TEST(CameraModelRescale, Spherical) {
                      /*scale_y=*/0.5,
                      params);
   EXPECT_EQ(params, (std::vector<double>{1600, 200}));
+}
+
+const std::vector<CameraModelId>& AllCameraModelIds() {
+  static const std::vector<CameraModelId> model_ids = {
+#define CAMERA_MODEL_CASE(CameraModel) CameraModel::model_id,
+      CAMERA_MODEL_CASES
+#undef CAMERA_MODEL_CASE
+  };
+  return model_ids;
+}
+
+class CameraModelParamsBoundsTest
+    : public ::testing::TestWithParam<CameraModelId> {};
+
+TEST_P(CameraModelParamsBoundsTest, DefaultParamsAreWithinBounds) {
+  constexpr size_t kWidth = 1600;
+  constexpr size_t kHeight = 1200;
+  constexpr double kFocalLength = 1000;
+
+  const CameraModelId model_id = GetParam();
+  const std::vector<double> params =
+      CameraModelInitializeParams(model_id, kFocalLength, kWidth, kHeight);
+
+  constexpr double kMinRatio = 0.1;
+  constexpr double kMaxRatio = 10.0;
+  constexpr double kMaxExtra = 1.0;
+
+  const CameraParamBounds bounds = CameraModelParamsBounds(
+      model_id, kWidth, kHeight, kMinRatio, kMaxRatio, kMaxExtra);
+
+  ASSERT_EQ(bounds.lower.size(), CameraModelNumParams(model_id));
+  ASSERT_EQ(bounds.upper.size(), CameraModelNumParams(model_id));
+
+  for (size_t idx = 0; idx < params.size(); ++idx) {
+    EXPECT_LE(bounds.lower[idx], bounds.upper[idx]) << "param " << idx;
+    EXPECT_GE(params[idx], bounds.lower[idx]) << "param " << idx;
+    EXPECT_LE(params[idx], bounds.upper[idx]) << "param " << idx;
+  }
+  EXPECT_FALSE(CameraModelHasBogusParams(
+      model_id, params, kWidth, kHeight, kMinRatio, kMaxRatio, kMaxExtra));
+}
+
+// Clamping any parameter vector into the bounds must yield parameters that the
+// bogus parameter filter accepts, for every camera model.
+TEST_P(CameraModelParamsBoundsTest, ClampedParamsAreNotBogus) {
+  constexpr double kFocalLength = 1000;
+
+  const CameraModelId model_id = GetParam();
+
+  // Include non-power-of-two image sizes that exercise IEEE-754 boundary
+  // rounding between ParamsBounds and HasBogusFocalLength, plus zero and tight
+  // max_extra_param.
+  for (const auto& [width, height] : {std::pair<size_t, size_t>(1600, 1200),
+                                      std::pair<size_t, size_t>(3000, 2000),
+                                      std::pair<size_t, size_t>(6000, 4000),
+                                      std::pair<size_t, size_t>(6720, 4480)}) {
+    for (const auto& [min_ratio, max_ratio, max_extra] :
+         {std::tuple(0.1, 10.0, 0.0),
+          std::tuple(0.1, 10.0, 0.1),
+          std::tuple(0.2, 5.0, 0.5),
+          std::tuple(0.1, 10.0, 1.0),
+          std::tuple(0.1, 10.0, 2.0)}) {
+      const CameraParamBounds bounds = CameraModelParamsBounds(
+          model_id, width, height, min_ratio, max_ratio, max_extra);
+      for (size_t idx = 0; idx < bounds.lower.size(); ++idx) {
+        ASSERT_LE(bounds.lower[idx], bounds.upper[idx]) << "param " << idx;
+      }
+
+      for (const double bogus_value : {-1e6, -10.0, 0.0, 10.0, 1e6}) {
+        std::vector<double> params =
+            CameraModelInitializeParams(model_id, kFocalLength, width, height);
+        for (size_t idx = 0; idx < params.size(); ++idx) {
+          params[idx] =
+              std::clamp(bogus_value, bounds.lower[idx], bounds.upper[idx]);
+        }
+        EXPECT_FALSE(CameraModelHasBogusParams(
+            model_id, params, width, height, min_ratio, max_ratio, max_extra))
+            << "model " << CameraModelIdToName(model_id) << ", size " << width
+            << "x" << height << ", max_extra " << max_extra << ", bogus value "
+            << bogus_value;
+      }
+
+      // Alternating lower/upper corners (e.g. min focal length + max skew).
+      for (int parity = 0; parity < 2; ++parity) {
+        std::vector<double> params =
+            CameraModelInitializeParams(model_id, kFocalLength, width, height);
+        for (size_t idx = 0; idx < params.size(); ++idx) {
+          const double val = (static_cast<int>(idx) % 2 == parity) ? -1e6 : 1e6;
+          params[idx] = std::clamp(val, bounds.lower[idx], bounds.upper[idx]);
+        }
+        EXPECT_FALSE(CameraModelHasBogusParams(
+            model_id, params, width, height, min_ratio, max_ratio, max_extra))
+            << "model " << CameraModelIdToName(model_id) << ", size " << width
+            << "x" << height << ", max_extra " << max_extra << ", parity "
+            << parity;
+      }
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(AllCameraModels,
+                         CameraModelParamsBoundsTest,
+                         ::testing::ValuesIn(AllCameraModelIds()),
+                         [](const auto& info) {
+                           return CameraModelIdToName(info.param);
+                         });
+
+TEST(CameraModelParamsBounds, SkewedPinholeAllowsPixelScaleSkew) {
+  constexpr size_t kWidth = 1600;
+  constexpr size_t kHeight = 1200;
+  constexpr double kMinRatio = 0.1;
+  constexpr double kMaxRatio = 10.0;
+  constexpr double kMaxExtra = 1.0;
+
+  const CameraParamBounds bounds =
+      CameraModelParamsBounds(SkewedPinholeCameraModel::model_id,
+                              kWidth,
+                              kHeight,
+                              kMinRatio,
+                              kMaxRatio,
+                              kMaxExtra);
+  EXPECT_DOUBLE_EQ(bounds.lower[4], -kMaxExtra * bounds.lower[0]);
+  EXPECT_DOUBLE_EQ(bounds.upper[4], kMaxExtra * bounds.lower[0]);
+
+  // Even at the minimum focal length, extreme skew inside the box is non-bogus.
+  const std::vector<double> params = {
+      bounds.lower[0], bounds.lower[1], 800, 600, bounds.upper[4]};
+  EXPECT_FALSE(CameraModelHasBogusParams(SkewedPinholeCameraModel::model_id,
+                                         params,
+                                         kWidth,
+                                         kHeight,
+                                         kMinRatio,
+                                         kMaxRatio,
+                                         kMaxExtra));
+}
+
+TEST(CameraModelParamsBounds, InvalidModelThrows) {
+  EXPECT_THROW(CameraModelParamsBounds(
+                   CameraModelId::kInvalid, 100, 100, 0.1, 10.0, 1.0),
+               std::domain_error);
+}
+
+TEST(CameraModelParamsBounds, ZeroSizedPerspectiveCameraIsInfeasible) {
+  for (const CameraModelId model_id : AllCameraModelIds()) {
+    const CameraParamBounds bounds =
+        CameraModelParamsBounds(model_id, 0, 0, 0.1, 10.0, 1.0);
+    const auto focal_idxs = CameraModelFocalLengthIdxs(model_id);
+    if (!focal_idxs.empty()) {
+      for (const size_t idx : focal_idxs) {
+        EXPECT_GT(bounds.lower[idx], bounds.upper[idx])
+            << CameraModelIdToName(model_id);
+      }
+      for (const size_t idx : CameraModelPrincipalPointIdxs(model_id)) {
+        EXPECT_DOUBLE_EQ(bounds.lower[idx], 0.0);
+        EXPECT_DOUBLE_EQ(bounds.upper[idx], 0.0);
+      }
+    }
+  }
+  const CameraParamBounds skewed_bounds = CameraModelParamsBounds(
+      SkewedPinholeCameraModel::model_id, 0, 0, 0.1, 10.0, 1.0);
+  EXPECT_GT(skewed_bounds.lower[4], skewed_bounds.upper[4]);
 }
 
 }  // namespace
