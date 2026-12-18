@@ -12,9 +12,11 @@
 
 #include <array>
 #include <cfloat>
+#include <limits>
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <Eigen/Core>
@@ -285,12 +287,17 @@ struct BasePerspectiveCameraModel : public BaseCameraModel<CameraModel> {
                                          const size_t height,
                                          const T min_focal_length_ratio,
                                          const T max_focal_length_ratio) {
-    const T inv_max_size = 1.0 / std::max(width, height);
+    const size_t max_size = std::max(width, height);
+    if (max_size == 0) {
+      return true;
+    }
+    const T min_focal_length = min_focal_length_ratio * T(max_size);
+    const T max_focal_length = max_focal_length_ratio * T(max_size);
     for (const size_t idx : CameraModel::focal_length_idxs) {
-      const T focal_length_ratio = params[idx] * inv_max_size;
-      // Negated range check, so that NaN ratios read as bogus.
-      if (!(focal_length_ratio >= min_focal_length_ratio &&
-            focal_length_ratio <= max_focal_length_ratio)) {
+      // Negated range check, so that NaN values read as bogus.
+      if (!(std::isfinite(GetScalarValue(params[idx])) &&
+            params[idx] >= min_focal_length &&
+            params[idx] <= max_focal_length)) {
         return true;
       }
     }
@@ -319,6 +326,42 @@ struct BasePerspectiveCameraModel : public BaseCameraModel<CameraModel> {
     }
 
     return false;
+  }
+
+  // Lower and upper bounds for the parameters, consistent with HasBogusParams:
+  // a parameter vector inside these bounds is never bogus. Unconstrained
+  // parameters are bounded by +/- infinity. Note that the converse does not
+  // hold for every model, i.e. a non-bogus parameter vector may lie outside
+  // the bounds when a closed box cannot express a strict inequality or a
+  // parameter-coupled constraint.
+  static inline std::pair<std::vector<double>, std::vector<double>>
+  ParamsBounds(const size_t width,
+               const size_t height,
+               const double min_focal_length_ratio,
+               const double max_focal_length_ratio,
+               const double max_extra_param) {
+    std::vector<double> lower_bounds(CameraModel::num_params,
+                                     -std::numeric_limits<double>::infinity());
+    std::vector<double> upper_bounds(CameraModel::num_params,
+                                     std::numeric_limits<double>::infinity());
+
+    const double max_size = std::max(width, height);
+    for (const size_t idx : CameraModel::focal_length_idxs) {
+      lower_bounds[idx] = min_focal_length_ratio * max_size;
+      upper_bounds[idx] = max_focal_length_ratio * max_size;
+    }
+
+    lower_bounds[CameraModel::principal_point_idxs[0]] = 0;
+    upper_bounds[CameraModel::principal_point_idxs[0]] = width;
+    lower_bounds[CameraModel::principal_point_idxs[1]] = 0;
+    upper_bounds[CameraModel::principal_point_idxs[1]] = height;
+
+    for (const size_t idx : CameraModel::extra_params_idxs) {
+      lower_bounds[idx] = -max_extra_param;
+      upper_bounds[idx] = max_extra_param;
+    }
+
+    return {std::move(lower_bounds), std::move(upper_bounds)};
   }
 
   template <typename T>
@@ -531,6 +574,20 @@ struct BasePerspectiveCameraModel : public BaseCameraModel<CameraModel> {
 
 template <typename CameraModel>
 struct BaseSphericalCameraModel : public BaseCameraModel<CameraModel> {
+  // Spherical models have no plausibility bounds on their metadata parameters
+  // (see HasBogusParams), so all parameters are unbounded.
+  static inline std::pair<std::vector<double>, std::vector<double>>
+  ParamsBounds(const size_t /*width*/,
+               const size_t /*height*/,
+               const double /*min_focal_length_ratio*/,
+               const double /*max_focal_length_ratio*/,
+               const double /*max_extra_param*/) {
+    return {std::vector<double>(CameraModel::num_params,
+                                -std::numeric_limits<double>::infinity()),
+            std::vector<double>(CameraModel::num_params,
+                                std::numeric_limits<double>::infinity())};
+  }
+
   // Rescale the parameters in-place for a new image resolution. Only the image
   // dimensions (w, h), carried by the metadata group, track the rescaled image;
   // any extra parameters are resolution independent and left untouched.
