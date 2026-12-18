@@ -21,6 +21,23 @@ COLMAP_ADD_LIBRARY(
         Eigen3::Eigen
 )
 
+COLMAP_ADD_PROTO_LIBRARY(
+    NAME colmap_geometry_proto
+    PROTO_ROOT "${PROJECT_SOURCE_DIR}/src"
+    PROTOS proto/geometry.proto
+)
+
+COLMAP_ADD_LIBRARY(
+    NAME colmap_geometry_proto_utils
+    TYPE STATIC
+    EXPORT_PRIVATE
+    SRCS
+        proto/conversion.h proto/conversion.cc
+    PUBLIC_LINK_LIBS
+        colmap_geometry
+        colmap_geometry_proto
+)
+
 if(TESTS_ENABLED)
     target_sources(
         colmap_geometry
@@ -29,6 +46,12 @@ if(TESTS_ENABLED)
             sim3_matchers.h
     )
 endif()
+
+COLMAP_ADD_TEST(
+    NAME proto_conversion_test
+    SRCS proto/conversion_test.cc
+    LINK_LIBS colmap_geometry_proto_utils
+)
 
 COLMAP_ADD_TEST(
     NAME bbox_test

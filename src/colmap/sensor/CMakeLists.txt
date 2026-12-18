@@ -33,6 +33,33 @@ COLMAP_ADD_LIBRARY(
         OpenImageIO::OpenImageIO
 )
 
+COLMAP_ADD_PROTO_LIBRARY(
+    NAME colmap_sensor_proto
+    PROTO_ROOT "${PROJECT_SOURCE_DIR}/src"
+    PROTOS proto/sensor.proto
+    PUBLIC_LINK_LIBS
+        colmap_geometry_proto
+)
+
+COLMAP_ADD_LIBRARY(
+    NAME colmap_sensor_proto_utils
+    TYPE STATIC
+    EXPORT_PRIVATE
+    SRCS
+        proto/conversion.h proto/conversion.cc
+    PUBLIC_LINK_LIBS
+        colmap_sensor
+        colmap_sensor_proto
+    PRIVATE_LINK_LIBS
+        colmap_geometry_proto_utils
+)
+
+COLMAP_ADD_TEST(
+    NAME proto_conversion_test
+    SRCS proto/conversion_test.cc
+    LINK_LIBS colmap_sensor_proto_utils
+)
+
 COLMAP_ADD_TEST(
     NAME bitmap_test
     SRCS bitmap_test.cc
