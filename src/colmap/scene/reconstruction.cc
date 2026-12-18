@@ -956,6 +956,12 @@ double Reconstruction::ComputeMeanReprojectionError() const {
 }
 
 void Reconstruction::UpdatePoint3DErrors() {
+  struct CachedImage {
+    const class Image* image = nullptr;
+    Rigid3d cam_from_world;
+  };
+  FlatHashMap<image_t, CachedImage> cached_images;
+
   for (auto& [_, point3D] : points3D_) {
     if (point3D.track.Length() == 0) {
       point3D.error = 0;
@@ -963,11 +969,16 @@ void Reconstruction::UpdatePoint3DErrors() {
     }
     point3D.error = 0;
     for (const auto& track_el : point3D.track.Elements()) {
-      const auto& image = Image(track_el.image_id);
+      const auto [it, inserted] = cached_images.try_emplace(track_el.image_id);
+      if (inserted) {
+        it->second.image = &Image(track_el.image_id);
+        it->second.cam_from_world = it->second.image->CamFromWorld();
+      }
+      const auto& image = *it->second.image;
       const auto& point2D = image.Point2D(track_el.point2D_idx);
       const auto& camera = *image.CameraPtr();
       point3D.error += std::sqrt(CalculateSquaredReprojectionError(
-          point2D.xy, point3D.xyz, image.CamFromWorld(), camera));
+          point2D.xy, point3D.xyz, it->second.cam_from_world, camera));
     }
     point3D.error /= point3D.track.Length();
   }
