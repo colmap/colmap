@@ -7,6 +7,14 @@
 #include "colmap/geometry/rigid3.h"
 #include "colmap/sensor/models.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
 #include <Eigen/Core>
 #include <ceres/ceres.h>
 #include <ceres/rotation.h>
@@ -17,15 +25,21 @@ namespace colmap {
 // coordinate at the ±π seam, so a raw pixel residual can jump by ~width across
 // the seam (e.g. an observation at x ≈ 0 whose 3D point reprojects to
 // x ≈ width). Wrap the x-residual into [-width/2, width/2) so the
-// bundle-adjustment cost stays continuous across the seam. The offset is
-// locally constant, so it does not perturb the residual's derivatives. No-op
-// for non-periodic camera models. (Elevation has no wrap, so y is untouched.)
+// bundle-adjustment cost stays continuous across the seam. The integer wrap
+// count is locally constant, so pose and 3D-point derivatives are unaffected,
+// while d(residual[0])/d(width) shifts by -wrap. No-op for non-periodic camera
+// models. (Elevation has no wrap, so y is untouched.)
 template <typename CameraModel, typename T>
 inline void WrapEquirectangularHorizontalSeam(const T* camera_params,
-                                              T* residuals) {
+                                              T* residuals,
+                                              T* J_params = nullptr) {
   if constexpr (CameraModel::model_id == CameraModelId::kEquirectangular) {
     const T width = camera_params[0];
-    residuals[0] -= width * ceres::floor(residuals[0] / width + T(0.5));
+    const T wrap = ceres::floor(residuals[0] / width + T(0.5));
+    residuals[0] -= width * wrap;
+    if (J_params != nullptr) {
+      J_params[0] -= wrap;
+    }
   }
 }
 
@@ -50,6 +64,28 @@ inline void ComputeImgReprojError(const T* camera_params,
   }
 }
 
+namespace internal {
+
+inline void ZeroResidualsAndJacobians(const ceres::CostFunction& cost_function,
+                                      double* residuals,
+                                      double** jacobians) {
+  const int num_residuals = cost_function.num_residuals();
+  std::fill_n(residuals, num_residuals, 0.0);
+  if (jacobians != nullptr) {
+    const std::vector<int32_t>& block_sizes =
+        cost_function.parameter_block_sizes();
+    for (size_t i = 0; i < block_sizes.size(); ++i) {
+      if (jacobians[i] != nullptr) {
+        std::fill_n(jacobians[i],
+                    static_cast<size_t>(num_residuals) * block_sizes[i],
+                    0.0);
+      }
+    }
+  }
+}
+
+}  // namespace internal
+
 // Full reprojection error cost function with analytical Jacobians.
 // Requires camera model to implement ImgFromCamWithJac().
 template <typename CameraModel>
@@ -71,13 +107,6 @@ class AnalyticalReprojErrorCostFunction
     double* J_params = jacobians ? jacobians[2] : nullptr;
 
     Eigen::Map<Eigen::Vector2d> residuals_vec(residuals);
-
-    Eigen::Map<Eigen::Matrix<double, 2, 3, Eigen::RowMajor>> J_point_mat(
-        J_point);
-    Eigen::Map<Eigen::Matrix<double, 2, 7, Eigen::RowMajor>> J_pose_mat(J_pose);
-    Eigen::Map<
-        Eigen::Matrix<double, 2, CameraModel::num_params, Eigen::RowMajor>>
-        J_params_mat(J_params);
     Eigen::Matrix<double, 3, 4, Eigen::RowMajor> J_Rp_quat_mat;
     Eigen::Matrix<double, 2, 3, Eigen::RowMajor> J_uvw_mat;
 
@@ -96,30 +125,24 @@ class AnalyticalReprojErrorCostFunction
             &residuals[1],
             J_params,
             (J_point || J_pose) ? J_uvw_mat.data() : nullptr)) {
-      residuals_vec.setZero();
-      if (J_pose) {
-        J_pose_mat.setZero();
-      }
-      if (J_point) {
-        J_point_mat.setZero();
-      }
-      if (J_params) {
-        J_params_mat.setZero();
-      }
+      internal::ZeroResidualsAndJacobians(*this, residuals, jacobians);
       return true;
     }
 
     residuals_vec -= point2D_;
-    // No-op for non-periodic models. The offset is locally constant, so the
-    // analytic Jacobians below are unaffected.
-    WrapEquirectangularHorizontalSeam<CameraModel>(camera_params, residuals);
+    WrapEquirectangularHorizontalSeam<CameraModel>(
+        camera_params, residuals, J_params);
 
     if (J_point) {
+      Eigen::Map<Eigen::Matrix<double, 2, 3, Eigen::RowMajor>> J_point_mat(
+          J_point);
       J_point_mat =
           J_uvw_mat *
           EigenQuaternionMap<double>(cam_from_world).toRotationMatrix();
     }
     if (J_pose) {
+      Eigen::Map<Eigen::Matrix<double, 2, 7, Eigen::RowMajor>> J_pose_mat(
+          J_pose);
       J_pose_mat.leftCols<4>() = J_uvw_mat * J_Rp_quat_mat;
       J_pose_mat.rightCols<3>() = J_uvw_mat;
     }
@@ -158,11 +181,6 @@ class AnalyticalReprojErrorConstantPoseCostFunction
     double* J_params = jacobians ? jacobians[1] : nullptr;
 
     Eigen::Map<Eigen::Vector2d> residuals_vec(residuals);
-    Eigen::Map<Eigen::Matrix<double, 2, 3, Eigen::RowMajor>> J_point_mat(
-        J_point);
-    Eigen::Map<
-        Eigen::Matrix<double, 2, CameraModel::num_params, Eigen::RowMajor>>
-        J_params_mat(J_params);
     Eigen::Matrix<double, 2, 3, Eigen::RowMajor> J_uvw_mat;
 
     const Eigen::Vector3d point3D_in_cam =
@@ -177,22 +195,17 @@ class AnalyticalReprojErrorConstantPoseCostFunction
                                         &residuals[1],
                                         J_params,
                                         J_point ? J_uvw_mat.data() : nullptr)) {
-      residuals_vec.setZero();
-      if (J_point) {
-        J_point_mat.setZero();
-      }
-      if (J_params) {
-        J_params_mat.setZero();
-      }
+      internal::ZeroResidualsAndJacobians(*this, residuals, jacobians);
       return true;
     }
 
     residuals_vec -= point2D_;
-    // No-op for non-periodic models. The offset is locally constant, so the
-    // analytic Jacobian below is unaffected.
-    WrapEquirectangularHorizontalSeam<CameraModel>(camera_params, residuals);
+    WrapEquirectangularHorizontalSeam<CameraModel>(
+        camera_params, residuals, J_params);
 
     if (J_point) {
+      Eigen::Map<Eigen::Matrix<double, 2, 3, Eigen::RowMajor>> J_point_mat(
+          J_point);
       J_point_mat = J_uvw_mat * cam_from_world_rotation_;
     }
 
@@ -205,6 +218,336 @@ class AnalyticalReprojErrorConstantPoseCostFunction
   const Eigen::Vector3d cam_from_world_translation_;
 };
 
+// Reprojection error cost function with analytical Jacobians for a fixed 3D
+// point (variable camera pose and calibration). Analytical counterpart of
+// ReprojErrorConstantPoint3DCostFunctor.
+template <typename CameraModel>
+class AnalyticalReprojErrorConstantPoint3DCostFunction
+    : public ceres::SizedCostFunction<2, 7, CameraModel::num_params> {
+ public:
+  AnalyticalReprojErrorConstantPoint3DCostFunction(
+      const Eigen::Vector2d& point2D, const Eigen::Vector3d& point3D_in_world)
+      : point2D_(point2D), point3D_in_world_(point3D_in_world) {}
+
+  bool Evaluate(double const* const* parameters,
+                double* residuals,
+                double** jacobians) const override {
+    const double* cam_from_world = parameters[0];
+    const double* camera_params = parameters[1];
+
+    double* J_pose = jacobians ? jacobians[0] : nullptr;
+    double* J_params = jacobians ? jacobians[1] : nullptr;
+
+    Eigen::Map<Eigen::Vector2d> residuals_vec(residuals);
+    Eigen::Matrix<double, 3, 4, Eigen::RowMajor> J_Rp_quat_mat;
+    Eigen::Matrix<double, 2, 3, Eigen::RowMajor> J_uvw_mat;
+
+    const Eigen::Vector3d point3D_in_cam =
+        QuaternionRotatePointWithJac(cam_from_world,
+                                     point3D_in_world_.data(),
+                                     J_pose ? J_Rp_quat_mat.data() : nullptr) +
+        Eigen::Map<const Eigen::Vector3d>(cam_from_world + 4);
+
+    if (!CameraModel::ImgFromCamWithJac(camera_params,
+                                        point3D_in_cam[0],
+                                        point3D_in_cam[1],
+                                        point3D_in_cam[2],
+                                        &residuals[0],
+                                        &residuals[1],
+                                        J_params,
+                                        J_pose ? J_uvw_mat.data() : nullptr)) {
+      internal::ZeroResidualsAndJacobians(*this, residuals, jacobians);
+      return true;
+    }
+
+    residuals_vec -= point2D_;
+    WrapEquirectangularHorizontalSeam<CameraModel>(
+        camera_params, residuals, J_params);
+
+    if (J_pose) {
+      Eigen::Map<Eigen::Matrix<double, 2, 7, Eigen::RowMajor>> J_pose_mat(
+          J_pose);
+      J_pose_mat.leftCols<4>() = J_uvw_mat * J_Rp_quat_mat;
+      J_pose_mat.rightCols<3>() = J_uvw_mat;
+    }
+
+    return true;
+  }
+
+ private:
+  const Eigen::Vector2d point2D_;
+  const Eigen::Vector3d point3D_in_world_;
+};
+
+// Rig bundle adjustment cost function with analytical Jacobians for variable
+// 3D point, rig extrinsics (cam_from_rig), rig pose (rig_from_world), and
+// camera calibration. Analytical counterpart of RigReprojErrorCostFunctor.
+template <typename CameraModel>
+class AnalyticalRigReprojErrorCostFunction
+    : public ceres::SizedCostFunction<2, 3, 7, 7, CameraModel::num_params> {
+ public:
+  explicit AnalyticalRigReprojErrorCostFunction(const Eigen::Vector2d& point2D)
+      : point2D_(point2D) {}
+
+  bool Evaluate(double const* const* parameters,
+                double* residuals,
+                double** jacobians) const override {
+    const double* point3D_in_world = parameters[0];
+    const double* cam_from_rig = parameters[1];
+    const double* rig_from_world = parameters[2];
+    const double* camera_params = parameters[3];
+
+    double* J_point = jacobians ? jacobians[0] : nullptr;
+    double* J_cam_from_rig = jacobians ? jacobians[1] : nullptr;
+    double* J_rig_from_world = jacobians ? jacobians[2] : nullptr;
+    double* J_params = jacobians ? jacobians[3] : nullptr;
+
+    Eigen::Matrix<double, 3, 4, Eigen::RowMajor> J_Rrig_p_quat_mat;
+    Eigen::Matrix<double, 3, 4, Eigen::RowMajor> J_Rcam_prig_quat_mat;
+    Eigen::Matrix<double, 2, 3, Eigen::RowMajor> J_uvw_mat;
+
+    const Eigen::Vector3d point3D_in_rig =
+        QuaternionRotatePointWithJac(
+            rig_from_world,
+            point3D_in_world,
+            J_rig_from_world ? J_Rrig_p_quat_mat.data() : nullptr) +
+        Eigen::Map<const Eigen::Vector3d>(rig_from_world + 4);
+    const Eigen::Vector3d point3D_in_cam =
+        QuaternionRotatePointWithJac(
+            cam_from_rig,
+            point3D_in_rig.data(),
+            J_cam_from_rig ? J_Rcam_prig_quat_mat.data() : nullptr) +
+        Eigen::Map<const Eigen::Vector3d>(cam_from_rig + 4);
+
+    if (!CameraModel::ImgFromCamWithJac(
+            camera_params,
+            point3D_in_cam[0],
+            point3D_in_cam[1],
+            point3D_in_cam[2],
+            &residuals[0],
+            &residuals[1],
+            J_params,
+            (J_point || J_cam_from_rig || J_rig_from_world) ? J_uvw_mat.data()
+                                                            : nullptr)) {
+      internal::ZeroResidualsAndJacobians(*this, residuals, jacobians);
+      return true;
+    }
+
+    Eigen::Map<Eigen::Vector2d>(residuals) -= point2D_;
+    WrapEquirectangularHorizontalSeam<CameraModel>(
+        camera_params, residuals, J_params);
+
+    if (J_cam_from_rig) {
+      Eigen::Map<Eigen::Matrix<double, 2, 7, Eigen::RowMajor>>
+          J_cam_from_rig_mat(J_cam_from_rig);
+      J_cam_from_rig_mat.leftCols<4>() = J_uvw_mat * J_Rcam_prig_quat_mat;
+      J_cam_from_rig_mat.rightCols<3>() = J_uvw_mat;
+    }
+    if (J_point || J_rig_from_world) {
+      const Eigen::Matrix<double, 2, 3, Eigen::RowMajor> J_rig =
+          J_uvw_mat *
+          EigenQuaternionMap<double>(cam_from_rig).toRotationMatrix();
+      if (J_point) {
+        Eigen::Map<Eigen::Matrix<double, 2, 3, Eigen::RowMajor>> J_point_mat(
+            J_point);
+        J_point_mat =
+            J_rig *
+            EigenQuaternionMap<double>(rig_from_world).toRotationMatrix();
+      }
+      if (J_rig_from_world) {
+        Eigen::Map<Eigen::Matrix<double, 2, 7, Eigen::RowMajor>>
+            J_rig_from_world_mat(J_rig_from_world);
+        J_rig_from_world_mat.leftCols<4>() = J_rig * J_Rrig_p_quat_mat;
+        J_rig_from_world_mat.rightCols<3>() = J_rig;
+      }
+    }
+
+    return true;
+  }
+
+ private:
+  const Eigen::Vector2d point2D_;
+};
+
+// Rig bundle adjustment cost function with analytical Jacobians for fixed rig
+// extrinsics (cam_from_rig) and variable 3D point, rig pose, and calibration.
+// Analytical counterpart of RigReprojErrorConstantRigCostFunctor. Precomputes
+// the fixed rig extrinsic rotation matrix to reuse in both forward projection
+// and the chain rule.
+template <typename CameraModel>
+class AnalyticalRigReprojErrorConstantRigCostFunction
+    : public ceres::SizedCostFunction<2, 3, 7, CameraModel::num_params> {
+ public:
+  AnalyticalRigReprojErrorConstantRigCostFunction(
+      const Eigen::Vector2d& point2D, const Rigid3d& cam_from_rig)
+      : point2D_(point2D),
+        cam_from_rig_rotation_(cam_from_rig.rotation().toRotationMatrix()),
+        cam_from_rig_translation_(cam_from_rig.translation()) {}
+
+  bool Evaluate(double const* const* parameters,
+                double* residuals,
+                double** jacobians) const override {
+    const double* point3D_in_world = parameters[0];
+    const double* rig_from_world = parameters[1];
+    const double* camera_params = parameters[2];
+
+    double* J_point = jacobians ? jacobians[0] : nullptr;
+    double* J_rig_from_world = jacobians ? jacobians[1] : nullptr;
+    double* J_params = jacobians ? jacobians[2] : nullptr;
+
+    Eigen::Matrix<double, 3, 4, Eigen::RowMajor> J_Rrig_p_quat_mat;
+    Eigen::Matrix<double, 2, 3, Eigen::RowMajor> J_uvw_mat;
+
+    const Eigen::Vector3d point3D_in_rig =
+        QuaternionRotatePointWithJac(
+            rig_from_world,
+            point3D_in_world,
+            J_rig_from_world ? J_Rrig_p_quat_mat.data() : nullptr) +
+        Eigen::Map<const Eigen::Vector3d>(rig_from_world + 4);
+    const Eigen::Vector3d point3D_in_cam =
+        cam_from_rig_rotation_ * point3D_in_rig + cam_from_rig_translation_;
+
+    if (!CameraModel::ImgFromCamWithJac(
+            camera_params,
+            point3D_in_cam[0],
+            point3D_in_cam[1],
+            point3D_in_cam[2],
+            &residuals[0],
+            &residuals[1],
+            J_params,
+            (J_point || J_rig_from_world) ? J_uvw_mat.data() : nullptr)) {
+      internal::ZeroResidualsAndJacobians(*this, residuals, jacobians);
+      return true;
+    }
+
+    Eigen::Map<Eigen::Vector2d>(residuals) -= point2D_;
+    WrapEquirectangularHorizontalSeam<CameraModel>(
+        camera_params, residuals, J_params);
+
+    if (J_point || J_rig_from_world) {
+      const Eigen::Matrix<double, 2, 3, Eigen::RowMajor> J_rig =
+          J_uvw_mat * cam_from_rig_rotation_;
+      if (J_point) {
+        Eigen::Map<Eigen::Matrix<double, 2, 3, Eigen::RowMajor>> J_point_mat(
+            J_point);
+        J_point_mat =
+            J_rig *
+            EigenQuaternionMap<double>(rig_from_world).toRotationMatrix();
+      }
+      if (J_rig_from_world) {
+        Eigen::Map<Eigen::Matrix<double, 2, 7, Eigen::RowMajor>>
+            J_rig_from_world_mat(J_rig_from_world);
+        J_rig_from_world_mat.leftCols<4>() = J_rig * J_Rrig_p_quat_mat;
+        J_rig_from_world_mat.rightCols<3>() = J_rig;
+      }
+    }
+
+    return true;
+  }
+
+ private:
+  const Eigen::Vector2d point2D_;
+  const Eigen::Matrix3d cam_from_rig_rotation_;
+  const Eigen::Vector3d cam_from_rig_translation_;
+};
+
+// Scaled rig bundle adjustment cost function with analytical Jacobians.
+// Analytical counterpart of ScaledRigReprojErrorCostFunctor.
+template <typename CameraModel>
+class AnalyticalScaledRigReprojErrorCostFunction
+    : public ceres::SizedCostFunction<2, 3, 7, 8, CameraModel::num_params> {
+ public:
+  explicit AnalyticalScaledRigReprojErrorCostFunction(
+      const Eigen::Vector2d& point2D, bool use_log_scale = true)
+      : point2D_(point2D), use_log_scale_(use_log_scale) {}
+
+  bool Evaluate(double const* const* parameters,
+                double* residuals,
+                double** jacobians) const override {
+    const double* point3D_in_world = parameters[0];
+    const double* cam_from_rig = parameters[1];
+    const double* rig_from_world = parameters[2];
+    const double* camera_params = parameters[3];
+
+    double* J_point = jacobians ? jacobians[0] : nullptr;
+    double* J_cam_from_rig = jacobians ? jacobians[1] : nullptr;
+    double* J_rig_from_world = jacobians ? jacobians[2] : nullptr;
+    double* J_params = jacobians ? jacobians[3] : nullptr;
+
+    Eigen::Matrix<double, 3, 4, Eigen::RowMajor> J_Rrig_p_quat_mat;
+    Eigen::Matrix<double, 3, 4, Eigen::RowMajor> J_Rcam_prig_quat_mat;
+    Eigen::Matrix<double, 2, 3, Eigen::RowMajor> J_uvw_mat;
+
+    const double scale =
+        use_log_scale_ ? std::exp(rig_from_world[7]) : rig_from_world[7];
+    const Eigen::Vector3d Rrig_p = QuaternionRotatePointWithJac(
+        rig_from_world,
+        point3D_in_world,
+        J_rig_from_world ? J_Rrig_p_quat_mat.data() : nullptr);
+    const Eigen::Vector3d point3D_in_rig =
+        scale * Rrig_p + Eigen::Map<const Eigen::Vector3d>(rig_from_world + 4);
+    const Eigen::Vector3d point3D_in_cam =
+        QuaternionRotatePointWithJac(
+            cam_from_rig,
+            point3D_in_rig.data(),
+            J_cam_from_rig ? J_Rcam_prig_quat_mat.data() : nullptr) +
+        Eigen::Map<const Eigen::Vector3d>(cam_from_rig + 4);
+
+    if (!CameraModel::ImgFromCamWithJac(
+            camera_params,
+            point3D_in_cam[0],
+            point3D_in_cam[1],
+            point3D_in_cam[2],
+            &residuals[0],
+            &residuals[1],
+            J_params,
+            (J_point || J_cam_from_rig || J_rig_from_world) ? J_uvw_mat.data()
+                                                            : nullptr)) {
+      internal::ZeroResidualsAndJacobians(*this, residuals, jacobians);
+      return true;
+    }
+
+    Eigen::Map<Eigen::Vector2d>(residuals) -= point2D_;
+    WrapEquirectangularHorizontalSeam<CameraModel>(
+        camera_params, residuals, J_params);
+
+    if (J_cam_from_rig) {
+      Eigen::Map<Eigen::Matrix<double, 2, 7, Eigen::RowMajor>>
+          J_cam_from_rig_mat(J_cam_from_rig);
+      J_cam_from_rig_mat.leftCols<4>() = J_uvw_mat * J_Rcam_prig_quat_mat;
+      J_cam_from_rig_mat.rightCols<3>() = J_uvw_mat;
+    }
+    if (J_point || J_rig_from_world) {
+      const Eigen::Matrix<double, 2, 3, Eigen::RowMajor> J_rig =
+          J_uvw_mat *
+          EigenQuaternionMap<double>(cam_from_rig).toRotationMatrix();
+      const Eigen::Matrix<double, 2, 3, Eigen::RowMajor> J_rig_scaled =
+          scale * J_rig;
+      if (J_point) {
+        Eigen::Map<Eigen::Matrix<double, 2, 3, Eigen::RowMajor>> J_point_mat(
+            J_point);
+        J_point_mat =
+            J_rig_scaled *
+            EigenQuaternionMap<double>(rig_from_world).toRotationMatrix();
+      }
+      if (J_rig_from_world) {
+        Eigen::Map<Eigen::Matrix<double, 2, 8, Eigen::RowMajor>>
+            J_rig_from_world_mat(J_rig_from_world);
+        J_rig_from_world_mat.leftCols<4>() = J_rig_scaled * J_Rrig_p_quat_mat;
+        J_rig_from_world_mat.middleCols<3>(4) = J_rig;
+        J_rig_from_world_mat.col(7) =
+            (use_log_scale_ ? J_rig_scaled : J_rig) * Rrig_p;
+      }
+    }
+
+    return true;
+  }
+
+ private:
+  const Eigen::Vector2d point2D_;
+  const bool use_log_scale_;
+};
+
 // Standard bundle adjustment cost function for variable
 // camera pose, calibration, and point parameters.
 template <typename CameraModel>
@@ -215,6 +558,8 @@ class ReprojErrorCostFunctor
                                  7,
                                  CameraModel::num_params> {
  public:
+  using AnalyticalCostFunction = AnalyticalReprojErrorCostFunction<CameraModel>;
+
   explicit ReprojErrorCostFunctor(const Eigen::Vector2d& point2D)
       : point2D_(point2D) {}
 
@@ -249,6 +594,9 @@ class ReprojErrorConstantPoseCostFunctor
           3,
           CameraModel::num_params> {
  public:
+  using AnalyticalCostFunction =
+      AnalyticalReprojErrorConstantPoseCostFunction<CameraModel>;
+
   // The pose is fixed, so precompute and store the rotation as a 3x3 matrix
   // instead of a quaternion: rotating a point with a matrix is faster than
   // quaternion rotation, and the conversion is done once here rather than on
@@ -290,6 +638,9 @@ class ReprojErrorConstantPoint3DCostFunctor
           7,
           CameraModel::num_params> {
  public:
+  using AnalyticalCostFunction =
+      AnalyticalReprojErrorConstantPoint3DCostFunction<CameraModel>;
+
   ReprojErrorConstantPoint3DCostFunctor(const Eigen::Vector2d& point2D,
                                         const Eigen::Vector3d& point3D_in_world)
       : point3D_in_world_(point3D_in_world), reproj_cost_(point2D) {}
@@ -323,6 +674,9 @@ class RigReprojErrorCostFunctor
                                  7,
                                  CameraModel::num_params> {
  public:
+  using AnalyticalCostFunction =
+      AnalyticalRigReprojErrorCostFunction<CameraModel>;
+
   explicit RigReprojErrorCostFunctor(const Eigen::Vector2d& point2D)
       : point2D_(point2D) {}
 
@@ -358,6 +712,9 @@ class RigReprojErrorConstantRigCostFunctor
           7,
           CameraModel::num_params> {
  public:
+  using AnalyticalCostFunction =
+      AnalyticalRigReprojErrorConstantRigCostFunction<CameraModel>;
+
   RigReprojErrorConstantRigCostFunctor(const Eigen::Vector2d& point2D,
                                        const Rigid3d& cam_from_rig)
       : cam_from_rig_(cam_from_rig), reproj_cost_(point2D) {}
@@ -393,6 +750,9 @@ class ScaledRigReprojErrorCostFunctor
                                  8,
                                  CameraModel::num_params> {
  public:
+  using AnalyticalCostFunction =
+      AnalyticalScaledRigReprojErrorCostFunction<CameraModel>;
+
   explicit ScaledRigReprojErrorCostFunctor(const Eigen::Vector2d& point2D,
                                            bool use_log_scale = true)
       : point2D_(point2D), use_log_scale_(use_log_scale) {}
@@ -422,64 +782,44 @@ class ScaledRigReprojErrorCostFunctor
   const bool use_log_scale_;
 };
 
-// Creates the analytical reprojection error cost function for camera models
-// that implement ImgFromCamWithJac(). The overloads are selected via SFINAE so
-// that AnalyticalReprojErrorCostFunction<CameraModel> is only ever named (and
-// thus instantiated) for qualifying models. This avoids instantiating its
-// virtual Evaluate() member for models without an analytical Jacobian, which
-// would reference the SFINAE-disabled ImgFromCamWithJac() overload.
-template <typename CameraModel, typename... Args>
-std::enable_if_t<CameraModel::has_img_from_cam_with_jac, ceres::CostFunction*>
-CreateAnalyticalReprojErrorCostFunction(Args&&... args) {
-  return new AnalyticalReprojErrorCostFunction<CameraModel>(
-      std::forward<Args>(args)...);
+namespace internal {
+
+template <typename CostFunctor, typename = void>
+struct HasAnalyticalCostFunction : std::false_type {};
+
+template <typename CostFunctor>
+struct HasAnalyticalCostFunction<
+    CostFunctor,
+    std::void_t<typename CostFunctor::AnalyticalCostFunction>>
+    : std::true_type {};
+
+// Dispatches to CostFunctor<CameraModel>::AnalyticalCostFunction when declared
+// and supported by the camera model, without instantiating the analytical class
+// for models that lack ImgFromCamWithJac().
+template <template <typename> class CostFunctor,
+          typename CameraModel,
+          typename... Args>
+ceres::CostFunction* CreateCameraCostFunctionImpl(Args&&... args) {
+  if constexpr (HasAnalyticalCostFunction<CostFunctor<CameraModel>>::value &&
+                CameraModel::has_img_from_cam_with_jac) {
+    return new typename CostFunctor<CameraModel>::AnalyticalCostFunction(
+        std::forward<Args>(args)...);
+  } else {
+    return CostFunctor<CameraModel>::Create(std::forward<Args>(args)...);
+  }
 }
 
-template <typename CameraModel, typename... Args>
-std::enable_if_t<!CameraModel::has_img_from_cam_with_jac, ceres::CostFunction*>
-CreateAnalyticalReprojErrorCostFunction(Args&&... /*args*/) {
-  // Unreachable: callers guard on has_img_from_cam_with_jac.
-  return nullptr;
-}
-
-// Same SFINAE pattern as CreateAnalyticalReprojErrorCostFunction, for the
-// fixed-pose analytical cost function.
-template <typename CameraModel, typename... Args>
-std::enable_if_t<CameraModel::has_img_from_cam_with_jac, ceres::CostFunction*>
-CreateAnalyticalReprojErrorConstantPoseCostFunction(Args&&... args) {
-  return new AnalyticalReprojErrorConstantPoseCostFunction<CameraModel>(
-      std::forward<Args>(args)...);
-}
-
-template <typename CameraModel, typename... Args>
-std::enable_if_t<!CameraModel::has_img_from_cam_with_jac, ceres::CostFunction*>
-CreateAnalyticalReprojErrorConstantPoseCostFunction(Args&&... /*args*/) {
-  // Unreachable: callers guard on has_img_from_cam_with_jac.
-  return nullptr;
-}
+}  // namespace internal
 
 template <template <typename> class CostFunctor, typename... Args>
 ceres::CostFunction* CreateCameraCostFunction(
     const CameraModelId camera_model_id, Args&&... args) {
   // NOLINTBEGIN(bugprone-macro-parentheses)
   switch (camera_model_id) {
-#define CAMERA_MODEL_CASE(CameraModel)                                         \
-  case CameraModel::model_id:                                                  \
-    if constexpr (std::is_same<CostFunctor<CameraModel>,                       \
-                               ReprojErrorCostFunctor<CameraModel>>::value &&  \
-                  CameraModel::has_img_from_cam_with_jac) {                    \
-      return CreateAnalyticalReprojErrorCostFunction<CameraModel>(             \
-          std::forward<Args>(args)...);                                        \
-    } else if constexpr (std::is_same<CostFunctor<CameraModel>,                \
-                                      ReprojErrorConstantPoseCostFunctor<      \
-                                          CameraModel>>::value &&              \
-                         CameraModel::has_img_from_cam_with_jac) {             \
-      return CreateAnalyticalReprojErrorConstantPoseCostFunction<CameraModel>( \
-          std::forward<Args>(args)...);                                        \
-    } else {                                                                   \
-      return CostFunctor<CameraModel>::Create(std::forward<Args>(args)...);    \
-    }                                                                          \
-    break;
+#define CAMERA_MODEL_CASE(CameraModel)                                       \
+  case CameraModel::model_id:                                                \
+    return internal::CreateCameraCostFunctionImpl<CostFunctor, CameraModel>( \
+        std::forward<Args>(args)...);
 
     CAMERA_MODEL_SWITCH_CASES
 
