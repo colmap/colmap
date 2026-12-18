@@ -309,63 +309,23 @@ void BaseOptionManager::Write(const std::filesystem::path& path) const {
   // options without a section in between other sections and therefore
   // the errors will be assigned to the wrong section if read later.
 
-  for (const auto& [key, value] : options_bool_) {
-    if (!StringContains(key, ".")) {
-      pt.put(key, *value);
-    }
-  }
+  for (const bool with_section : {false, true}) {
+    const auto put_options = [&pt, with_section](const auto& options) {
+      for (const auto& [key, value] : options) {
+        if (StringContains(key, ".") == with_section) {
+          pt.put(key, *value);
+        }
+      }
+    };
+    put_options(options_bool_);
+    put_options(options_int_);
+    put_options(options_double_);
+    put_options(options_string_);
 
-  for (const auto& [key, value] : options_int_) {
-    if (!StringContains(key, ".")) {
-      pt.put(key, *value);
-    }
-  }
-
-  for (const auto& [key, value] : options_double_) {
-    if (!StringContains(key, ".")) {
-      pt.put(key, *value);
-    }
-  }
-
-  for (const auto& [key, value] : options_string_) {
-    if (!StringContains(key, ".")) {
-      pt.put(key, *value);
-    }
-  }
-
-  for (const auto& [key, value] : options_path_) {
-    if (!StringContains(key, ".")) {
-      pt.put(key, value->string());
-    }
-  }
-
-  for (const auto& [key, value] : options_bool_) {
-    if (StringContains(key, ".")) {
-      pt.put(key, *value);
-    }
-  }
-
-  for (const auto& [key, value] : options_int_) {
-    if (StringContains(key, ".")) {
-      pt.put(key, *value);
-    }
-  }
-
-  for (const auto& [key, value] : options_double_) {
-    if (StringContains(key, ".")) {
-      pt.put(key, *value);
-    }
-  }
-
-  for (const auto& [key, value] : options_string_) {
-    if (StringContains(key, ".")) {
-      pt.put(key, *value);
-    }
-  }
-
-  for (const auto& [key, value] : options_path_) {
-    if (StringContains(key, ".")) {
-      pt.put(key, value->string());
+    for (const auto& [key, value] : options_path_) {
+      if (StringContains(key, ".") == with_section) {
+        pt.put(key, value->string());
+      }
     }
   }
 
