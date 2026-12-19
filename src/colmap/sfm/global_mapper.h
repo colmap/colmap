@@ -41,7 +41,7 @@ struct GlobalMapperOptions {
     options.min_track_length = 3;
     options.print_summary = false;
     if (options.ceres) {
-      options.ceres->loss_function_type = CeresLossFunctionType::HUBER;
+      options.ceres->loss_function_type = CeresLossFunctionType::SOFT_L1;
       options.ceres->use_gpu = true;
       // TODO: Investigate whether disabling auto solver selection and using
       // explicit SPARSE_SCHUR is necessary for global SfM, or if we can just
@@ -91,6 +91,13 @@ struct GlobalMapperOptions {
   // Control the number of iterations for bundle adjustment.
   int ba_num_iterations = 3;
 
+  // Control the iterative retriangulation and refinement loop (outer rounds of
+  // fresh triangulation interleaved with inner loops of bundle adjustment,
+  // track completion/merging, and outlier filtering).
+  int retriangulation_num_iterations = 1;
+  int retriangulation_num_inner_iterations = 5;
+  double retriangulation_max_refinement_change = 1e-3;
+
   // Whether to skip the fixed-rotation stage in bundle adjustment.
   // By default, BA runs in two stages: first with fixed rotations (position
   // only), then with full optimization. Setting this to true skips the first
@@ -131,8 +138,9 @@ class GlobalMapper {
 
   // Run the global SfM pipeline. The optional `on_progress` callback is invoked
   // after global positioning, after each bundle-adjustment iteration, and after
-  // retriangulation/refinement; it returns true if a stop has been requested,
-  // in which case the pipeline terminates early and keeps the current result.
+  // each retriangulation/refinement round; it returns true if a stop has been
+  // requested, in which case the pipeline terminates early and keeps the
+  // current result.
   bool Solve(const GlobalMapperOptions& options,
              const std::function<bool()>& on_progress = {});
 
@@ -158,12 +166,20 @@ class GlobalMapper {
                                  bool skip_joint_optimization_stage = false,
                                  const std::function<bool()>& on_progress = {});
 
-  // Iteratively retriangulate tracks and refine to improve structure.
+  // Iteratively retriangulate tracks and refine poses, intrinsics, and
+  // structure over multiple outer rounds of fresh triangulation interleaved
+  // with inner rounds of bundle adjustment and track updates. The optional
+  // `on_progress` callback is invoked after each outer round and returns true
+  // if a stop has been requested.
   bool IterativeRetriangulateAndRefine(
       const IncrementalTriangulator::Options& options,
       const BundleAdjustmentOptions& ba_options,
       double max_reproj_error,
-      double min_tri_angle_deg);
+      double min_tri_angle_deg,
+      int num_iterations,
+      int num_inner_iterations,
+      double max_refinement_change,
+      const std::function<bool()>& on_progress = {});
 
   // Getter functions.
   std::shared_ptr<class Reconstruction> Reconstruction() const;
