@@ -270,7 +270,10 @@ TEST(GlobalMapper, KeypointScalesWireIntoBAAndRetriangulation) {
         mapper.IterativeRetriangulateAndRefine(options.Retriangulation(),
                                                options.BundleAdjustment(),
                                                options.max_reproj_error,
-                                               /*min_tri_angle_deg=*/0.0));
+                                               /*min_tri_angle_deg=*/0.0,
+                                               /*num_iterations=*/1,
+                                               /*num_inner_iterations=*/1,
+                                               /*max_refinement_change=*/1e-3));
     const bool kept_after_retri = reconstruction->Image(target_el.image_id)
                                       .Point2D(target_el.point2D_idx)
                                       .HasPoint3D();
@@ -281,6 +284,129 @@ TEST(GlobalMapper, KeypointScalesWireIntoBAAndRetriangulation) {
             std::make_pair(false, false));
   EXPECT_EQ(run_stage4_and_5(/*keypoint_scale=*/4.0f),
             std::make_pair(true, true));
+}
+
+TEST(GlobalMapper, IterativeRetriangulateControlFlowAndEarlyStop) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_options;
+  synthetic_options.num_rigs = 1;
+  synthetic_options.num_cameras_per_rig = 1;
+  synthetic_options.num_frames_per_rig = 5;
+  synthetic_options.num_points3D = 20;
+  synthetic_options.two_view_geometry_has_relative_pose = true;
+  SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+  auto cache = CreateDatabaseCache(*database);
+
+  GlobalMapperOptions options;
+  options.bundle_adjustment.refine_focal_length = false;
+  options.bundle_adjustment.refine_extra_params = false;
+  options.bundle_adjustment.refine_rig_from_world = false;
+  options.random_seed = 0;
+
+  // Multi-round retriangulation invokes on_progress once per round and stops
+  // early when requested.
+  {
+    auto reconstruction = std::make_shared<Reconstruction>(gt_reconstruction);
+    GlobalMapper mapper(cache);
+    mapper.BeginReconstruction(reconstruction);
+    int num_callbacks = 0;
+    EXPECT_TRUE(mapper.IterativeRetriangulateAndRefine(
+        options.Retriangulation(),
+        options.BundleAdjustment(),
+        options.max_reproj_error,
+        options.min_tri_angle_deg,
+        /*num_iterations=*/3,
+        /*num_inner_iterations=*/1,
+        /*max_refinement_change=*/1e-3,
+        [&]() { return ++num_callbacks >= 2; }));
+    EXPECT_EQ(num_callbacks, 2);
+    EXPECT_GT(reconstruction->NumPoints3D(), 0);
+  }
+
+  // num_iterations == 0 preserves existing points while tearing down.
+  {
+    auto reconstruction = std::make_shared<Reconstruction>(gt_reconstruction);
+    GlobalMapper mapper(cache);
+    mapper.BeginReconstruction(reconstruction);
+    const frame_t dropped_frame_id = reconstruction->RegFrameIds().front();
+    reconstruction->DeRegisterFrame(dropped_frame_id);
+    const size_t num_points_before = reconstruction->NumPoints3D();
+    EXPECT_TRUE(
+        mapper.IterativeRetriangulateAndRefine(options.Retriangulation(),
+                                               options.BundleAdjustment(),
+                                               options.max_reproj_error,
+                                               options.min_tri_angle_deg,
+                                               /*num_iterations=*/0,
+                                               /*num_inner_iterations=*/1,
+                                               /*max_refinement_change=*/1e-3));
+    EXPECT_FALSE(reconstruction->ExistsFrame(dropped_frame_id));
+    EXPECT_EQ(reconstruction->NumPoints3D(), num_points_before);
+  }
+
+  // Fewer than 2 registered images returns false when num_iterations > 0.
+  {
+    auto reconstruction = std::make_shared<Reconstruction>();
+    GlobalMapper mapper(cache);
+    mapper.BeginReconstruction(reconstruction);
+    EXPECT_FALSE(
+        mapper.IterativeRetriangulateAndRefine(options.Retriangulation(),
+                                               options.BundleAdjustment(),
+                                               options.max_reproj_error,
+                                               options.min_tri_angle_deg,
+                                               /*num_iterations=*/1,
+                                               /*num_inner_iterations=*/1,
+                                               /*max_refinement_change=*/1e-3));
+  }
+
+  // Solve() propagates an on_progress stop from IterativeBundleAdjustment and
+  // skips IterativeRetriangulateAndRefine.
+  {
+    auto reconstruction = std::make_shared<Reconstruction>();
+    GlobalMapper mapper(cache);
+    mapper.BeginReconstruction(reconstruction);
+    GlobalMapperOptions solve_options = options;
+    solve_options.ba_num_iterations = 2;
+    solve_options.retriangulation_num_iterations = 2;
+    int num_callbacks = 0;
+    EXPECT_TRUE(mapper.Solve(solve_options, [&]() {
+      // Callback 1 = after GlobalPositioning; Callback 2 = after BA iter 1.
+      return ++num_callbacks >= 2;
+    }));
+    EXPECT_EQ(num_callbacks, 2);
+  }
+
+  // Joint BA inside IterativeRetriangulateAndRefine recovers perturbed poses.
+  {
+    auto reconstruction = std::make_shared<Reconstruction>(gt_reconstruction);
+    for (const frame_t frame_id : reconstruction->RegFrameIds()) {
+      auto& frame = reconstruction->Frame(frame_id);
+      Rigid3d rig_from_world = frame.RigFromWorld();
+      rig_from_world.translation() +=
+          Eigen::Vector3d(0.05 * (static_cast<int>(frame_id % 3) - 1),
+                          -0.05 * static_cast<int>(frame_id % 2),
+                          0.02 * (static_cast<int>((frame_id + 1) % 3) - 1));
+      frame.SetRigFromWorld(rig_from_world);
+    }
+    GlobalMapper mapper(cache);
+    mapper.BeginReconstruction(reconstruction);
+    GlobalMapperOptions refine_options;
+    refine_options.bundle_adjustment.refine_focal_length = false;
+    refine_options.bundle_adjustment.refine_extra_params = false;
+    refine_options.random_seed = 0;
+    EXPECT_TRUE(mapper.IterativeRetriangulateAndRefine(
+        refine_options.Retriangulation(),
+        refine_options.BundleAdjustment(),
+        refine_options.max_reproj_error,
+        refine_options.min_tri_angle_deg,
+        /*num_iterations=*/1,
+        /*num_inner_iterations=*/5,
+        /*max_refinement_change=*/1e-3));
+    EXPECT_THAT(gt_reconstruction,
+                ReconstructionNear(*reconstruction,
+                                   /*max_rotation_error_deg=*/1e-2,
+                                   /*max_proj_center_error=*/1e-4));
+  }
 }
 
 }  // namespace
