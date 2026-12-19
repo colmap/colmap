@@ -209,6 +209,41 @@ bool CeresBundleAdjustmentOptions::Check() const {
 
 namespace {
 
+// Validates and clamps refined camera parameters into their bounds, freezing
+// any parameter whose feasible interval is a singleton (lower == upper).
+CameraParamBounds ClampAndFreezeCameraParamBounds(
+    const BundleAdjustmentOptions& options,
+    Camera& camera,
+    std::vector<bool>& is_const) {
+  CameraParamBounds bounds =
+      CameraModelParamsBounds(camera.model_id,
+                              camera.width,
+                              camera.height,
+                              options.min_focal_length_ratio,
+                              options.max_focal_length_ratio,
+                              options.max_extra_param);
+  for (size_t idx = 0; idx < camera.params.size(); ++idx) {
+    if (is_const[idx]) {
+      continue;
+    }
+    THROW_CHECK_LE(bounds.lower[idx], bounds.upper[idx])
+        << "Empty feasible bound interval for camera " << camera.camera_id
+        << " param " << idx << ": [" << bounds.lower[idx] << ", "
+        << bounds.upper[idx] << "]";
+  }
+  for (size_t idx = 0; idx < camera.params.size(); ++idx) {
+    if (is_const[idx]) {
+      continue;
+    }
+    camera.params[idx] =
+        std::clamp(camera.params[idx], bounds.lower[idx], bounds.upper[idx]);
+    if (bounds.lower[idx] == bounds.upper[idx]) {
+      is_const[idx] = true;
+    }
+  }
+  return bounds;
+}
+
 void ParameterizeCameras(const BundleAdjustmentOptions& options,
                          const BundleAdjustmentConfig& config,
                          const std::set<camera_t>& camera_ids,
@@ -244,31 +279,9 @@ void ParameterizeCameras(const BundleAdjustmentOptions& options,
       mark_const(camera.ExtraParamsIdxs());
     }
 
-    // Clamp refined parameters into their valid box bounds before registering
-    // manifolds/bounds with Ceres, and freeze any parameter whose feasible
-    // interval collapses to a single point (upper <= lower).
     std::optional<CameraParamBounds> bounds;
     if (options.bound_camera_params && camera.IsPerspective()) {
-      bounds = CameraModelParamsBounds(camera.model_id,
-                                       camera.width,
-                                       camera.height,
-                                       options.min_focal_length_ratio,
-                                       options.max_focal_length_ratio,
-                                       options.max_extra_param);
-      for (size_t idx = 0; idx < camera.params.size(); ++idx) {
-        if (is_const[idx]) {
-          continue;
-        }
-        const double lower = bounds->lower[idx];
-        const double upper = bounds->upper[idx];
-        // Ordered explicitly because std::clamp is undefined when lower > upper
-        // (e.g. EUCM beta with max_extra_param < kMinBeta).
-        camera.params[idx] =
-            std::max(std::min(camera.params[idx], upper), lower);
-        if (upper <= lower) {
-          is_const[idx] = true;
-        }
-      }
+      bounds = ClampAndFreezeCameraParamBounds(options, camera, is_const);
     }
 
     std::vector<int> const_camera_params;
@@ -390,6 +403,7 @@ void CheckImageConsistency(const image_t image_id,
   THROW_CHECK(reconstruction.ExistsCamera(image.CameraId()));
   const Camera* camera_ptr = image.CameraPtr();
   THROW_CHECK_EQ(camera_ptr, &reconstruction.Camera(image.CameraId()));
+  THROW_CHECK(camera_ptr->VerifyParams());
   THROW_CHECK(reconstruction.ExistsFrame(image.FrameId()));
   const Frame* frame_ptr = image.FramePtr();
   THROW_CHECK_EQ(frame_ptr, &reconstruction.Frame(image.FrameId()));
@@ -657,11 +671,9 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
 
     AddPosePositionPriorsToProblem(active_pose_priors);
 
-    ParameterizeCameras(options_,
-                        config_,
-                        parameterized_camera_ids_,
-                        reconstruction_,
-                        *problem_);
+    // Parameterize rigs/frames and points first so all track and pose
+    // consistency checks complete before ParameterizeCameras clamps any camera
+    // parameters in place.
     ParameterizeRigsAndFrames(options_,
                               config_,
                               parameterized_image_ids_,
@@ -672,6 +684,11 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
                        point3D_num_observations_,
                        reconstruction_,
                        *problem_);
+    ParameterizeCameras(options_,
+                        config_,
+                        parameterized_camera_ids_,
+                        reconstruction_,
+                        *problem_);
   }
 
   std::shared_ptr<BundleAdjustmentSummary> Solve() override {

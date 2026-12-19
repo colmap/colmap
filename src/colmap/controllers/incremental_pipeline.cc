@@ -303,9 +303,11 @@ bool IncrementalPipelineOptions::Check() const {
   CHECK_OPTION_GT(max_model_overlap, 0);
   CHECK_OPTION_GE(min_model_size, 0);
   CHECK_OPTION_GT(init_num_trials, 0);
-  CHECK_OPTION_GT(min_focal_length_ratio, 0);
-  CHECK_OPTION_GE(max_focal_length_ratio, min_focal_length_ratio);
-  CHECK_OPTION_GE(max_extra_param, 0);
+  CHECK_OPTION(std::isfinite(min_focal_length_ratio) &&
+               min_focal_length_ratio > 0);
+  CHECK_OPTION(std::isfinite(max_focal_length_ratio) &&
+               max_focal_length_ratio >= min_focal_length_ratio);
+  CHECK_OPTION(std::isfinite(max_extra_param) && max_extra_param >= 0);
   CHECK_OPTION_GE(ba_local_max_num_iterations, -1);
   CHECK_OPTION_GT(ba_global_frames_ratio, 1.0);
   CHECK_OPTION_GT(ba_global_points_ratio, 1.0);

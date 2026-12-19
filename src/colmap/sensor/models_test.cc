@@ -317,19 +317,21 @@ TEST(Pinhole, Nominal) {
   TestModel<PinholeCameraModel>({651.123, 655.123, 386.123, 511.123});
 }
 
+const std::vector<CameraModelId>& AllCameraModelIds() {
+  static const std::vector<CameraModelId> model_ids = {
+#define CAMERA_MODEL_CASE(CameraModel) CameraModel::model_id,
+      CAMERA_MODEL_CASES
+#undef CAMERA_MODEL_CASE
+  };
+  return model_ids;
+}
+
 TEST(CameraModel, RejectsNonFiniteParams) {
   const std::vector<double> non_finite_values{
       std::numeric_limits<double>::quiet_NaN(),
       std::numeric_limits<double>::infinity(),
       -std::numeric_limits<double>::infinity()};
-  // Every camera model, generated from the model registry so that future
-  // models are covered by construction.
-  const std::vector<CameraModelId> model_ids{
-#define CAMERA_MODEL_CASE(CameraModel) CameraModel::model_id,
-      CAMERA_MODEL_CASES
-#undef CAMERA_MODEL_CASE
-  };
-  for (const CameraModelId model_id : model_ids) {
+  for (const CameraModelId model_id : AllCameraModelIds()) {
     const std::vector<double> nominal_params =
         CameraModelInitializeParams(model_id, /*focal_length=*/100, 100, 100);
     ASSERT_TRUE(CameraModelVerifyParams(model_id, nominal_params));
@@ -757,15 +759,6 @@ TEST(CameraModelRescale, Spherical) {
   EXPECT_EQ(params, (std::vector<double>{1600, 200}));
 }
 
-const std::vector<CameraModelId>& AllCameraModelIds() {
-  static const std::vector<CameraModelId> model_ids = {
-#define CAMERA_MODEL_CASE(CameraModel) CameraModel::model_id,
-      CAMERA_MODEL_CASES
-#undef CAMERA_MODEL_CASE
-  };
-  return model_ids;
-}
-
 class CameraModelParamsBoundsTest
     : public ::testing::TestWithParam<CameraModelId> {};
 
@@ -786,6 +779,7 @@ TEST_P(CameraModelParamsBoundsTest, DefaultParamsAreWithinBounds) {
   ASSERT_EQ(bounds.lower.size(), CameraModelNumParams(model_id));
   ASSERT_EQ(bounds.upper.size(), CameraModelNumParams(model_id));
   for (size_t idx = 0; idx < params.size(); ++idx) {
+    EXPECT_LE(bounds.lower[idx], bounds.upper[idx]) << "param " << idx;
     EXPECT_GE(params[idx], bounds.lower[idx]) << "param " << idx;
     EXPECT_LE(params[idx], bounds.upper[idx]) << "param " << idx;
   }
@@ -794,27 +788,42 @@ TEST_P(CameraModelParamsBoundsTest, DefaultParamsAreWithinBounds) {
 }
 
 TEST_P(CameraModelParamsBoundsTest, ClampedParamsAreNotBogus) {
-  constexpr size_t kWidth = 1600;
-  constexpr size_t kHeight = 1200;
   constexpr double kFocalLength = 1000;
-
   const CameraModelId model_id = GetParam();
-  for (const auto& [min_ratio, max_ratio, max_extra] :
-       {std::tuple(0.1, 10.0, 1.0), std::tuple(0.2, 5.0, 0.5)}) {
+
+  // Include widths known to exhibit IEEE-754 rounding differences between
+  // ratio * max_dim and f * (1 / max_dim), plus zero and tight max_extra_param.
+  for (const auto& [width, height, min_ratio, max_ratio, max_extra] :
+       {std::tuple<size_t, size_t, double, double, double>(
+            1600, 1200, 0.1, 10.0, 1.0),
+        std::tuple<size_t, size_t, double, double, double>(
+            1600, 1200, 0.1, 10.0, 0.1),
+        std::tuple<size_t, size_t, double, double, double>(
+            3000, 2000, 0.1, 10.0, 0.0),
+        std::tuple<size_t, size_t, double, double, double>(
+            6000, 4000, 0.1, 10.0, 0.5),
+        std::tuple<size_t, size_t, double, double, double>(
+            6720, 4480, 0.1, 10.0, 1.0)}) {
     const CameraParamBounds bounds = CameraModelParamsBounds(
-        model_id, kWidth, kHeight, min_ratio, max_ratio, max_extra);
-    for (const double bogus_value :
-         {-1e6, -1e3, -10.0, -1.0, 0.0, 1.0, 10.0, 1e3, 1e6}) {
+        model_id, width, height, min_ratio, max_ratio, max_extra);
+    for (size_t idx = 0; idx < bounds.lower.size(); ++idx) {
+      ASSERT_LE(bounds.lower[idx], bounds.upper[idx]) << "param " << idx;
+    }
+    // Check both uniform extremes and alternating lower/upper corners.
+    for (int pattern = 0; pattern < 4; ++pattern) {
       std::vector<double> params =
-          CameraModelInitializeParams(model_id, kFocalLength, kWidth, kHeight);
+          CameraModelInitializeParams(model_id, kFocalLength, width, height);
       for (size_t idx = 0; idx < params.size(); ++idx) {
-        params[idx] =
-            std::clamp(bogus_value, bounds.lower[idx], bounds.upper[idx]);
+        const double val = ((pattern == 0) || (pattern == 2 && idx % 2 == 0) ||
+                            (pattern == 3 && idx % 2 == 1))
+                               ? -1e6
+                               : 1e6;
+        params[idx] = std::clamp(val, bounds.lower[idx], bounds.upper[idx]);
       }
       EXPECT_FALSE(CameraModelHasBogusParams(
-          model_id, params, kWidth, kHeight, min_ratio, max_ratio, max_extra))
-          << "model " << CameraModelIdToName(model_id) << ", bogus value "
-          << bogus_value;
+          model_id, params, width, height, min_ratio, max_ratio, max_extra))
+          << "model " << CameraModelIdToName(model_id) << ", width " << width
+          << ", max_extra " << max_extra << ", pattern " << pattern;
     }
   }
 }

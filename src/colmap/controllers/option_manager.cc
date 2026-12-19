@@ -667,12 +667,6 @@ void OptionManager::AddBundleAdjustmentOptions() {
       &bundle_adjustment->pose_prior.overwrite_position_covariance);
   AddDefaultOption("BundleAdjustment.bound_camera_params",
                    &bundle_adjustment->bound_camera_params);
-  AddDefaultOption("BundleAdjustment.min_focal_length_ratio",
-                   &bundle_adjustment->min_focal_length_ratio);
-  AddDefaultOption("BundleAdjustment.max_focal_length_ratio",
-                   &bundle_adjustment->max_focal_length_ratio);
-  AddDefaultOption("BundleAdjustment.max_extra_param",
-                   &bundle_adjustment->max_extra_param);
   AddDefaultEnumOption("BundleAdjustment.backend",
                        &bundle_adjustment->backend,
                        BundleAdjustmentBackendToString,
@@ -1010,14 +1004,6 @@ void OptionManager::AddGlobalMapperOptions() {
   AddDefaultOption(
       "GlobalMapper.ba_bound_camera_params",
       &global_mapper->mapper.bundle_adjustment.bound_camera_params);
-  AddDefaultOption(
-      "GlobalMapper.ba_min_focal_length_ratio",
-      &global_mapper->mapper.bundle_adjustment.min_focal_length_ratio);
-  AddDefaultOption(
-      "GlobalMapper.ba_max_focal_length_ratio",
-      &global_mapper->mapper.bundle_adjustment.max_focal_length_ratio);
-  AddDefaultOption("GlobalMapper.ba_max_extra_param",
-                   &global_mapper->mapper.bundle_adjustment.max_extra_param);
   AddDefaultEnumOption("GlobalMapper.ba_backend",
                        &global_mapper->mapper.bundle_adjustment.backend,
                        BundleAdjustmentBackendToString,
@@ -1420,6 +1406,9 @@ bool OptionManager::Check() {
 
   if (bundle_adjustment) success = success && bundle_adjustment->Check();
   if (mapper) success = success && mapper->Check();
+  if (global_mapper) {
+    success = success && global_mapper->mapper.bundle_adjustment.Check();
+  }
 
 #if defined(COLMAP_MVS_ENABLED)
   if (patch_match_stereo) success = success && patch_match_stereo->Check();

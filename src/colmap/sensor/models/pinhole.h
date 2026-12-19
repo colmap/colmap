@@ -200,8 +200,9 @@ struct SkewedPinholeCameraModel
             min_focal_length_ratio,
             max_focal_length_ratio,
             max_extra_param);
-    const double max_skew =
-        max_extra_param * min_focal_length_ratio * std::max(width, height);
+    // Derive max_skew from bounds.lower[0] so the floating-point bound matches
+    // HasBogusExtraParams at the exact minimum focal length.
+    const double max_skew = max_extra_param * bounds.lower[0];
     bounds.lower[4] = -max_skew;
     bounds.upper[4] = max_skew;
     return bounds;

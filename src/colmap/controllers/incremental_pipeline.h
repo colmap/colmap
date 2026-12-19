@@ -83,7 +83,9 @@ struct IncrementalPipelineOptions {
   bool ba_refine_extra_params = true;
 
   // Whether to constrain the camera intrinsics during bundle adjustment to
-  // the same bounds that the degenerate intrinsics filter above applies. See
+  // the same bounds that the degenerate intrinsics filter above applies. Note
+  // that because bounded parameters stay within these thresholds, the post-BA
+  // bogus-intrinsics reset filter will not trigger for refined groups. See
   // BundleAdjustmentOptions::bound_camera_params.
   bool ba_bound_camera_params = false;
 
