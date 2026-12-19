@@ -101,9 +101,9 @@ OptionManager::OptionManager(bool add_project_options)
 }
 
 void OptionManager::ModifyForIndividualData() {
-  mapper->min_focal_length_ratio = 0.1;
-  mapper->max_focal_length_ratio = 10;
-  mapper->max_extra_param = std::numeric_limits<double>::max();
+  mapper->min_focal_length_ratio = kDefaultMinFocalLengthRatio;
+  mapper->max_focal_length_ratio = kDefaultMaxFocalLengthRatio;
+  mapper->max_extra_param = kDefaultMaxExtraParam;
 }
 
 void OptionManager::ModifyForVideoData() {
@@ -112,9 +112,6 @@ void OptionManager::ModifyForVideoData() {
   mapper->mapper.init_min_tri_angle /= 2;
   mapper->ba_global_frames_ratio = 1.4;
   mapper->ba_global_points_ratio = 1.4;
-  mapper->min_focal_length_ratio = 0.1;
-  mapper->max_focal_length_ratio = 10;
-  mapper->max_extra_param = std::numeric_limits<double>::max();
 #if defined(COLMAP_MVS_ENABLED)
   stereo_fusion->min_num_pixels = 15;
 #endif
@@ -644,6 +641,14 @@ void OptionManager::AddBundleAdjustmentOptions() {
                    &bundle_adjustment->refine_principal_point);
   AddDefaultOption("BundleAdjustment.refine_extra_params",
                    &bundle_adjustment->refine_extra_params);
+  AddDefaultOption("BundleAdjustment.bound_camera_params",
+                   &bundle_adjustment->camera_bounds.enabled);
+  AddDefaultOption("BundleAdjustment.min_focal_length_ratio",
+                   &bundle_adjustment->camera_bounds.min_focal_length_ratio);
+  AddDefaultOption("BundleAdjustment.max_focal_length_ratio",
+                   &bundle_adjustment->camera_bounds.max_focal_length_ratio);
+  AddDefaultOption("BundleAdjustment.max_extra_param",
+                   &bundle_adjustment->camera_bounds.max_extra_param);
   AddDefaultOption("BundleAdjustment.refine_rig_from_world",
                    &bundle_adjustment->refine_rig_from_world);
   AddDefaultOption("BundleAdjustment.refine_sensor_from_rig",
@@ -783,6 +788,8 @@ void OptionManager::AddMapperOptions() {
                    &mapper->ba_refine_principal_point);
   AddDefaultOption("Mapper.ba_refine_extra_params",
                    &mapper->ba_refine_extra_params);
+  AddDefaultOption("Mapper.ba_bound_camera_params",
+                   &mapper->ba_bound_camera_params);
   AddDefaultOption("Mapper.ba_refine_sensor_from_rig",
                    &mapper->ba_refine_sensor_from_rig);
   AddDefaultOption("Mapper.ba_local_function_tolerance",
@@ -988,6 +995,18 @@ void OptionManager::AddGlobalMapperOptions() {
   AddDefaultOption(
       "GlobalMapper.ba_refine_extra_params",
       &global_mapper->mapper.bundle_adjustment.refine_extra_params);
+  AddDefaultOption(
+      "GlobalMapper.ba_bound_camera_params",
+      &global_mapper->mapper.bundle_adjustment.camera_bounds.enabled);
+  AddDefaultOption("GlobalMapper.ba_min_focal_length_ratio",
+                   &global_mapper->mapper.bundle_adjustment.camera_bounds
+                        .min_focal_length_ratio);
+  AddDefaultOption("GlobalMapper.ba_max_focal_length_ratio",
+                   &global_mapper->mapper.bundle_adjustment.camera_bounds
+                        .max_focal_length_ratio);
+  AddDefaultOption(
+      "GlobalMapper.ba_max_extra_param",
+      &global_mapper->mapper.bundle_adjustment.camera_bounds.max_extra_param);
   AddDefaultOption("GlobalMapper.refine_sensor_from_rig",
                    &global_mapper->mapper.refine_sensor_from_rig);
   AddDefaultOption(

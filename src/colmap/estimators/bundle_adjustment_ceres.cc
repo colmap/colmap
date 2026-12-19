@@ -209,6 +209,85 @@ bool CeresBundleAdjustmentOptions::Check() const {
 
 namespace {
 
+void ValidateCameraBounds(const BundleAdjustmentOptions& options,
+                          const BundleAdjustmentConfig& config,
+                          const std::set<camera_t>& camera_ids,
+                          const Reconstruction& reconstruction) {
+  const auto check_group = [&](const Camera& camera,
+                               const std::vector<double>& lower_bounds,
+                               const std::vector<double>& upper_bounds,
+                               const span<const size_t> param_idxs) {
+    for (const size_t idx : param_idxs) {
+      THROW_CHECK(std::isfinite(camera.params[idx]))
+          << "Non-finite parameter for camera " << camera.camera_id << " ("
+          << camera.ModelName() << "), param " << idx;
+      THROW_CHECK_LE(lower_bounds[idx], upper_bounds[idx])
+          << "Infeasible parameter bounds for camera " << camera.camera_id
+          << " (" << camera.ModelName() << "), param " << idx << ": ["
+          << lower_bounds[idx] << ", " << upper_bounds[idx] << "]";
+    }
+  };
+  for (const camera_t camera_id : camera_ids) {
+    if (config.HasConstantCamIntrinsics(camera_id)) {
+      continue;
+    }
+    const Camera& camera = reconstruction.Camera(camera_id);
+    const auto [lower_bounds, upper_bounds] =
+        camera.ParamsBounds(options.camera_bounds.min_focal_length_ratio,
+                            options.camera_bounds.max_focal_length_ratio,
+                            options.camera_bounds.max_extra_param);
+    if (options.refine_focal_length) {
+      check_group(camera, lower_bounds, upper_bounds, camera.FocalLengthIdxs());
+    }
+    if (options.refine_principal_point) {
+      check_group(
+          camera, lower_bounds, upper_bounds, camera.PrincipalPointIdxs());
+    }
+    if (options.refine_extra_params) {
+      check_group(camera, lower_bounds, upper_bounds, camera.ExtraParamsIdxs());
+    }
+  }
+}
+
+void BoundCameraParams(const BundleAdjustmentOptions& options,
+                       Camera& camera,
+                       ceres::Problem& problem,
+                       std::vector<int>* const_camera_params) {
+  const auto bounds =
+      camera.ParamsBounds(options.camera_bounds.min_focal_length_ratio,
+                          options.camera_bounds.max_focal_length_ratio,
+                          options.camera_bounds.max_extra_param);
+  const auto bound_group = [&](const span<const size_t> param_idxs) {
+    for (const size_t idx : param_idxs) {
+      const double lower = bounds.first[idx];
+      const double upper = bounds.second[idx];
+      camera.params[idx] = std::clamp(camera.params[idx], lower, upper);
+      if (lower == upper) {
+        const_camera_params->push_back(static_cast<int>(idx));
+      } else {
+        if (std::isfinite(lower)) {
+          problem.SetParameterLowerBound(
+              camera.params.data(), static_cast<int>(idx), lower);
+        }
+        if (std::isfinite(upper)) {
+          problem.SetParameterUpperBound(
+              camera.params.data(), static_cast<int>(idx), upper);
+        }
+      }
+    }
+  };
+
+  if (options.refine_focal_length) {
+    bound_group(camera.FocalLengthIdxs());
+  }
+  if (options.refine_principal_point) {
+    bound_group(camera.PrincipalPointIdxs());
+  }
+  if (options.refine_extra_params) {
+    bound_group(camera.ExtraParamsIdxs());
+  }
+}
+
 void ParameterizeCameras(const BundleAdjustmentOptions& options,
                          const BundleAdjustmentConfig& config,
                          const std::set<camera_t>& camera_ids,
@@ -217,6 +296,9 @@ void ParameterizeCameras(const BundleAdjustmentOptions& options,
   const bool constant_camera = !options.refine_focal_length &&
                                !options.refine_principal_point &&
                                !options.refine_extra_params;
+  if (options.camera_bounds.enabled && !constant_camera) {
+    ValidateCameraBounds(options, config, camera_ids, reconstruction);
+  }
   for (const camera_t camera_id : camera_ids) {
     Camera& camera = reconstruction.Camera(camera_id);
 
@@ -247,6 +329,10 @@ void ParameterizeCameras(const BundleAdjustmentOptions& options,
         const span<const size_t> params_idxs = camera.ExtraParamsIdxs();
         const_camera_params.insert(
             const_camera_params.end(), params_idxs.begin(), params_idxs.end());
+      }
+
+      if (options.camera_bounds.enabled) {
+        BoundCameraParams(options, camera, problem, &const_camera_params);
       }
 
       if (const_camera_params.size() == camera.params.size()) {
