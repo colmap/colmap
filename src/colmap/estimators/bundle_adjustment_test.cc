@@ -73,6 +73,9 @@ TEST(BundleAdjustmentOptions, Copy) {
   options.refine_focal_length = false;
   options.refine_principal_point = true;
   options.min_track_length = 5;
+  options.focal_length_prior_weight = 1.5;
+  options.principal_point_prior_weight = 2.5;
+  options.extra_params_prior_weight = 3.5;
   options.bound_camera_params = true;
   options.min_focal_length_ratio = 0.2;
   options.max_focal_length_ratio = 5.0;
@@ -85,6 +88,9 @@ TEST(BundleAdjustmentOptions, Copy) {
   EXPECT_EQ(copy.refine_focal_length, false);
   EXPECT_EQ(copy.refine_principal_point, true);
   EXPECT_EQ(copy.min_track_length, 5);
+  EXPECT_EQ(copy.focal_length_prior_weight, 1.5);
+  EXPECT_EQ(copy.principal_point_prior_weight, 2.5);
+  EXPECT_EQ(copy.extra_params_prior_weight, 3.5);
   EXPECT_EQ(copy.bound_camera_params, true);
   EXPECT_EQ(copy.min_focal_length_ratio, 0.2);
   EXPECT_EQ(copy.max_focal_length_ratio, 5.0);
@@ -957,6 +963,89 @@ TEST(DefaultBundleAdjuster, BoundCameraParamsEUCM) {
   const auto summary =
       CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
   EXPECT_TRUE(summary->IsSolutionUsable());
+  EXPECT_FALSE(camera.HasBogusParams(options.min_focal_length_ratio,
+                                     options.max_focal_length_ratio,
+                                     options.max_extra_param));
+}
+
+double SolveWithPerturbedFocalLength(CameraSource camera_source,
+                                     double focal_length_prior_weight,
+                                     double focal_length_scale) {
+  SetPRNGSeed(0);
+  Reconstruction reconstruction;
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 1;
+  synthetic_dataset_options.num_cameras_per_rig = 1;
+  synthetic_dataset_options.num_frames_per_rig = 10;
+  synthetic_dataset_options.num_points3D = 200;
+  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+
+  BundleAdjustmentConfig config;
+  for (const image_t image_id : reconstruction.RegImageIds()) {
+    config.AddImage(image_id);
+  }
+  config.SetConstantRigFromWorldPose(1);
+  config.SetConstantRigFromWorldPose(2);
+
+  Camera& camera =
+      reconstruction.Camera(reconstruction.Cameras().begin()->first);
+  camera.source = camera_source;
+  camera.SetFocalLength(focal_length_scale * camera.FocalLength());
+
+  BundleAdjustmentOptions options;
+  options.print_summary = false;
+  options.refine_extra_params = false;
+  options.focal_length_prior_weight = focal_length_prior_weight;
+
+  const auto summary =
+      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+  EXPECT_TRUE(summary->IsSolutionUsable());
+  return camera.FocalLength();
+}
+
+TEST(DefaultBundleAdjuster, FocalLengthPrior) {
+  constexpr double kGtFocalLength = 1280;
+  constexpr double kFocalLengthScale = 1.2;
+
+  // Without a prior, the focal length converges back to ground truth.
+  EXPECT_NEAR(
+      SolveWithPerturbedFocalLength(CameraSource::EXIF, 0, kFocalLengthScale),
+      kGtFocalLength,
+      1);
+
+  // With a strong prior, the focal length stays near its initial value.
+  EXPECT_NEAR(
+      SolveWithPerturbedFocalLength(CameraSource::EXIF, 1e6, kFocalLengthScale),
+      kFocalLengthScale * kGtFocalLength,
+      1);
+
+  // Without a prior focal length source, the prior is ignored.
+  EXPECT_NEAR(SolveWithPerturbedFocalLength(
+                  CameraSource::GUESS, 1e6, kFocalLengthScale),
+              kGtFocalLength,
+              1);
+}
+
+TEST(DefaultBundleAdjuster, EUCMPriorsAndBounds) {
+  Reconstruction reconstruction;
+  const BundleAdjustmentConfig config = SynthesizeCameraBoundsDataset(
+      &reconstruction, EUCMCameraModel::model_id, {1280, 1280, 512, 384, 0, 1});
+
+  Camera& camera =
+      reconstruction.Camera(reconstruction.Cameras().begin()->first);
+  const size_t beta_idx = camera.ExtraParamsIdxs()[1];
+  camera.params[beta_idx] = 0.4;
+
+  BundleAdjustmentOptions options;
+  options.print_summary = false;
+  options.refine_principal_point = true;
+  options.bound_camera_params = true;
+  options.extra_params_prior_weight = 1e3;
+
+  const auto summary =
+      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+  EXPECT_TRUE(summary->IsSolutionUsable());
+  EXPECT_NEAR(camera.params[beta_idx], 1.0, 0.1);
   EXPECT_FALSE(camera.HasBogusParams(options.min_focal_length_ratio,
                                      options.max_focal_length_ratio,
                                      options.max_extra_param));

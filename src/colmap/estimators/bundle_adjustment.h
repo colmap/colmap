@@ -193,6 +193,25 @@ struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
   // Whether to print a final summary.
   bool print_summary = true;
 
+  // Weights for soft Gaussian (L2) priors on the camera intrinsics. Each
+  // weight is the inverse standard deviation of the normalized parameter
+  // residual (weight = 1 / stddev); a weight of 0 disables the prior.
+  //
+  // All three residuals are dimensionless and resolution-invariant:
+  // - Focal length: w_f * (f - f0) / |f0|, applied only to cameras with
+  //   Camera::HasPriorFocalLength() and |f0| > 0, pulling toward the
+  //   construction-time value f0 (e.g. w_f = 5 => 20% relative stddev).
+  // - Principal point: w_c * (c - c0) / max(width, height), pulling toward the
+  //   camera model's default initialization c0 (typically image center).
+  // - Extra parameters: w_e * (k - k0) for dimensionless distortion parameters
+  //   (e.g. w_e = 5 => stddev 0.2), pulling toward the camera model's default
+  //   initialization k0 (zero for most models, beta = 1 for EUCM). For
+  //   SkewedPinholeCameraModel, whose skew s is in pixels, the residual is
+  //   normalized by |mean_focal_length| (w_e * s / |f|).
+  double focal_length_prior_weight = 0;
+  double principal_point_prior_weight = 0;
+  double extra_params_prior_weight = 0;
+
   // Whether to constrain the camera parameters to bounds that are consistent
   // with Camera::HasBogusParams, such that the intrinsics cannot leave the
   // region that the bogus parameter filter considers valid. Parameters that

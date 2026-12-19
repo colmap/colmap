@@ -308,6 +308,117 @@ void ParameterizeCameras(const BundleAdjustmentOptions& options,
   }
 }
 
+// Soft Gaussian prior on the parameters of a camera, weighted by per-parameter
+// standard deviations. An infinite standard deviation leaves the corresponding
+// parameter unconstrained.
+template <typename CameraModel>
+using CameraParamsPriorCostFunctor =
+    ScaleWeightedCostFunctor<NormalPriorCostFunctor<CameraModel::num_params>>;
+
+// Adds a Gaussian (L2) prior residual block on the intrinsics of each refined
+// perspective camera. Residuals are dimensionless and resolution-invariant:
+// focal length is normalized by |f0|, principal point by max(width, height),
+// and extra parameters are unweighted (except SkewedPinholeCameraModel skew,
+// which is in pixels and normalized by |mean_focal_length|).
+void AddCameraPriorsToProblem(const BundleAdjustmentOptions& options,
+                              const BundleAdjustmentConfig& config,
+                              const std::set<camera_t>& camera_ids,
+                              Reconstruction& reconstruction,
+                              ceres::Problem& problem) {
+  const bool prior_focal_length =
+      options.refine_focal_length && options.focal_length_prior_weight > 0;
+  const bool prior_principal_point = options.refine_principal_point &&
+                                     options.principal_point_prior_weight > 0;
+  const bool prior_extra_params =
+      options.refine_extra_params && options.extra_params_prior_weight > 0;
+  if (!prior_focal_length && !prior_principal_point && !prior_extra_params) {
+    return;
+  }
+
+  for (const camera_t camera_id : camera_ids) {
+    Camera& camera = reconstruction.Camera(camera_id);
+    if (config.HasConstantCamIntrinsics(camera_id) || !camera.IsPerspective()) {
+      continue;
+    }
+
+    const double mean_focal_length = camera.MeanFocalLength();
+    std::vector<double> default_params = CameraModelInitializeParams(
+        camera.model_id, mean_focal_length, camera.width, camera.height);
+
+    // Only clamp prior targets into the parameter bounds when bounds are
+    // enabled, so the prior never pulls toward an infeasible value.
+    if (options.bound_camera_params) {
+      const CameraParamBounds bounds =
+          CameraModelParamsBounds(camera.model_id,
+                                  camera.width,
+                                  camera.height,
+                                  options.min_focal_length_ratio,
+                                  options.max_focal_length_ratio,
+                                  options.max_extra_param);
+      for (size_t idx = 0; idx < default_params.size(); ++idx) {
+        if (bounds.lower[idx] <= bounds.upper[idx]) {
+          default_params[idx] = std::clamp(
+              default_params[idx], bounds.lower[idx], bounds.upper[idx]);
+        }
+      }
+    }
+
+    Eigen::VectorXd stddevs = Eigen::VectorXd::Constant(
+        camera.params.size(), std::numeric_limits<double>::infinity());
+    Eigen::VectorXd priors = Eigen::VectorXd::Zero(camera.params.size());
+    bool has_prior = false;
+
+    if (prior_focal_length && camera.HasPriorFocalLength()) {
+      for (const size_t idx : camera.FocalLengthIdxs()) {
+        const double abs_f = std::abs(camera.params[idx]);
+        if (abs_f > 0) {
+          stddevs[idx] = abs_f / options.focal_length_prior_weight;
+          priors[idx] = camera.params[idx];
+          has_prior = true;
+        }
+      }
+    }
+
+    const double max_dim =
+        static_cast<double>(std::max(camera.width, camera.height));
+    if (prior_principal_point && max_dim > 0) {
+      for (const size_t idx : camera.PrincipalPointIdxs()) {
+        stddevs[idx] = max_dim / options.principal_point_prior_weight;
+        priors[idx] = default_params[idx];
+        has_prior = true;
+      }
+    }
+
+    if (prior_extra_params) {
+      const bool is_skewed_pinhole =
+          camera.model_id == SkewedPinholeCameraModel::model_id;
+      const double abs_mean_f = std::abs(mean_focal_length);
+      for (const size_t idx : camera.ExtraParamsIdxs()) {
+        if (is_skewed_pinhole) {
+          if (abs_mean_f <= 0) {
+            continue;
+          }
+          stddevs[idx] = abs_mean_f / options.extra_params_prior_weight;
+        } else {
+          stddevs[idx] = 1.0 / options.extra_params_prior_weight;
+        }
+        priors[idx] = default_params[idx];
+        has_prior = true;
+      }
+    }
+
+    if (!has_prior) {
+      continue;
+    }
+
+    problem.AddResidualBlock(
+        CreateCameraCostFunction<CameraParamsPriorCostFunctor>(
+            camera.model_id, stddevs, priors),
+        /*loss_function=*/nullptr,
+        camera.params.data());
+  }
+}
+
 void ParameterizeRigsAndFrames(const BundleAdjustmentOptions& options,
                                const BundleAdjustmentConfig& config,
                                const std::set<image_t>& image_ids,
@@ -662,6 +773,11 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
                         parameterized_camera_ids_,
                         reconstruction_,
                         *problem_);
+    AddCameraPriorsToProblem(options_,
+                             config_,
+                             parameterized_camera_ids_,
+                             reconstruction_,
+                             *problem_);
     ParameterizeRigsAndFrames(options_,
                               config_,
                               parameterized_image_ids_,
