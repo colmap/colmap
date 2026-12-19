@@ -66,3 +66,27 @@ def test_incremental_triangulator_copy_keeps_reconstruction_alive(
     del copied
     gc.collect()
     assert reconstruction_ref() is None
+
+
+def test_incremental_triangulator_keypoint_scales(
+    simple_camera: pycolmap.Camera,
+) -> None:
+    reconstruction = pycolmap.Reconstruction()
+    reconstruction.add_camera_with_trivial_rig(simple_camera)
+    reconstruction.add_image_with_trivial_frame(
+        pycolmap.Image(name="image.jpg", image_id=1, camera_id=1)
+    )
+    graph = pycolmap.CorrespondenceGraph()
+    graph.add_image(1, 0)
+    assert (
+        pycolmap.IncrementalTriangulator(
+            graph, reconstruction, keypoint_scales=None
+        )
+        is not None
+    )
+    assert (
+        pycolmap.IncrementalTriangulator(
+            graph, reconstruction, keypoint_scales={1: 2.0}
+        )
+        is not None
+    )

@@ -70,9 +70,14 @@ void IncrementalMapper::BeginReconstruction(
   reconstruction_ = reconstruction;
   reconstruction_->Load(*database_cache_);
   obs_manager_ = std::make_shared<class ObservationManager>(
-      *reconstruction_, database_cache_->CorrespondenceGraph());
+      *reconstruction_,
+      database_cache_->CorrespondenceGraph(),
+      database_cache_->ImageKeypointScales());
   triangulator_ = std::make_shared<IncrementalTriangulator>(
-      database_cache_->CorrespondenceGraph(), *reconstruction_, obs_manager_);
+      database_cache_->CorrespondenceGraph(),
+      *reconstruction_,
+      obs_manager_,
+      database_cache_->ImageKeypointScales());
 
   reg_stats_.num_shared_reg_images = 0;
   reg_stats_.num_reg_frames_per_rig.clear();

@@ -10,6 +10,8 @@
 #include "colmap/util/logging.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 #include <Eigen/Geometry>
 
@@ -111,11 +113,19 @@ void TriangulationEstimator::Residuals(const std::vector<X_t>& point_data,
 
   for (size_t i = 0; i < point_data.size(); ++i) {
     if (residual_type_ == ResidualType::REPROJECTION_ERROR) {
-      (*residuals)[i] =
+      const double sq_error =
           CalculateSquaredReprojectionError(point_data[i].img_point,
                                             xyz,
                                             pose_data[i].cam_from_world,
                                             *pose_data[i].camera);
+      if (sq_error >= std::numeric_limits<double>::max()) {
+        // Preserve the cheirality/projection failure sentinel and avoid
+        // overflowing to infinity when scale < 1.
+        (*residuals)[i] = sq_error;
+      } else {
+        const double scale = point_data[i].scale;
+        (*residuals)[i] = sq_error / (scale * scale);
+      }
     } else if (residual_type_ == ResidualType::ANGULAR_ERROR) {
       const double angular_error = CalculateAngularReprojectionError(
           point_data[i].cam_ray, xyz, pose_data[i].cam_from_world);
@@ -129,12 +139,18 @@ bool EstimateTriangulation(const EstimateTriangulationOptions& options,
                            const std::vector<Rigid3d>& cams_from_world,
                            const std::vector<Camera const*>& cameras,
                            std::vector<char>* inlier_mask,
-                           Eigen::Vector3d* xyz) {
+                           Eigen::Vector3d* xyz,
+                           const std::vector<double>* scales) {
   THROW_CHECK_NOTNULL(inlier_mask);
   THROW_CHECK_NOTNULL(xyz);
   THROW_CHECK_GE(points.size(), 2);
   THROW_CHECK_EQ(points.size(), cams_from_world.size());
   THROW_CHECK_EQ(points.size(), cameras.size());
+  if (scales != nullptr) {
+    THROW_CHECK(options.residual_type ==
+                TriangulationEstimator::ResidualType::REPROJECTION_ERROR);
+    THROW_CHECK_EQ(scales->size(), points.size());
+  }
   options.Check();
 
   std::vector<TriangulationEstimator::PointData> point_data;
@@ -143,6 +159,10 @@ bool EstimateTriangulation(const EstimateTriangulationOptions& options,
   pose_data.resize(points.size());
   for (size_t i = 0; i < points.size(); ++i) {
     point_data[i].img_point = points[i];
+    if (scales != nullptr) {
+      THROW_CHECK(std::isfinite((*scales)[i]) && (*scales)[i] > 0.0);
+      point_data[i].scale = (*scales)[i];
+    }
     // Unit bearing in the camera frame. CamRayFromImg yields a valid ray for
     // any camera model, including omnidirectional (EQUIRECTANGULAR)
     // back-hemisphere observations that CamFromImg cannot represent. Fall back

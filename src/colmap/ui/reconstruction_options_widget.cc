@@ -278,12 +278,8 @@ class GlobalMapperGeneralOptionsWidget : public OptionsWidget {
     AddOptionDouble(
         &options->global_mapper->mapper.max_angular_reproj_error_deg,
         "max_angular_reproj_error [deg]");
-    AddOptionDouble(&options->global_mapper->mapper.max_normalized_reproj_error,
-                    "max_normalized_reproj_error",
-                    0,
-                    1e7,
-                    1e-4,
-                    6);
+    AddOptionDouble(&options->global_mapper->mapper.max_reproj_error,
+                    "max_reproj_error [px]");
     AddOptionDouble(&options->global_mapper->mapper.min_tri_angle_deg,
                     "min_tri_angle [deg]",
                     0,

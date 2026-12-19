@@ -6,9 +6,11 @@
 #include "pycolmap/pybind11_extension.h"
 
 #include <memory>
+#include <optional>
 
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 
 using namespace colmap;
 using namespace pybind11::literals;
@@ -30,9 +32,11 @@ void BindObservationManager(py::module& m) {
 
   py::classh<ObservationManager>(m, "ObservationManager")
       .def(py::init<Reconstruction&,
-                    std::shared_ptr<const CorrespondenceGraph>>(),
+                    std::shared_ptr<const CorrespondenceGraph>,
+                    std::optional<FlatHashMap<image_t, double>>>(),
            "reconstruction"_a,
            "correspondence_graph"_a = py::none(),
+           "keypoint_scales"_a = py::none(),
            py::keep_alive<1, 2>())
       .def_property_readonly("image_pairs", &ObservationManager::ImagePairs)
       .def("add_image",
@@ -112,10 +116,11 @@ void BindObservationManager(py::module& m) {
            "max_error"_a,
            "point3D_ids"_a,
            "error_type"_a = ReprojectionErrorType::PIXEL,
-           "Filter observations with large reprojection error. For PIXEL and "
-           "NORMALIZED, max_error is the reprojection error; for ANGULAR, it "
-           "is the angular error in degrees. Return the number of filtered "
-           "observations.")
+           "Filter observations with large reprojection error. For PIXEL, "
+           "max_error is multiplied by per-image keypoint_scales if provided "
+           "(defaulting to 1.0 if absent); for NORMALIZED, it is the "
+           "normalized reprojection error; for ANGULAR, it is the angular "
+           "error in degrees. Return the number of filtered observations.")
       .def("filter_points3D_with_small_triangulation_angle",
            &ObservationManager::FilterPoints3DWithSmallTriangulationAngle,
            "min_tri_angle"_a,

@@ -6,6 +6,7 @@
 #include "pycolmap/pybind11_extension.h"
 
 #include <memory>
+#include <optional>
 
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
@@ -33,11 +34,13 @@ void BindIncrementalTriangulator(py::module& m) {
       .def_readwrite(
           "merge_max_reproj_error",
           &Opts::merge_max_reproj_error,
-          "Maximum reprojection error in pixels to merge triangulations.")
+          "Maximum reprojection error to merge triangulations (scaled by each "
+          "image's keypoint scale).")
       .def_readwrite(
           "complete_max_reproj_error",
           &Opts::complete_max_reproj_error,
-          "Maximum reprojection error to complete an existing triangulation.")
+          "Maximum reprojection error to complete an existing triangulation "
+          "(scaled by each image's keypoint scale).")
       .def_readwrite("complete_max_transitivity",
                      &Opts::complete_max_transitivity,
                      "Maximum transitivity for track completion.")
@@ -87,10 +90,12 @@ void BindIncrementalTriangulator(py::module& m) {
       "It holds the state and provides all functionality for triangulation.")
       .def(py::init<std::shared_ptr<const CorrespondenceGraph>,
                     Reconstruction&,
-                    std::shared_ptr<ObservationManager>>(),
+                    std::shared_ptr<ObservationManager>,
+                    std::optional<FlatHashMap<image_t, double>>>(),
            "correspondence_graph"_a,
            "reconstruction"_a,
            "observation_manager"_a = py::none(),
+           "keypoint_scales"_a = py::none(),
            py::keep_alive<1, 3>(),
            "Create new incremental triangulator. Note that both the "
            "correspondence graph and the reconstruction objects must live "

@@ -57,8 +57,8 @@ struct GlobalMapperOptions {
   }();
   IncrementalTriangulator::Options retriangulation = [] {
     IncrementalTriangulator::Options opts;
-    opts.complete_max_reproj_error = 15.0;
-    opts.merge_max_reproj_error = 15.0;
+    opts.complete_max_reproj_error = 3.0;
+    opts.merge_max_reproj_error = 3.0;
     opts.min_angle = 1.0;
     return opts;
   }();
@@ -78,9 +78,11 @@ struct GlobalMapperOptions {
   int keep_max_num_tracks = std::numeric_limits<int>::max();
 
   // Thresholds for each component.
-  double max_angular_reproj_error_deg = 1.;   // for global positioning
-  double max_normalized_reproj_error = 1e-2;  // for bundle adjustment
-  double min_tri_angle_deg = 1.;              // for triangulation
+  double max_angular_reproj_error_deg = 1.;  // for global positioning
+  // Maximum reprojection error for bundle adjustment and retriangulation
+  // (scaled by each image's keypoint scale).
+  double max_reproj_error = 3.;
+  double min_tri_angle_deg = 1.;  // for triangulation
 
   // GPU device index for bundle adjustment, shared by the Ceres and Caspar
   // backends (-1 = auto-select).
@@ -143,14 +145,13 @@ class GlobalMapper {
   // Estimate global camera positions.
   bool GlobalPositioning(const GlobalPositionerOptions& options,
                          double max_angular_reproj_error_deg,
-                         double max_normalized_reproj_error,
                          double min_tri_angle_deg);
 
   // Run iterative bundle adjustment to refine poses and structure. The optional
   // `on_progress` callback is invoked after each iteration and returns true if
   // a stop has been requested, in which case the iteration terminates early.
   bool IterativeBundleAdjustment(const BundleAdjustmentOptions& options,
-                                 double max_normalized_reproj_error,
+                                 double max_reproj_error,
                                  double min_tri_angle_deg,
                                  int num_iterations,
                                  bool skip_fixed_rotation_stage = false,
@@ -161,7 +162,7 @@ class GlobalMapper {
   bool IterativeRetriangulateAndRefine(
       const IncrementalTriangulator::Options& options,
       const BundleAdjustmentOptions& ba_options,
-      double max_normalized_reproj_error,
+      double max_reproj_error,
       double min_tri_angle_deg);
 
   // Getter functions.
