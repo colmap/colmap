@@ -18,6 +18,7 @@ from .utils import (
     SceneInfo,
     _parse_gpu_index,
     aggregate_scene_metrics,
+    colmap_reconstruction,
     compute_abs_errors,
     compute_auc,
     compute_avg_metrics,
@@ -43,6 +44,61 @@ def _make_scene_info(category: str, scene: str, num_images: int) -> SceneInfo:
         has_camera_priors=False,
         colmap_extra_args=[],
     )
+
+
+def test_colmap_reconstruction_uses_scene_covisibility_min_shared_points(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scene_info = SceneInfo(
+        dataset="smerf-minimal",
+        category="nyc",
+        scene="nyc_minimal_0",
+        num_images=2,
+        workspace_path=tmp_path / "workspace",
+        image_path=tmp_path / "images",
+        sparse_gt_path=tmp_path / "sparse_gt",
+        has_camera_priors=False,
+        colmap_extra_args=[],
+        covisibility_min_shared_points=1,
+    )
+    args = argparse.Namespace(
+        colmap_path=Path("/usr/bin/colmap"),
+        overwrite_database=False,
+        overwrite_matches=False,
+        overwrite_two_view_geometries=False,
+        overwrite_reconstruction=False,
+        use_gpu=False,
+        random_seed=0,
+        feature="sift",
+        mapper="incremental",
+        quality="high",
+        max_num_features=-1,
+        single_view_calibration=False,
+        covisibility_frustum_near=None,
+        covisibility_frustum_far=None,
+        covisibility_max_viewing_angle=120.0,
+        covisibility_min_shared_points=5,
+    )
+    recorded: dict[str, Any] = {}
+    monkeypatch.setattr(utils, "_run_with_log", lambda *a, **kw: 0)
+
+    def fake_filter_covisibility(
+        database_path: Path,
+        sparse_gt: Any,
+        near: float | None,
+        far: float | None,
+        max_angle: float,
+        min_shared_points: int,
+    ) -> None:
+        recorded["min_shared_points"] = min_shared_points
+
+    monkeypatch.setattr(utils, "filter_covisibility", fake_filter_covisibility)
+    colmap_reconstruction(
+        args,
+        scene_info,
+        covisibility_sparse_gt=pycolmap.Reconstruction(),
+    )
+    assert recorded["min_shared_points"] == 1
 
 
 def test_panorama_reconstruction_uses_library_api(

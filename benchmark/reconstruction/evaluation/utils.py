@@ -184,7 +184,7 @@ class Dataset(ABC):
         self,
         data_path: Path,
         categories: list[str],
-        scenes: list[Path],
+        scenes: Sequence[str | Path],
         run_path: Path,
         run_name: str,
     ) -> None:
@@ -819,13 +819,18 @@ def colmap_reconstruction(
     )
 
     if covisibility_sparse_gt is not None:
+        min_shared_points = (
+            scene_info.covisibility_min_shared_points
+            if scene_info.covisibility_min_shared_points is not None
+            else args.covisibility_min_shared_points
+        )
         filter_covisibility(
             database_path,
             covisibility_sparse_gt,
             args.covisibility_frustum_near,
             args.covisibility_frustum_far,
             args.covisibility_max_viewing_angle,
-            args.covisibility_min_shared_points,
+            min_shared_points,
         )
 
     sparse_args = [

@@ -45,6 +45,14 @@ from evaluation.eth3d import (
     DatasetETH3DUndistortedLegacy,
 )
 from evaluation.imc import DatasetIMC2023, DatasetIMC2024, DatasetIMC2025
+from evaluation.smerf import (
+    DatasetSMERF,
+    DatasetSMERFHigh,
+    DatasetSMERFLow,
+    DatasetSMERFMedium,
+    DatasetSMERFMinimal,
+)
+from evaluation.smerf import load_manifest as load_smerf_manifest
 from evaluation.tartanair import (
     DatasetTartanAirPerspective,
     DatasetTartanAirSpherical,
@@ -71,6 +79,11 @@ def _dataset_classes() -> dict[str, type[Dataset]]:
         "imc2023": DatasetIMC2023,
         "imc2024": DatasetIMC2024,
         "imc2025": DatasetIMC2025,
+        "smerf": DatasetSMERF,
+        "smerf-high": DatasetSMERFHigh,
+        "smerf-medium": DatasetSMERFMedium,
+        "smerf-low": DatasetSMERFLow,
+        "smerf-minimal": DatasetSMERFMinimal,
         "tartanair-v2-perspective": DatasetTartanAirPerspective,
         "tartanair-v2-spherical": DatasetTartanAirSpherical,
     }
@@ -130,6 +143,10 @@ def run_once(args: argparse.Namespace) -> MetricsByDatasetByCatByScene | None:
         "uncalibrated": args.uncalibrated,
         "single_view_calibration": args.single_view_calibration,
     }
+    if any(
+        name == "smerf" or name.startswith("smerf-") for name in args.datasets
+    ):
+        metadata["smerf_manifest_version"] = load_smerf_manifest()["version"]
     if any(name.startswith("tartanair-v2-") for name in args.datasets):
         metadata["tartanair_manifest_version"] = load_manifest()["version"]
     metadata_path.write_text(json.dumps(metadata, indent=2) + "\n")
