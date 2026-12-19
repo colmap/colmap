@@ -38,6 +38,10 @@ struct BundleAdjustmentSummary {
   // Excludes residuals where all connected parameters are constant.
   int num_residuals = 0;
 
+  // Number of 2D reprojection observations connected to at least one variable
+  // parameter block (excludes non-reprojection prior residuals).
+  int num_reprojection_observations = 0;
+
   bool IsSolutionUsable() const;
   virtual std::string BriefReport() const;
 
@@ -193,23 +197,17 @@ struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
   // Whether to print a final summary.
   bool print_summary = true;
 
-  // Weights for soft Gaussian (L2) priors on the camera intrinsics. Each
-  // weight is the inverse standard deviation of the normalized parameter
-  // residual (weight = 1 / stddev); a weight of 0 disables the prior.
+  // Weight for a soft Gaussian (L2) prior pulling refined extra camera
+  // parameters toward the camera model's default initialization (zero for
+  // distortion models, alpha = 0 and beta = 1 for EUCM). The weight is the
+  // inverse standard deviation of the dimensionless parameter residual
+  // (weight = 1 / stddev, e.g. weight = 5 => stddev = 0.2), so 0 disables the
+  // prior. For SkewedPinholeCameraModel, whose skew s is in pixels, the
+  // residual is normalized by |mean_focal_length| (weight * s / |f|).
   //
-  // All three residuals are dimensionless and resolution-invariant:
-  // - Focal length: w_f * (f - f0) / |f0|, applied only to cameras with
-  //   Camera::HasPriorFocalLength() and |f0| > 0, pulling toward the
-  //   construction-time value f0 (e.g. w_f = 5 => 20% relative stddev).
-  // - Principal point: w_c * (c - c0) / max(width, height), pulling toward the
-  //   camera model's default initialization c0 (typically image center).
-  // - Extra parameters: w_e * (k - k0) for dimensionless distortion parameters
-  //   (e.g. w_e = 5 => stddev 0.2), pulling toward the camera model's default
-  //   initialization k0 (zero for most models, beta = 1 for EUCM). For
-  //   SkewedPinholeCameraModel, whose skew s is in pixels, the residual is
-  //   normalized by |mean_focal_length| (w_e * s / |f|).
-  double focal_length_prior_weight = 0;
-  double principal_point_prior_weight = 0;
+  // Note: this prior enters the joint objective unweighted relative to pixel
+  // reprojection residuals, so its effective strength decreases as the number
+  // of observations per camera grows.
   double extra_params_prior_weight = 0;
 
   // Whether to constrain the camera parameters to bounds that are consistent

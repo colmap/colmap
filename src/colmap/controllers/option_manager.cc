@@ -665,20 +665,10 @@ void OptionManager::AddBundleAdjustmentOptions() {
   AddDefaultOption(
       "BundleAdjustment.overwrite_prior_position_covariance",
       &bundle_adjustment->pose_prior.overwrite_position_covariance);
-  AddDefaultOption("BundleAdjustment.focal_length_prior_weight",
-                   &bundle_adjustment->focal_length_prior_weight);
-  AddDefaultOption("BundleAdjustment.principal_point_prior_weight",
-                   &bundle_adjustment->principal_point_prior_weight);
   AddDefaultOption("BundleAdjustment.extra_params_prior_weight",
                    &bundle_adjustment->extra_params_prior_weight);
   AddDefaultOption("BundleAdjustment.bound_camera_params",
                    &bundle_adjustment->bound_camera_params);
-  AddDefaultOption("BundleAdjustment.min_focal_length_ratio",
-                   &bundle_adjustment->min_focal_length_ratio);
-  AddDefaultOption("BundleAdjustment.max_focal_length_ratio",
-                   &bundle_adjustment->max_focal_length_ratio);
-  AddDefaultOption("BundleAdjustment.max_extra_param",
-                   &bundle_adjustment->max_extra_param);
   AddDefaultEnumOption("BundleAdjustment.backend",
                        &bundle_adjustment->backend,
                        BundleAdjustmentBackendToString,
@@ -799,10 +789,6 @@ void OptionManager::AddMapperOptions() {
                    &mapper->ba_refine_extra_params);
   AddDefaultOption("Mapper.ba_refine_sensor_from_rig",
                    &mapper->ba_refine_sensor_from_rig);
-  AddDefaultOption("Mapper.ba_focal_length_prior_weight",
-                   &mapper->ba_focal_length_prior_weight);
-  AddDefaultOption("Mapper.ba_principal_point_prior_weight",
-                   &mapper->ba_principal_point_prior_weight);
   AddDefaultOption("Mapper.ba_extra_params_prior_weight",
                    &mapper->ba_extra_params_prior_weight);
   AddDefaultOption("Mapper.ba_bound_camera_params",
@@ -1020,25 +1006,11 @@ void OptionManager::AddGlobalMapperOptions() {
   AddDefaultOption("GlobalMapper.ba_min_track_length",
                    &global_mapper->mapper.bundle_adjustment.min_track_length);
   AddDefaultOption(
-      "GlobalMapper.ba_focal_length_prior_weight",
-      &global_mapper->mapper.bundle_adjustment.focal_length_prior_weight);
-  AddDefaultOption(
-      "GlobalMapper.ba_principal_point_prior_weight",
-      &global_mapper->mapper.bundle_adjustment.principal_point_prior_weight);
-  AddDefaultOption(
       "GlobalMapper.ba_extra_params_prior_weight",
       &global_mapper->mapper.bundle_adjustment.extra_params_prior_weight);
   AddDefaultOption(
       "GlobalMapper.ba_bound_camera_params",
       &global_mapper->mapper.bundle_adjustment.bound_camera_params);
-  AddDefaultOption(
-      "GlobalMapper.ba_min_focal_length_ratio",
-      &global_mapper->mapper.bundle_adjustment.min_focal_length_ratio);
-  AddDefaultOption(
-      "GlobalMapper.ba_max_focal_length_ratio",
-      &global_mapper->mapper.bundle_adjustment.max_focal_length_ratio);
-  AddDefaultOption("GlobalMapper.ba_max_extra_param",
-                   &global_mapper->mapper.bundle_adjustment.max_extra_param);
   AddDefaultEnumOption("GlobalMapper.ba_backend",
                        &global_mapper->mapper.bundle_adjustment.backend,
                        BundleAdjustmentBackendToString,
@@ -1441,6 +1413,9 @@ bool OptionManager::Check() {
 
   if (bundle_adjustment) success = success && bundle_adjustment->Check();
   if (mapper) success = success && mapper->Check();
+  if (global_mapper) {
+    success = success && global_mapper->mapper.bundle_adjustment.Check();
+  }
 
 #if defined(COLMAP_MVS_ENABLED)
   if (patch_match_stereo) success = success && patch_match_stereo->Check();

@@ -117,6 +117,11 @@ class IncrementalMapperBundleAdjustmentOptionsWidget : public OptionsWidget {
                   "refine_extra_params");
     AddOptionBool(&options->mapper->ba_refine_sensor_from_rig,
                   "refine_sensor_from_rig");
+    AddOptionBool(&options->mapper->ba_bound_camera_params,
+                  "bound_camera_params");
+    AddOptionDouble(&options->mapper->ba_extra_params_prior_weight,
+                    "extra_params_prior_weight",
+                    0.0);
 
     AddSpacer();
 
@@ -373,6 +378,11 @@ class GlobalMapperBundleAdjustmentOptionsWidget : public OptionsWidget {
                   "refine_principal_point");
     AddOptionBool(&bundle_adjustment.refine_extra_params,
                   "refine_extra_params");
+    AddOptionBool(&bundle_adjustment.bound_camera_params,
+                  "bound_camera_params");
+    AddOptionDouble(&bundle_adjustment.extra_params_prior_weight,
+                    "extra_params_prior_weight",
+                    0.0);
     AddOptionBool(&bundle_adjustment.refine_rig_from_world,
                   "refine_rig_from_world");
     AddOptionBool(&bundle_adjustment.refine_points3D, "refine_points3D");

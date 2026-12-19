@@ -291,12 +291,15 @@ struct BasePerspectiveCameraModel : public BaseCameraModel<CameraModel> {
                                          const size_t height,
                                          const T min_focal_length_ratio,
                                          const T max_focal_length_ratio) {
-    const T inv_max_size = 1.0 / std::max(width, height);
+    // Compare in pixel units using the same multiplication order as
+    // ParamsBounds so values clamped to the exact bounds never read as bogus.
+    const T max_size = static_cast<T>(std::max(width, height));
+    const T min_focal_length = min_focal_length_ratio * max_size;
+    const T max_focal_length = max_focal_length_ratio * max_size;
     for (const size_t idx : CameraModel::focal_length_idxs) {
-      const T focal_length_ratio = params[idx] * inv_max_size;
-      // Negated range check, so that NaN ratios read as bogus.
-      if (!(focal_length_ratio >= min_focal_length_ratio &&
-            focal_length_ratio <= max_focal_length_ratio)) {
+      // Negated range check, so that NaN values read as bogus.
+      if (!(params[idx] >= min_focal_length &&
+            params[idx] <= max_focal_length)) {
         return true;
       }
     }
@@ -327,12 +330,11 @@ struct BasePerspectiveCameraModel : public BaseCameraModel<CameraModel> {
     return false;
   }
 
-  // Lower and upper bounds for the parameters, consistent with HasBogusParams:
-  // a parameter vector inside these bounds is never bogus. Unconstrained
-  // parameters are bounded by +/- infinity. Note that the converse does not
-  // hold for every model, i.e. a non-bogus parameter vector may lie marginally
-  // outside the bounds, because a closed box cannot express a strict or
-  // parameter-coupled inequality.
+  // Lower and upper plausibility bounds for the parameters, consistent with
+  // HasBogusParams: a parameter vector inside these bounds is never rejected by
+  // HasBogusParams (this guarantees consistency with COLMAP's intrinsics
+  // filter, not universal projectability or invertibility for models such as
+  // FOV or Division). Unconstrained parameters are bounded by +/- infinity.
   static inline CameraParamBounds ParamsBounds(
       const size_t width,
       const size_t height,

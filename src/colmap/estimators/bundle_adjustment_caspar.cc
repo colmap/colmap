@@ -862,6 +862,7 @@ class CasparBundleAdjuster : public BundleAdjuster {
 
     auto summary = CasparBundleAdjustmentSummary::Create(result);
     summary->num_residuals = ComputeTotalResiduals();
+    summary->num_reprojection_observations = summary->num_residuals / 2;
     return summary;
   }
 

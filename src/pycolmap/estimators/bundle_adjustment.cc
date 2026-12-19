@@ -378,26 +378,13 @@ void BindBundleAdjuster(py::module& m) {
                          &BAOpts::print_summary,
                          "Whether to print a final summary.")
           .def_readwrite(
-              "focal_length_prior_weight",
-              &BAOpts::focal_length_prior_weight,
-              "Inverse relative standard deviation of the soft Gaussian prior "
-              "pulling focal length toward its construction-time value f0: "
-              "residual = weight * (f - f0) / |f0|. Only applied to cameras "
-              "with a prior focal length. Zero disables the prior.")
-          .def_readwrite(
-              "principal_point_prior_weight",
-              &BAOpts::principal_point_prior_weight,
-              "Inverse normalized standard deviation of the soft Gaussian "
-              "prior pulling the principal point toward the camera model's "
-              "default initialization c0: residual = weight * (c - c0) / "
-              "max(width, height). Zero disables the prior.")
-          .def_readwrite(
               "extra_params_prior_weight",
               &BAOpts::extra_params_prior_weight,
-              "Inverse standard deviation of the soft Gaussian prior pulling "
-              "extra parameters toward the camera model's default "
-              "initialization (dimensionless; skew in SkewedPinhole is "
-              "normalized by |mean_focal_length|). Zero disables the prior.")
+              "Inverse standard deviation of the soft Gaussian (L2) prior "
+              "pulling refined extra camera parameters toward the camera "
+              "model's default initialization (dimensionless; skew in "
+              "SkewedPinhole is normalized by |mean_focal_length|). Zero "
+              "disables the prior.")
           .def_readwrite("bound_camera_params",
                          &BAOpts::bound_camera_params,
                          "Whether to constrain the camera parameters to bounds "

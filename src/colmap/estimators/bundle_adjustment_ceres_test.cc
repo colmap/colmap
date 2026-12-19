@@ -1667,111 +1667,212 @@ TEST(DefaultBundleAdjuster, LocalValidation) {
   expect_invalid({1, 2}, {shared_point3D_id}, drop_track_el);
   expect_invalid({1, 2}, {}, drop_track_el);
   expect_invalid({1, 2, 3}, {}, drop_track_el);
+
+  // Corrupted camera parameter vector length must be rejected before indexing.
+  expect_invalid({1, 2}, {}, [](Reconstruction& copy) {
+    copy.Camera(copy.Image(1).CameraId()).params.resize(1);
+  });
 }
 
-TEST(DefaultBundleAdjuster, CameraPriorUsesNormalizedL2Residuals) {
-  Reconstruction reconstruction;
+BundleAdjustmentConfig SynthesizeSingleCameraScene(
+    Reconstruction* reconstruction,
+    CameraModelId model_id = SimpleRadialCameraModel::model_id,
+    std::vector<double> camera_params = {}) {
+  SetPRNGSeed(0);
   SyntheticDatasetOptions synthetic_dataset_options;
-  synthetic_dataset_options.num_rigs = 2;
+  synthetic_dataset_options.num_rigs = 1;
   synthetic_dataset_options.num_cameras_per_rig = 1;
-  synthetic_dataset_options.num_frames_per_rig = 1;
-  synthetic_dataset_options.num_points3D = 10;
-  synthetic_dataset_options.camera_width = 1024;
-  synthetic_dataset_options.camera_height = 768;
-  synthetic_dataset_options.camera_model_id = EUCMCameraModel::model_id;
-  synthetic_dataset_options.camera_params = {800, 1200, 500, 390, 0.2, 0.8};
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
-  reconstruction.Camera(1).source = CameraSource::EXIF;
+  synthetic_dataset_options.num_frames_per_rig = 10;
+  synthetic_dataset_options.num_points3D = 200;
+  synthetic_dataset_options.camera_model_id = model_id;
+  if (!camera_params.empty()) {
+    synthetic_dataset_options.camera_params = std::move(camera_params);
+  }
+  SynthesizeDataset(synthetic_dataset_options, reconstruction);
 
   BundleAdjustmentConfig config;
-  config.AddImage(1);
+  for (const image_t image_id : reconstruction->RegImageIds()) {
+    config.AddImage(image_id);
+  }
+  config.SetConstantRigFromWorldPose(1);
+  config.SetConstantRigFromWorldPose(2);
+  return config;
+}
+
+TEST(DefaultBundleAdjuster, BoundCameraParamsActiveWallWithSubsetManifold) {
+  // Ground-truth k1 = 0.5 exceeds max_extra_param = 0.3; principal point stays
+  // fixed via SubsetManifold while focal length and k1 are bounded and free.
+  Reconstruction reconstruction;
+  const BundleAdjustmentConfig config =
+      SynthesizeSingleCameraScene(&reconstruction,
+                                  SimpleRadialCameraModel::model_id,
+                                  {1280, 512, 384, 0.5});
+
+  Camera& camera =
+      reconstruction.Camera(reconstruction.Cameras().begin()->first);
+  const double orig_cx = camera.PrincipalPointX();
+  const double orig_cy = camera.PrincipalPointY();
+  camera.SetFocalLength(100 * std::max(camera.width, camera.height));
+  camera.params[camera.ExtraParamsIdxs()[0]] = 5.0;
 
   BundleAdjustmentOptions options;
-  options.refine_principal_point = true;
-  options.focal_length_prior_weight = 4;
-  options.principal_point_prior_weight = 8;
-  options.extra_params_prior_weight = 10;
+  options.print_summary = false;
+  options.refine_principal_point = false;
+  options.bound_camera_params = true;
+  options.max_extra_param = 0.3;
 
-  std::unique_ptr<CeresBundleAdjuster> bundle_adjuster =
+  auto adjuster =
       CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
-  ceres::Problem& problem = *bundle_adjuster->Problem();
-  Camera& camera = reconstruction.Camera(1);
+  ceres::Problem& problem = *adjuster->Problem();
+  EXPECT_EQ(ParameterBlockTangentSize(problem, camera.params.data()), 2);
+  EXPECT_DOUBLE_EQ(
+      problem.GetParameterLowerBound(camera.params.data(), 0),
+      options.min_focal_length_ratio * std::max(camera.width, camera.height));
+  EXPECT_DOUBLE_EQ(problem.GetParameterUpperBound(camera.params.data(), 3),
+                   0.3);
 
-  std::vector<ceres::ResidualBlockId> camera_residual_blocks;
-  problem.GetResidualBlocksForParameterBlock(camera.params.data(),
-                                             &camera_residual_blocks);
-  std::vector<ceres::ResidualBlockId> prior_residual_blocks;
-  for (const ceres::ResidualBlockId residual_block : camera_residual_blocks) {
-    if (problem.GetCostFunctionForResidualBlock(residual_block)
-            ->num_residuals() == EUCMCameraModel::num_params) {
-      prior_residual_blocks.push_back(residual_block);
+  const auto summary = adjuster->Solve();
+  EXPECT_TRUE(summary->IsSolutionUsable());
+  EXPECT_DOUBLE_EQ(camera.PrincipalPointX(), orig_cx);
+  EXPECT_DOUBLE_EQ(camera.PrincipalPointY(), orig_cy);
+  EXPECT_NEAR(camera.params[camera.ExtraParamsIdxs()[0]], 0.3, 1e-6);
+  EXPECT_FALSE(camera.HasBogusParams(options.min_focal_length_ratio,
+                                     options.max_focal_length_ratio,
+                                     options.max_extra_param));
+}
+
+TEST(DefaultBundleAdjuster, BoundCameraParamsSingletonPinsOnlyCollapsedParam) {
+  Reconstruction reconstruction;
+  const BundleAdjustmentConfig config =
+      SynthesizeSingleCameraScene(&reconstruction,
+                                  SimpleRadialCameraModel::model_id,
+                                  {1280, 512, 384, 0.0});
+
+  Camera& camera =
+      reconstruction.Camera(reconstruction.Cameras().begin()->first);
+  camera.SetFocalLength(1500.0);
+  camera.params[camera.ExtraParamsIdxs()[0]] = 0.25;
+
+  BundleAdjustmentOptions options;
+  options.print_summary = false;
+  options.refine_principal_point = false;
+  options.bound_camera_params = true;
+  options.max_extra_param = 0.0;
+
+  auto adjuster =
+      CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+  // Only focal length remains free; principal point + collapsed k1 are fixed.
+  EXPECT_EQ(
+      ParameterBlockTangentSize(*adjuster->Problem(), camera.params.data()), 1);
+
+  const auto summary = adjuster->Solve();
+  EXPECT_TRUE(summary->IsSolutionUsable());
+  EXPECT_NEAR(camera.FocalLength(), 1280.0, 1.0);
+  EXPECT_DOUBLE_EQ(camera.params[camera.ExtraParamsIdxs()[0]], 0.0);
+}
+
+TEST(DefaultBundleAdjuster,
+     BoundCameraParamsEUCMObservableAlphaAndBetaAboveOne) {
+  // Use wide FOV so EUCM (alpha, beta) are strongly observable, and verify that
+  // clamping infeasible starting values still converges to beta > 1.0.
+  Reconstruction reconstruction;
+  const BundleAdjustmentConfig config =
+      SynthesizeSingleCameraScene(&reconstruction,
+                                  EUCMCameraModel::model_id,
+                                  {500, 500, 512, 384, 0.5, 1.3});
+
+  Camera& camera =
+      reconstruction.Camera(reconstruction.Cameras().begin()->first);
+  camera.params[camera.ExtraParamsIdxs()[0]] = 1.5;
+  camera.params[camera.ExtraParamsIdxs()[1]] = 3.0;
+
+  BundleAdjustmentOptions options;
+  options.print_summary = false;
+  options.refine_principal_point = false;
+  options.bound_camera_params = true;
+
+  const auto summary =
+      CreateDefaultCeresBundleAdjuster(options, config, reconstruction)
+          ->Solve();
+  EXPECT_TRUE(summary->IsSolutionUsable());
+  EXPECT_NEAR(camera.params[camera.ExtraParamsIdxs()[0]], 0.5, 1e-2);
+  EXPECT_NEAR(camera.params[camera.ExtraParamsIdxs()[1]], 1.3, 1e-2);
+  EXPECT_FALSE(camera.HasBogusParams(options.min_focal_length_ratio,
+                                     options.max_focal_length_ratio,
+                                     options.max_extra_param));
+}
+
+ceres::ResidualBlockId FindCameraPriorResidualBlock(ceres::Problem& problem,
+                                                    const Camera& camera) {
+  std::vector<ceres::ResidualBlockId> blocks;
+  problem.GetResidualBlocksForParameterBlock(camera.params.data(), &blocks);
+  ceres::ResidualBlockId prior_block = nullptr;
+  for (const ceres::ResidualBlockId block : blocks) {
+    std::vector<double*> param_blocks;
+    problem.GetParameterBlocksForResidualBlock(block, &param_blocks);
+    if (param_blocks.size() == 1 && param_blocks[0] == camera.params.data()) {
+      EXPECT_EQ(prior_block, nullptr);
+      prior_block = block;
     }
   }
-  ASSERT_EQ(prior_residual_blocks.size(), 1);
-  EXPECT_EQ(
-      problem.GetLossFunctionForResidualBlock(prior_residual_blocks.front()),
-      nullptr);
+  return prior_block;
+}
 
-  // Evaluate at perturbed params:
-  // fx: 4 * (840 - 800) / 800 = 0.2
-  // fy: 4 * (1140 - 1200) / 1200 = -0.2
-  // cx: 8 * (528 - 512) / 1024 = 0.125
-  // cy: 8 * (368 - 384) / 1024 = -0.125
-  // alpha: 10 * (0.25 - 0.0) = 2.5
-  // beta: 10 * (0.85 - 1.0) = -1.5
-  camera.params = {840, 1140, 528, 368, 0.25, 0.85};
+TEST(DefaultBundleAdjuster, ExtraParamsPriorUsesDimensionlessL2Residuals) {
+  Reconstruction reconstruction;
+  const BundleAdjustmentConfig config =
+      SynthesizeSingleCameraScene(&reconstruction,
+                                  EUCMCameraModel::model_id,
+                                  {800, 1200, 512, 384, 0.2, 0.8});
+
+  BundleAdjustmentOptions options;
+  options.extra_params_prior_weight = 10;
+
+  auto adjuster =
+      CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+  ceres::Problem& problem = *adjuster->Problem();
+  Camera& camera =
+      reconstruction.Camera(reconstruction.Cameras().begin()->first);
+
+  ceres::ResidualBlockId prior_block =
+      FindCameraPriorResidualBlock(problem, camera);
+  ASSERT_NE(prior_block, nullptr);
+  EXPECT_EQ(problem.GetLossFunctionForResidualBlock(prior_block), nullptr);
+
+  // Modify in place so camera.params.data() stays unchanged.
+  // alpha: 10 * (0.25 - 0.0) = 2.5; beta: 10 * (1.15 - 1.0) = 1.5; others 0.
+  camera.params[4] = 0.25;
+  camera.params[5] = 1.15;
   std::vector<double> residuals(EUCMCameraModel::num_params);
   double cost = 0;
-  ASSERT_TRUE(problem.EvaluateResidualBlock(prior_residual_blocks.front(),
-                                            /*apply_loss_function=*/false,
-                                            &cost,
-                                            residuals.data(),
-                                            nullptr));
+  ASSERT_TRUE(problem.EvaluateResidualBlock(
+      prior_block, false, &cost, residuals.data(), nullptr));
   EXPECT_THAT(residuals,
-              testing::Pointwise(
-                  testing::DoubleNear(1e-12),
-                  std::vector<double>({0.2, -0.2, 0.125, -0.125, 2.5, -1.5})));
+              testing::Pointwise(testing::DoubleNear(1e-12),
+                                 std::vector<double>({0, 0, 0, 0, 2.5, 1.5})));
 }
 
-TEST(DefaultBundleAdjuster, CameraPriorNormalizesSkewedPinholeSkew) {
+TEST(DefaultBundleAdjuster, ExtraParamsPriorNormalizesSkewedPinholeSkew) {
   Reconstruction reconstruction;
-  SyntheticDatasetOptions synthetic_dataset_options;
-  synthetic_dataset_options.num_rigs = 2;
-  synthetic_dataset_options.num_cameras_per_rig = 1;
-  synthetic_dataset_options.num_frames_per_rig = 1;
-  synthetic_dataset_options.num_points3D = 10;
-  synthetic_dataset_options.camera_width = 1000;
-  synthetic_dataset_options.camera_height = 800;
-  synthetic_dataset_options.camera_model_id =
-      SkewedPinholeCameraModel::model_id;
-  synthetic_dataset_options.camera_params = {800, 1200, 500, 400, 0.0};
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
-
-  BundleAdjustmentConfig config;
-  config.AddImage(1);
+  const BundleAdjustmentConfig config =
+      SynthesizeSingleCameraScene(&reconstruction,
+                                  SkewedPinholeCameraModel::model_id,
+                                  {800, 1200, 512, 384, 0.0});
 
   BundleAdjustmentOptions options;
   options.extra_params_prior_weight = 10;
 
-  std::unique_ptr<CeresBundleAdjuster> bundle_adjuster =
+  auto adjuster =
       CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
-  ceres::Problem& problem = *bundle_adjuster->Problem();
-  Camera& camera = reconstruction.Camera(1);
+  ceres::Problem& problem = *adjuster->Problem();
+  Camera& camera =
+      reconstruction.Camera(reconstruction.Cameras().begin()->first);
 
-  std::vector<ceres::ResidualBlockId> camera_residual_blocks;
-  problem.GetResidualBlocksForParameterBlock(camera.params.data(),
-                                             &camera_residual_blocks);
-  ceres::ResidualBlockId prior_block = nullptr;
-  for (const ceres::ResidualBlockId residual_block : camera_residual_blocks) {
-    if (problem.GetCostFunctionForResidualBlock(residual_block)
-            ->num_residuals() == SkewedPinholeCameraModel::num_params) {
-      prior_block = residual_block;
-    }
-  }
+  ceres::ResidualBlockId prior_block =
+      FindCameraPriorResidualBlock(problem, camera);
   ASSERT_NE(prior_block, nullptr);
 
-  // Mean focal length is 1000; skew of 50 px => residual = 10 * (50 / 1000) =
-  // 0.5.
+  // Mean focal length is 1000; skew of 50 px => residual = 10 * (50 / 1000).
   camera.params[4] = 50.0;
   std::vector<double> residuals(SkewedPinholeCameraModel::num_params);
   double cost = 0;
@@ -1782,70 +1883,93 @@ TEST(DefaultBundleAdjuster, CameraPriorNormalizesSkewedPinholeSkew) {
                                  std::vector<double>({0, 0, 0, 0, 0.5})));
 }
 
-TEST(DefaultBundleAdjuster, CameraPriorDoesNotClampTargetsWhenUnbounded) {
+TEST(DefaultBundleAdjuster, ExtraParamsPriorSkipsFrozenOrZeroWeight) {
   Reconstruction reconstruction;
-  SyntheticDatasetOptions synthetic_dataset_options;
-  synthetic_dataset_options.num_rigs = 2;
-  synthetic_dataset_options.num_cameras_per_rig = 1;
-  synthetic_dataset_options.num_frames_per_rig = 1;
-  synthetic_dataset_options.num_points3D = 10;
-  synthetic_dataset_options.camera_model_id = EUCMCameraModel::model_id;
-  synthetic_dataset_options.camera_params = {1000, 1000, 500, 400, 0.0, 1.0};
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+  const BundleAdjustmentConfig config =
+      SynthesizeSingleCameraScene(&reconstruction,
+                                  SimpleRadialCameraModel::model_id,
+                                  {1280, 512, 384, 0.0});
+  Camera& camera =
+      reconstruction.Camera(reconstruction.Cameras().begin()->first);
 
-  BundleAdjustmentConfig config;
-  config.AddImage(1);
-
-  BundleAdjustmentOptions options;
-  options.bound_camera_params = false;
-  options.max_extra_param = 0.5;
-  options.extra_params_prior_weight = 10;
-
-  std::unique_ptr<CeresBundleAdjuster> bundle_adjuster =
-      CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
-  ceres::Problem& problem = *bundle_adjuster->Problem();
-  Camera& camera = reconstruction.Camera(1);
-
-  std::vector<ceres::ResidualBlockId> camera_residual_blocks;
-  problem.GetResidualBlocksForParameterBlock(camera.params.data(),
-                                             &camera_residual_blocks);
-  ceres::ResidualBlockId prior_block = nullptr;
-  for (const ceres::ResidualBlockId residual_block : camera_residual_blocks) {
-    if (problem.GetCostFunctionForResidualBlock(residual_block)
-            ->num_residuals() == EUCMCameraModel::num_params) {
-      prior_block = residual_block;
-    }
+  // Zero weight adds no prior block.
+  {
+    BundleAdjustmentOptions options;
+    auto adjuster =
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+    EXPECT_EQ(FindCameraPriorResidualBlock(*adjuster->Problem(), camera),
+              nullptr);
   }
-  ASSERT_NE(prior_block, nullptr);
 
-  // With bound_camera_params = false, EUCM beta target must remain 1.0 (not
-  // clamped to max_extra_param = 0.5), so residual at beta = 1.0 is 0.
-  std::vector<double> residuals(EUCMCameraModel::num_params);
-  double cost = 0;
-  ASSERT_TRUE(problem.EvaluateResidualBlock(
-      prior_block, false, &cost, residuals.data(), nullptr));
-  EXPECT_NEAR(residuals[5], 0.0, 1e-12);
+  // Singleton bound max_extra_param == 0 freezes k1, so no prior block is
+  // added even when extra_params_prior_weight > 0.
+  {
+    BundleAdjustmentOptions options;
+    options.bound_camera_params = true;
+    options.max_extra_param = 0.0;
+    options.extra_params_prior_weight = 10.0;
+    auto adjuster =
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+    EXPECT_EQ(FindCameraPriorResidualBlock(*adjuster->Problem(), camera),
+              nullptr);
+  }
 }
 
-TEST(DefaultBundleAdjuster, ZeroCameraPriorWeightsAreInactive) {
+TEST(DefaultBundleAdjuster, ExtraParamsPriorPreservesReprojectionObsCount) {
+  Reconstruction recon_no_prior;
+  const BundleAdjustmentConfig config_no_prior =
+      SynthesizeSingleCameraScene(&recon_no_prior,
+                                  SimpleRadialCameraModel::model_id,
+                                  {1280, 512, 384, 0.1});
+
+  Reconstruction recon_with_prior;
+  const BundleAdjustmentConfig config_with_prior =
+      SynthesizeSingleCameraScene(&recon_with_prior,
+                                  SimpleRadialCameraModel::model_id,
+                                  {1280, 512, 384, 0.1});
+
+  BundleAdjustmentOptions opts_no_prior;
+  opts_no_prior.print_summary = false;
+  const auto sum_no_prior = CreateDefaultCeresBundleAdjuster(
+                                opts_no_prior, config_no_prior, recon_no_prior)
+                                ->Solve();
+
+  BundleAdjustmentOptions opts_with_prior = opts_no_prior;
+  opts_with_prior.extra_params_prior_weight = 10.0;
+  const auto sum_with_prior =
+      CreateDefaultCeresBundleAdjuster(
+          opts_with_prior, config_with_prior, recon_with_prior)
+          ->Solve();
+
+  EXPECT_EQ(sum_with_prior->num_residuals,
+            sum_no_prior->num_residuals + SimpleRadialCameraModel::num_params);
+  EXPECT_EQ(sum_with_prior->num_reprojection_observations,
+            sum_no_prior->num_reprojection_observations);
+}
+
+TEST(DefaultBundleAdjuster, ExtraParamsPriorPullsEUCMTowardNeutralDefault) {
   Reconstruction reconstruction;
-  SyntheticDatasetOptions synthetic_dataset_options;
-  synthetic_dataset_options.num_rigs = 2;
-  synthetic_dataset_options.num_cameras_per_rig = 1;
-  synthetic_dataset_options.num_frames_per_rig = 1;
-  synthetic_dataset_options.num_points3D = 10;
-  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
-  reconstruction.Camera(1).source = CameraSource::EXIF;
+  const BundleAdjustmentConfig config =
+      SynthesizeSingleCameraScene(&reconstruction,
+                                  EUCMCameraModel::model_id,
+                                  {500, 500, 512, 384, 0.5, 1.3});
 
-  BundleAdjustmentConfig config;
-  config.AddImage(1);
+  Camera& camera =
+      reconstruction.Camera(reconstruction.Cameras().begin()->first);
+  const size_t alpha_idx = camera.ExtraParamsIdxs()[0];
+  const size_t beta_idx = camera.ExtraParamsIdxs()[1];
+
   BundleAdjustmentOptions options;
-  options.refine_principal_point = true;
+  options.print_summary = false;
+  options.bound_camera_params = true;
+  options.extra_params_prior_weight = 1e4;
 
-  std::unique_ptr<CeresBundleAdjuster> bundle_adjuster =
-      CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
-  EXPECT_EQ(bundle_adjuster->Problem()->NumResiduals(),
-            config.NumResiduals(reconstruction));
+  const auto summary =
+      CreateDefaultCeresBundleAdjuster(options, config, reconstruction)
+          ->Solve();
+  EXPECT_TRUE(summary->IsSolutionUsable());
+  EXPECT_NEAR(camera.params[alpha_idx], 0.0, 0.05);
+  EXPECT_NEAR(camera.params[beta_idx], 1.0, 0.05);
 }
 
 }  // namespace
