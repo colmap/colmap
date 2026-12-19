@@ -104,25 +104,6 @@ float ProjectPointDepth(const float* P, const Eigen::Vector3f& point) {
   return (P_m.row(2) * ph)(0, 0);
 }
 
-std::vector<Eigen::Vector3f> ComputeFaceNormals(const PlyMesh& mesh) {
-  const size_t num_faces = mesh.faces.size();
-  std::vector<Eigen::Vector3f> normals(num_faces);
-  for (size_t i = 0; i < num_faces; ++i) {
-    const std::array<size_t, 3> idx = GetFaceIndices(mesh.faces[i]);
-    const Eigen::Vector3f v0 = GetVertex(mesh, idx[0]);
-    const Eigen::Vector3f v1 = GetVertex(mesh, idx[1]);
-    const Eigen::Vector3f v2 = GetVertex(mesh, idx[2]);
-    const Eigen::Vector3f n = (v1 - v0).cross(v2 - v0);
-    const float len = n.norm();
-    if (len > 1e-10f) {
-      normals[i] = n / len;
-    } else {
-      normals[i] = Eigen::Vector3f::Zero();
-    }
-  }
-  return normals;
-}
-
 FaceAdjacencyMap BuildFaceAdjacency(const PlyMesh& mesh) {
   struct EdgeFaces {
     std::array<size_t, 2> face_ids;
@@ -251,7 +232,6 @@ struct OcclusionTester {
 #endif  // COLMAP_CGAL_ENABLED
 
 std::vector<int> SelectViews(const PlyMesh& mesh,
-                             const std::vector<Eigen::Vector3f>& face_normals,
                              const std::vector<Image>& images,
                              const FaceAdjacencyMap& adjacency,
                              const MeshTextureMappingOptions& options) {
@@ -288,13 +268,16 @@ std::vector<int> SelectViews(const PlyMesh& mesh,
 #pragma omp parallel for schedule(dynamic) num_threads(num_threads)
 #endif
   for (int64_t fi = 0; fi < static_cast<int64_t>(num_faces); ++fi) {
-    const Eigen::Vector3f& normal = face_normals[fi];
-    if (normal.squaredNorm() < 1e-10f) continue;
-
     const std::array<size_t, 3> idx = GetFaceIndices(mesh.faces[fi]);
     const Eigen::Vector3f v0 = GetVertex(mesh, idx[0]);
     const Eigen::Vector3f v1 = GetVertex(mesh, idx[1]);
     const Eigen::Vector3f v2 = GetVertex(mesh, idx[2]);
+    const Eigen::Vector3f n = (v1 - v0).cross(v2 - v0);
+    const float len = n.norm();
+    if (!(len > 1e-10f)) continue;
+    const Eigen::Vector3f normal = n / len;
+    if (normal.squaredNorm() < 1e-10f) continue;
+
     const Eigen::Vector3f centroid = (v0 + v1 + v2) / 3.0f;
     const std::array<Eigen::Vector3f, 3> verts = {v0, v1, v2};
     double best_score = -1.0;
@@ -1072,17 +1055,13 @@ MeshTextureMappingResult MeshTextureMapping(
     return result;
   }
 
-  LOG(INFO) << "Computing face normals...";
-  const std::vector<Eigen::Vector3f> face_normals = ComputeFaceNormals(mesh);
-
   LOG(INFO) << "Building face adjacency...";
   const FaceAdjacencyMap adjacency = BuildFaceAdjacency(mesh);
 
   LOG(INFO) << "Selecting views for " << mesh.faces.size() << " faces from "
             << images.size() << " images...";
-  const std::vector<int> view_per_face =
-      SelectViews(mesh, face_normals, images, adjacency, options);
-  result.face_view_ids = view_per_face;
+  result.face_view_ids = SelectViews(mesh, images, adjacency, options);
+  const std::vector<int>& view_per_face = result.face_view_ids;
 
   const size_t num_assigned = std::count_if(view_per_face.begin(),
                                             view_per_face.end(),
