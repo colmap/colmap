@@ -11,6 +11,7 @@
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/logging.h"
 #include "colmap/util/misc.h"
+#include "colmap/util/string.h"
 #include "colmap/util/timer.h"
 
 #include <algorithm>
@@ -39,28 +40,6 @@ bool RunBundleAdjustment(const BundleAdjustmentOptions& options,
   auto ba = CreateDefaultBundleAdjuster(options, ba_config, reconstruction);
 
   return ba->Solve()->IsSolutionUsable();
-}
-
-BundleAdjustmentOptions RefinementBundleAdjustmentOptions(
-    const BundleAdjustmentOptions& ba_options) {
-  BundleAdjustmentOptions custom_ba_options = ba_options;
-  custom_ba_options.refine_focal_length = false;
-  custom_ba_options.refine_principal_point = false;
-  custom_ba_options.refine_extra_params = false;
-  custom_ba_options.refine_sensor_from_rig = false;
-  custom_ba_options.refine_rig_from_world = false;
-  custom_ba_options.print_summary = false;
-  custom_ba_options.min_track_length = 0;
-  if (custom_ba_options.ceres) {
-    custom_ba_options.ceres->loss_function_type =
-        CeresLossFunctionType::TRIVIAL;
-    custom_ba_options.ceres->solver_options.function_tolerance = 0.0;
-    custom_ba_options.ceres->solver_options.gradient_tolerance = 1.0;
-    custom_ba_options.ceres->solver_options.parameter_tolerance = 0.0;
-    custom_ba_options.ceres->solver_options.max_num_iterations = 50;
-    custom_ba_options.ceres->solver_options.max_linear_solver_iterations = 100;
-  }
-  return custom_ba_options;
 }
 
 }  // namespace
@@ -495,16 +474,40 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
     const IncrementalTriangulator::Options& options,
     const BundleAdjustmentOptions& ba_options,
     double max_reproj_error,
-    double min_tri_angle_deg) {
-  // Delete all existing 3D points and re-establish tracks at the current poses
-  // and intrinsics. Reload the database cache so re-invoking after TearDown()
-  // still matches database_cache_->CorrespondenceGraph().
-  for (const point3D_t point3D_id : reconstruction_->Point3DIds()) {
-    reconstruction_->DeletePoint3D(point3D_id);
-  }
-  reconstruction_->Load(*database_cache_);
+    double min_tri_angle_deg,
+    int num_iterations,
+    int num_inner_iterations,
+    double max_refinement_change,
+    const std::function<bool()>& on_progress) {
+  THROW_CHECK_NOTNULL(reconstruction_);
+  THROW_CHECK(options.Check());
+  THROW_CHECK(ba_options.Check());
+  THROW_CHECK_GT(max_reproj_error, 0.0);
+  THROW_CHECK_GE(min_tri_angle_deg, 0.0);
+  THROW_CHECK_GE(num_iterations, 0);
+  THROW_CHECK_GT(num_inner_iterations, 0);
+  THROW_CHECK_GE(max_refinement_change, 0.0);
 
-  {
+  std::vector<image_t> reg_image_ids = reconstruction_->RegImageIds();
+  std::sort(reg_image_ids.begin(), reg_image_ids.end());
+
+  if (num_iterations > 0 && reg_image_ids.size() < 2) {
+    LOG(WARNING) << "At least two images must be registered for "
+                    "retriangulation and refinement";
+    return false;
+  }
+
+  if (num_iterations > 0) {
+    reconstruction_->Load(*database_cache_);
+  }
+
+  for (int outer_iter = 0; outer_iter < num_iterations; ++outer_iter) {
+    // Delete all existing 3D points and re-establish tracks at the current
+    // camera poses and intrinsics.
+    for (const point3D_t point3D_id : reconstruction_->Point3DIds()) {
+      reconstruction_->DeletePoint3D(point3D_id);
+    }
+
     auto obs_manager = std::make_shared<ObservationManager>(
         *reconstruction_,
         database_cache_->CorrespondenceGraph(),
@@ -512,89 +515,63 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
     IncrementalTriangulator triangulator(
         database_cache_->CorrespondenceGraph(), *reconstruction_, obs_manager);
 
-    // Triangulate all registered images.
-    std::vector<image_t> reg_image_ids = reconstruction_->RegImageIds();
-    std::sort(reg_image_ids.begin(), reg_image_ids.end());
     for (const image_t image_id : reg_image_ids) {
       triangulator.TriangulateImage(options, image_id);
     }
+    triangulator.CompleteAllTracks(options);
+    triangulator.MergeAllTracks(options);
+    triangulator.Retriangulate(options);
 
-    // Iterative global refinement (structure-only BA with fixed poses).
-    constexpr int kMaxNumRefinements = 5;
-    constexpr double kMaxRefinementChange = 0.0005;
-    const BundleAdjustmentOptions refinement_ba_options =
-        RefinementBundleAdjustmentOptions(ba_options);
-    const auto is_stopped = [&]() {
-      return refinement_ba_options.check_if_stopped &&
-             refinement_ba_options.check_if_stopped();
-    };
-    if (!is_stopped()) {
-      triangulator.CompleteAllTracks(options);
-      triangulator.MergeAllTracks(options);
-      triangulator.Retriangulate(options);
-      for (int i = 0; i < kMaxNumRefinements; ++i) {
-        if (is_stopped()) {
-          break;
-        }
-        const size_t num_observations =
-            reconstruction_->ComputeNumObservations();
-        obs_manager->FilterObservationsWithNegativeDepth();
-        RunBundleAdjustment(refinement_ba_options, *reconstruction_);
-        if (is_stopped()) {
-          break;
-        }
-        size_t num_changed_observations =
-            triangulator.CompleteAllTracks(options) +
-            triangulator.MergeAllTracks(options);
-        num_changed_observations +=
-            obs_manager->FilterAllPoints3D(max_reproj_error, min_tri_angle_deg);
-        const double changed =
-            num_observations == 0
-                ? 0.0
-                : static_cast<double>(num_changed_observations) /
-                      num_observations;
-        VLOG(1) << StringPrintf("=> Changed observations: %.6f", changed);
-        if (changed < kMaxRefinementChange) {
-          break;
-        }
+    for (int inner_iter = 0; inner_iter < num_inner_iterations; ++inner_iter) {
+      const size_t num_observations = reconstruction_->ComputeNumObservations();
+      obs_manager->FilterObservationsWithNegativeDepth();
+      if (!RunBundleAdjustment(ba_options, *reconstruction_)) {
+        return false;
+      }
+
+      // Normalize the structure for numerical stability.
+      // TODO: Skip normalization when position priors are used (similar to
+      // incremental mapper's !HasMetricScale() condition).
+      reconstruction_->Normalize();
+
+      size_t num_changed_observations =
+          triangulator.CompleteAllTracks(options) +
+          triangulator.MergeAllTracks(options);
+      num_changed_observations +=
+          obs_manager->FilterAllPoints3D(max_reproj_error, min_tri_angle_deg);
+
+      const double changed =
+          num_observations == 0
+              ? 0.0
+              : static_cast<double>(num_changed_observations) /
+                    num_observations;
+      VLOG(1) << StringPrintf(
+          "Retriangulation outer %d/%d, inner %d/%d => Changed observations: "
+          "%.6f",
+          outer_iter + 1,
+          num_iterations,
+          inner_iter + 1,
+          num_inner_iterations,
+          changed);
+      if (changed < max_refinement_change) {
+        break;
+      }
+    }
+
+    LOG(INFO) << "Retriangulation and refinement round " << outer_iter + 1
+              << " / " << num_iterations << " finished ("
+              << reconstruction_->NumPoints3D() << " points, "
+              << reconstruction_->ComputeNumObservations() << " observations)";
+
+    if (on_progress) {
+      reconstruction_->UpdatePoint3DErrors();
+      if (on_progress()) {
+        break;
       }
     }
   }
+
   reconstruction_->TearDown();
-
-  // Final filtering and bundle adjustment.
-  ObservationManager obs_manager(
-      *reconstruction_, nullptr, database_cache_->ImageKeypointScales());
-  obs_manager.FilterPoints3DWithLargeReprojectionError(
-      max_reproj_error,
-      reconstruction_->Point3DIds(),
-      ReprojectionErrorType::PIXEL);
-
-  if (!RunBundleAdjustment(ba_options, *reconstruction_)) {
-    return false;
-  }
-
-  obs_manager.FilterPoints3DWithLargeReprojectionError(
-      max_reproj_error,
-      reconstruction_->Point3DIds(),
-      ReprojectionErrorType::PIXEL);
-
-  if (!RunBundleAdjustment(ba_options, *reconstruction_)) {
-    return false;
-  }
-
-  // Normalize the structure for numerical stability.
-  // TODO: Skip normalization when position priors are used (similar to
-  // incremental mapper's !HasMetricScale() condition).
-  reconstruction_->Normalize();
-
-  obs_manager.FilterPoints3DWithLargeReprojectionError(
-      max_reproj_error,
-      reconstruction_->Point3DIds(),
-      ReprojectionErrorType::PIXEL);
-  obs_manager.FilterPoints3DWithSmallTriangulationAngle(
-      min_tri_angle_deg, reconstruction_->Point3DIds());
-
   return true;
 }
 
@@ -607,18 +584,6 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     LOG(ERROR) << "Cannot continue with empty pose graph";
     return false;
   }
-
-  // Reports the current reconstruction and returns whether a stop was
-  // requested. Recompute point3D.error in pixels first because
-  // GlobalPositioning filters with non-pixel errors and BA updates poses and
-  // points without updating point3D.error.
-  const auto report_and_check_stop = [&]() {
-    if (!on_progress) {
-      return false;
-    }
-    reconstruction_->UpdatePoint3DErrors();
-    return on_progress();
-  };
 
   // Run rotation averaging
   if (!options.skip_rotation_averaging) {
@@ -656,24 +621,35 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
               << " seconds";
 
     // Report the first 3D view after global positioning and stop early if
-    // requested.
-    if (report_and_check_stop()) {
-      return true;
+    // requested. Point errors are recomputed in pixels first because the filter
+    // passes above leave point3D.error in normalized/angular units.
+    if (on_progress) {
+      reconstruction_->UpdatePoint3DErrors();
+      if (on_progress()) {
+        return true;
+      }
     }
   }
 
   // Bundle adjustment
+  bool stopped = false;
   if (!options.skip_bundle_adjustment) {
     LOG_HEADING1("Running iterative bundle adjustment");
     Timer run_timer;
     run_timer.Start();
+    const std::function<bool()> tracked_on_progress =
+        on_progress ? std::function<bool()>([&]() {
+          stopped = on_progress();
+          return stopped;
+        })
+                    : std::function<bool()>{};
     if (!IterativeBundleAdjustment(options.BundleAdjustment(),
                                    options.max_reproj_error,
                                    options.min_tri_angle_deg,
                                    options.ba_num_iterations,
                                    options.ba_skip_fixed_rotation_stage,
                                    options.ba_skip_joint_optimization_stage,
-                                   on_progress)) {
+                                   tracked_on_progress)) {
       return false;
     }
     LOG(INFO) << "Iterative bundle adjustment done in "
@@ -681,7 +657,7 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
   }
 
   // Retriangulation
-  if (!options.skip_retriangulation) {
+  if (!stopped && !options.skip_retriangulation) {
     LOG_HEADING1("Running iterative retriangulation and refinement");
     Timer run_timer;
     run_timer.Start();
@@ -689,16 +665,15 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
             options.Retriangulation(reconstruction_.get()),
             options.BundleAdjustment(),
             options.max_reproj_error,
-            options.min_tri_angle_deg)) {
+            options.min_tri_angle_deg,
+            options.retriangulation_num_iterations,
+            options.retriangulation_num_inner_iterations,
+            options.retriangulation_max_refinement_change,
+            on_progress)) {
       return false;
     }
     LOG(INFO) << "Iterative retriangulation and refinement done in "
               << run_timer.ElapsedSeconds() << " seconds";
-
-    // Report the result after retriangulation and stop early if requested.
-    if (report_and_check_stop()) {
-      return true;
-    }
   }
 
   // GlobalPositioning uses ANGULAR/NORMALIZED error and BA updates poses and
