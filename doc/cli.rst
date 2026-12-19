@@ -304,6 +304,7 @@ the available options, e.g.::
                                                   EUCM, EQUIRECTANGULAR, SKEWED_PINHOLE}
             --ImageReader.single_camera arg (=0)
             --ImageReader.single_camera_per_folder arg (=0)
+            --ImageReader.single_camera_per_resolution arg (=0)
             --ImageReader.single_camera_per_image arg (=0)
             --ImageReader.existing_camera_id arg (=-1)
             --ImageReader.camera_params arg

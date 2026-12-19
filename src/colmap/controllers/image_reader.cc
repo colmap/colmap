@@ -29,6 +29,11 @@ Rig ReadOrCreateRigForCamera(Database* database, const Camera& camera) {
 bool ImageReaderOptions::Check() const {
   CHECK_OPTION_GT(default_focal_length_factor, 0.0);
   CHECK_OPTION(ExistsCameraModelWithName(camera_model));
+  CHECK_OPTION(!(single_camera && single_camera_per_resolution));
+  CHECK_OPTION(!(single_camera_per_image && single_camera_per_resolution));
+  CHECK_OPTION(
+      !(static_cast<camera_t>(existing_camera_id) != kInvalidCameraId &&
+        single_camera_per_resolution));
   const CameraModelId model_id = CameraModelNameToId(camera_model);
   if (!camera_params.empty()) {
     CHECK_OPTION(
@@ -64,9 +69,34 @@ ImageReader::ImageReader(const ImageReaderOptions& options, Database* database)
   }
 }
 
+bool ImageReader::CameraGroupKey::operator==(
+    const CameraGroupKey& other) const {
+  return folder == other.folder && width == other.width &&
+         height == other.height && exif == other.exif;
+}
+
+size_t ImageReader::CameraGroupKey::Hash::operator()(
+    const CameraGroupKey& key) const {
+  size_t seed = std::hash<std::string>{}(key.folder);
+  seed = HashCombine(seed, std::hash<size_t>{}(key.width));
+  seed = HashCombine(seed, std::hash<size_t>{}(key.height));
+  seed =
+      HashCombine(seed, std::hash<std::optional<std::string>>{}(key.exif.make));
+  seed = HashCombine(seed,
+                     std::hash<std::optional<std::string>>{}(key.exif.model));
+  seed = HashCombine(
+      seed, std::hash<std::optional<float>>{}(key.exif.focal_length_in_35mm));
+  seed = HashCombine(seed,
+                     std::hash<std::optional<float>>{}(key.exif.focal_length));
+  return seed;
+}
+
 ImageReader::GroupingMode ImageReader::GetGroupingMode() const {
   if (options_.single_camera_per_image) {
     return GroupingMode::PER_IMAGE;
+  }
+  if (options_.single_camera_per_resolution) {
+    return GroupingMode::PER_RESOLUTION;
   }
   if (options_.single_camera_per_folder) {
     return GroupingMode::PER_FOLDER;
@@ -80,15 +110,45 @@ ImageReader::GroupingMode ImageReader::GetGroupingMode() const {
   return GroupingMode::AUTO;
 }
 
-std::optional<std::string> ImageReader::ComputeCameraGroupKey(
+std::optional<ImageReader::CameraGroupKey> ImageReader::ComputeCameraGroupKey(
     const std::string& image_folder, const Bitmap* bitmap) const {
   switch (GetGroupingMode()) {
     case GroupingMode::SINGLE:
-      return std::string();
-    case GroupingMode::PER_FOLDER:
-      return image_folder;
-    case GroupingMode::AUTO:
-      return THROW_CHECK_NOTNULL(bitmap)->ExifCameraModel();
+      return CameraGroupKey{};
+    case GroupingMode::PER_FOLDER: {
+      CameraGroupKey key;
+      key.folder = image_folder;
+      return key;
+    }
+    case GroupingMode::PER_RESOLUTION: {
+      THROW_CHECK_NOTNULL(bitmap);
+      CameraGroupKey key;
+      if (options_.single_camera_per_folder) {
+        key.folder = image_folder;
+      }
+      key.width = static_cast<size_t>(bitmap->Width());
+      key.height = static_cast<size_t>(bitmap->Height());
+      key.exif = bitmap->GetExifCameraInfo();
+      return key;
+    }
+    case GroupingMode::AUTO: {
+      THROW_CHECK_NOTNULL(bitmap);
+      Bitmap::ExifCameraInfo exif = bitmap->GetExifCameraInfo();
+      if (!exif.make.has_value() || !exif.model.has_value() ||
+          (!exif.focal_length_in_35mm.has_value() &&
+           !exif.focal_length.has_value())) {
+        return std::nullopt;
+      }
+      // Match Bitmap::ExifCameraModel() precedence when both focal tags exist.
+      if (exif.focal_length_in_35mm.has_value()) {
+        exif.focal_length.reset();
+      }
+      CameraGroupKey key;
+      key.width = static_cast<size_t>(bitmap->Width());
+      key.height = static_cast<size_t>(bitmap->Height());
+      key.exif = std::move(exif);
+      return key;
+    }
     case GroupingMode::PER_IMAGE:
     case GroupingMode::EXISTING_CAMERA:
       return std::nullopt;
@@ -161,8 +221,8 @@ ImageReader::Status ImageReader::Next(Rig* rig,
         database_->ExistsDescriptors(image->ImageId());
 
     if (exists_keypoints && exists_descriptors) {
-      std::optional<std::string> group_key;
-      if (mode == GroupingMode::AUTO) {
+      std::optional<CameraGroupKey> group_key;
+      if (mode == GroupingMode::AUTO || mode == GroupingMode::PER_RESOLUTION) {
         Bitmap header_bitmap;
         if (header_bitmap.ReadMetaData(image_path)) {
           group_key = ComputeCameraGroupKey(image_folder, &header_bitmap);
@@ -227,7 +287,7 @@ ImageReader::Status ImageReader::Next(Rig* rig,
       return Status::CAMERA_EXIST_DIM_ERROR;
     }
 
-    if (const std::optional<std::string> group_key =
+    if (const std::optional<CameraGroupKey> group_key =
             ComputeCameraGroupKey(image_folder, bitmap);
         group_key.has_value()) {
       const auto [it, inserted] =
@@ -260,7 +320,7 @@ ImageReader::Status ImageReader::Next(Rig* rig,
     assigned_camera = *existing_camera_;
     assigned_rig = *existing_rig_;
   } else {
-    const std::optional<std::string> group_key =
+    const std::optional<CameraGroupKey> group_key =
         ComputeCameraGroupKey(image_folder, bitmap);
     const auto it = group_key.has_value() ? camera_group_to_id_.find(*group_key)
                                           : camera_group_to_id_.end();
