@@ -42,6 +42,12 @@ inline double GetScalarValue(const ceres::Jet<T, N>& x) {
   return static_cast<double>(x.a);
 }
 
+// Per-parameter lower and upper bounds for a camera model.
+struct CameraParamBounds {
+  std::vector<double> lower;
+  std::vector<double> upper;
+};
+
 MAKE_ENUM_CLASS_OVERLOAD_STREAM(CameraModelId,
                                 -1,
                                 kInvalid,                 // = -1
@@ -321,6 +327,42 @@ struct BasePerspectiveCameraModel : public BaseCameraModel<CameraModel> {
     return false;
   }
 
+  // Lower and upper bounds for the parameters, consistent with HasBogusParams:
+  // a parameter vector inside these bounds is never bogus. Unconstrained
+  // parameters are bounded by +/- infinity. Note that the converse does not
+  // hold for every model, i.e. a non-bogus parameter vector may lie marginally
+  // outside the bounds, because a closed box cannot express a strict or
+  // parameter-coupled inequality.
+  static inline CameraParamBounds ParamsBounds(
+      const size_t width,
+      const size_t height,
+      const double min_focal_length_ratio,
+      const double max_focal_length_ratio,
+      const double max_extra_param) {
+    CameraParamBounds bounds;
+    bounds.lower.assign(CameraModel::num_params,
+                        -std::numeric_limits<double>::infinity());
+    bounds.upper.assign(CameraModel::num_params,
+                        std::numeric_limits<double>::infinity());
+
+    const double max_size = std::max(width, height);
+    for (const size_t idx : CameraModel::focal_length_idxs) {
+      bounds.lower[idx] = min_focal_length_ratio * max_size;
+      bounds.upper[idx] = max_focal_length_ratio * max_size;
+    }
+
+    bounds.lower[CameraModel::principal_point_idxs[0]] = 0;
+    bounds.upper[CameraModel::principal_point_idxs[0]] = width;
+    bounds.lower[CameraModel::principal_point_idxs[1]] = 0;
+    bounds.upper[CameraModel::principal_point_idxs[1]] = height;
+
+    for (const size_t idx : CameraModel::extra_params_idxs) {
+      bounds.lower[idx] = -max_extra_param;
+      bounds.upper[idx] = max_extra_param;
+    }
+    return bounds;
+  }
+
   template <typename T>
   static inline T CamFromImgThreshold(const T* params, const T threshold) {
     T mean_focal_length = 0;
@@ -531,6 +573,22 @@ struct BasePerspectiveCameraModel : public BaseCameraModel<CameraModel> {
 
 template <typename CameraModel>
 struct BaseSphericalCameraModel : public BaseCameraModel<CameraModel> {
+  // Spherical models are fully specified by their metadata parameters, so no
+  // parameter is constrained. See HasBogusParams, which only checks finiteness.
+  static inline CameraParamBounds ParamsBounds(
+      const size_t /*width*/,
+      const size_t /*height*/,
+      const double /*min_focal_length_ratio*/,
+      const double /*max_focal_length_ratio*/,
+      const double /*max_extra_param*/) {
+    CameraParamBounds bounds;
+    bounds.lower.assign(CameraModel::num_params,
+                        -std::numeric_limits<double>::infinity());
+    bounds.upper.assign(CameraModel::num_params,
+                        std::numeric_limits<double>::infinity());
+    return bounds;
+  }
+
   // Rescale the parameters in-place for a new image resolution. Only the image
   // dimensions (w, h), carried by the metadata group, track the rescaled image;
   // any extra parameters are resolution independent and left untouched.

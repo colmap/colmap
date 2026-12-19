@@ -41,6 +41,29 @@ struct EUCMCameraModel
     return !(alpha >= T(0) && alpha <= T(1) && beta > T(0));
   }
 
+  static inline CameraParamBounds ParamsBounds(
+      const size_t width,
+      const size_t height,
+      const double min_focal_length_ratio,
+      const double max_focal_length_ratio,
+      const double max_extra_param) {
+    CameraParamBounds bounds =
+        BasePerspectiveCameraModel<EUCMCameraModel>::ParamsBounds(
+            width,
+            height,
+            min_focal_length_ratio,
+            max_focal_length_ratio,
+            max_extra_param);
+    // Alpha is restricted to [0, 1] and beta must be strictly positive. A box
+    // constraint cannot express the strict beta > 0 that HasBogusExtraParams
+    // requires, so beta is bounded from below by this small positive value.
+    constexpr double kMinBeta = 1e-6;
+    bounds.lower[4] = std::max(0.0, bounds.lower[4]);
+    bounds.upper[4] = std::min(1.0, bounds.upper[4]);
+    bounds.lower[5] = std::max(kMinBeta, bounds.lower[5]);
+    return bounds;
+  }
+
   static inline std::vector<double> InitializeParams(const double focal_length,
                                                      const size_t width,
                                                      const size_t height) {

@@ -4,8 +4,10 @@
 
 #include "colmap/math/random.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <tuple>
 
 #include <ceres/ceres.h>
 #include <gtest/gtest.h>
@@ -754,6 +756,75 @@ TEST(CameraModelRescale, Spherical) {
                      params);
   EXPECT_EQ(params, (std::vector<double>{1600, 200}));
 }
+
+const std::vector<CameraModelId>& AllCameraModelIds() {
+  static const std::vector<CameraModelId> model_ids = {
+#define CAMERA_MODEL_CASE(CameraModel) CameraModel::model_id,
+      CAMERA_MODEL_CASES
+#undef CAMERA_MODEL_CASE
+  };
+  return model_ids;
+}
+
+class CameraModelParamsBoundsTest
+    : public ::testing::TestWithParam<CameraModelId> {};
+
+TEST_P(CameraModelParamsBoundsTest, DefaultParamsAreWithinBounds) {
+  constexpr size_t kWidth = 1600;
+  constexpr size_t kHeight = 1200;
+  constexpr double kFocalLength = 1000;
+  constexpr double kMinRatio = 0.1;
+  constexpr double kMaxRatio = 10.0;
+  constexpr double kMaxExtra = 1.0;
+
+  const CameraModelId model_id = GetParam();
+  const std::vector<double> params =
+      CameraModelInitializeParams(model_id, kFocalLength, kWidth, kHeight);
+  const CameraParamBounds bounds = CameraModelParamsBounds(
+      model_id, kWidth, kHeight, kMinRatio, kMaxRatio, kMaxExtra);
+
+  ASSERT_EQ(bounds.lower.size(), CameraModelNumParams(model_id));
+  ASSERT_EQ(bounds.upper.size(), CameraModelNumParams(model_id));
+  for (size_t idx = 0; idx < params.size(); ++idx) {
+    EXPECT_GE(params[idx], bounds.lower[idx]) << "param " << idx;
+    EXPECT_LE(params[idx], bounds.upper[idx]) << "param " << idx;
+  }
+  EXPECT_FALSE(CameraModelHasBogusParams(
+      model_id, params, kWidth, kHeight, kMinRatio, kMaxRatio, kMaxExtra));
+}
+
+TEST_P(CameraModelParamsBoundsTest, ClampedParamsAreNotBogus) {
+  constexpr size_t kWidth = 1600;
+  constexpr size_t kHeight = 1200;
+  constexpr double kFocalLength = 1000;
+
+  const CameraModelId model_id = GetParam();
+  for (const auto& [min_ratio, max_ratio, max_extra] :
+       {std::tuple(0.1, 10.0, 1.0), std::tuple(0.2, 5.0, 0.5)}) {
+    const CameraParamBounds bounds = CameraModelParamsBounds(
+        model_id, kWidth, kHeight, min_ratio, max_ratio, max_extra);
+    for (const double bogus_value :
+         {-1e6, -1e3, -10.0, -1.0, 0.0, 1.0, 10.0, 1e3, 1e6}) {
+      std::vector<double> params =
+          CameraModelInitializeParams(model_id, kFocalLength, kWidth, kHeight);
+      for (size_t idx = 0; idx < params.size(); ++idx) {
+        params[idx] =
+            std::clamp(bogus_value, bounds.lower[idx], bounds.upper[idx]);
+      }
+      EXPECT_FALSE(CameraModelHasBogusParams(
+          model_id, params, kWidth, kHeight, min_ratio, max_ratio, max_extra))
+          << "model " << CameraModelIdToName(model_id) << ", bogus value "
+          << bogus_value;
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(AllCameraModels,
+                         CameraModelParamsBoundsTest,
+                         ::testing::ValuesIn(AllCameraModelIds()),
+                         [](const auto& info) {
+                           return CameraModelIdToName(info.param);
+                         });
 
 }  // namespace
 }  // namespace colmap

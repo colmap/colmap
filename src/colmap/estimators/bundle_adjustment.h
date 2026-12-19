@@ -193,6 +193,18 @@ struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
   // Whether to print a final summary.
   bool print_summary = true;
 
+  // Whether to constrain the camera parameters to bounds that are consistent
+  // with Camera::HasBogusParams, such that the intrinsics cannot leave the
+  // region that the bogus parameter filter considers valid. Parameters that
+  // already violate the bounds are clamped into them.
+  bool bound_camera_params = false;
+
+  // Bounds for the camera parameters, only used if bound_camera_params is set.
+  // The focal length bounds are relative to the maximum image dimension.
+  double min_focal_length_ratio = kDefaultMinFocalLengthRatio;
+  double max_focal_length_ratio = kDefaultMaxFocalLengthRatio;
+  double max_extra_param = kDefaultMaxExtraParam;
+
   // Solver backend to use for bundle adjustment.
   BundleAdjustmentBackend backend = BundleAdjustmentBackend::CERES;
 

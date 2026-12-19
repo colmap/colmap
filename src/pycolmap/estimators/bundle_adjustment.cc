@@ -377,6 +377,22 @@ void BindBundleAdjuster(py::module& m) {
           .def_readwrite("print_summary",
                          &BAOpts::print_summary,
                          "Whether to print a final summary.")
+          .def_readwrite("bound_camera_params",
+                         &BAOpts::bound_camera_params,
+                         "Whether to constrain the camera parameters to bounds "
+                         "consistent with Camera.has_bogus_params.")
+          .def_readwrite("min_focal_length_ratio",
+                         &BAOpts::min_focal_length_ratio,
+                         "Minimum ratio of focal length to maximum image "
+                         "dimension, if bound_camera_params is enabled.")
+          .def_readwrite("max_focal_length_ratio",
+                         &BAOpts::max_focal_length_ratio,
+                         "Maximum ratio of focal length to maximum image "
+                         "dimension, if bound_camera_params is enabled.")
+          .def_readwrite("max_extra_param",
+                         &BAOpts::max_extra_param,
+                         "Maximum magnitude of the extra parameters, if "
+                         "bound_camera_params is enabled.")
           .def_readwrite("backend",
                          &BAOpts::backend,
                          "Solver backend to use for bundle adjustment.")

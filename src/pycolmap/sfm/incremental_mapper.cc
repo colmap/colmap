@@ -107,6 +107,11 @@ void BindIncrementalPipeline(py::module& m) {
                      &Opts::ba_refine_sensor_from_rig,
                      "Whether to refine rig poses during the reconstruction.")
       .def_readwrite(
+          "ba_bound_camera_params",
+          &Opts::ba_bound_camera_params,
+          "Whether to constrain the camera intrinsics during bundle "
+          "adjustment to bounds consistent with Camera.has_bogus_params.")
+      .def_readwrite(
           "ba_min_num_residuals_for_cpu_multi_threading",
           &Opts::ba_min_num_residuals_for_cpu_multi_threading,
           "The minimum number of residuals per bundle adjustment problem to "
