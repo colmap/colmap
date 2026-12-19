@@ -4,8 +4,10 @@
 
 #include "colmap/math/random.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <tuple>
 
 #include <ceres/ceres.h>
 #include <gtest/gtest.h>
@@ -753,6 +755,125 @@ TEST(CameraModelRescale, Spherical) {
                      /*scale_y=*/0.5,
                      params);
   EXPECT_EQ(params, (std::vector<double>{1600, 200}));
+}
+
+const std::vector<CameraModelId>& AllCameraModelIds() {
+  static const std::vector<CameraModelId> model_ids = {
+#define CAMERA_MODEL_CASE(CameraModel) CameraModel::model_id,
+      CAMERA_MODEL_CASES
+#undef CAMERA_MODEL_CASE
+  };
+  return model_ids;
+}
+
+class CameraModelParamsBoundsTest
+    : public ::testing::TestWithParam<CameraModelId> {};
+
+TEST_P(CameraModelParamsBoundsTest, DefaultParamsAreWithinBounds) {
+  constexpr size_t kWidth = 1600;
+  constexpr size_t kHeight = 1200;
+  constexpr double kFocalLength = 1000;
+
+  const CameraModelId model_id = GetParam();
+  const std::vector<double> params =
+      CameraModelInitializeParams(model_id, kFocalLength, kWidth, kHeight);
+
+  // Only checked for the default thresholds. Under a tightened max_extra_param
+  // the default parameters of some models are bogus to begin with, e.g. the
+  // beta parameter of the EUCM model, which defaults to 1.
+  constexpr double kMinRatio = 0.1;
+  constexpr double kMaxRatio = 10.0;
+  constexpr double kMaxExtra = 1.0;
+
+  const auto [lower_bounds, upper_bounds] = CameraModelParamsBounds(
+      model_id, kWidth, kHeight, kMinRatio, kMaxRatio, kMaxExtra);
+
+  ASSERT_EQ(lower_bounds.size(), CameraModelNumParams(model_id));
+  ASSERT_EQ(upper_bounds.size(), CameraModelNumParams(model_id));
+
+  for (size_t idx = 0; idx < params.size(); ++idx) {
+    EXPECT_GE(params[idx], lower_bounds[idx]) << "param " << idx;
+    EXPECT_LE(params[idx], upper_bounds[idx]) << "param " << idx;
+  }
+  EXPECT_FALSE(CameraModelHasBogusParams(
+      model_id, params, kWidth, kHeight, kMinRatio, kMaxRatio, kMaxExtra));
+}
+
+// Clamping any parameter vector into the bounds must yield parameters that the
+// bogus parameter filter accepts, for every camera model.
+TEST_P(CameraModelParamsBoundsTest, ClampedParamsAreNotBogus) {
+  constexpr double kFocalLength = 1000;
+
+  const CameraModelId model_id = GetParam();
+
+  // Include 3000x2000 so non-power-of-two image sizes exercise boundary
+  // rounding between ParamsBounds and HasBogusFocalLength.
+  for (const auto& [width, height] : {std::pair<size_t, size_t>(1600, 1200),
+                                      std::pair<size_t, size_t>(3000, 2000)}) {
+    for (const auto& [min_ratio, max_ratio, max_extra] :
+         {std::tuple(0.1, 10.0, 1.0),
+          std::tuple(0.2, 5.0, 0.5),
+          std::tuple(0.1, 10.0, 2.0)}) {
+      const auto [lower_bounds, upper_bounds] = CameraModelParamsBounds(
+          model_id, width, height, min_ratio, max_ratio, max_extra);
+
+      for (const double bogus_value :
+           {-1e6, -1e3, -10.0, -1.0, 0.0, 1.0, 10.0, 1e3, 1e6}) {
+        std::vector<double> params =
+            CameraModelInitializeParams(model_id, kFocalLength, width, height);
+        for (size_t idx = 0; idx < params.size(); ++idx) {
+          params[idx] =
+              std::clamp(bogus_value, lower_bounds[idx], upper_bounds[idx]);
+        }
+        EXPECT_FALSE(CameraModelHasBogusParams(
+            model_id, params, width, height, min_ratio, max_ratio, max_extra))
+            << "model " << CameraModelIdToName(model_id) << ", size " << width
+            << "x" << height << ", bogus value " << bogus_value;
+      }
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(AllCameraModels,
+                         CameraModelParamsBoundsTest,
+                         ::testing::ValuesIn(AllCameraModelIds()),
+                         [](const auto& info) {
+                           return CameraModelIdToName(info.param);
+                         });
+
+TEST(CameraModelParamsBounds, SkewedPinholeAllowsPixelScaleSkew) {
+  constexpr size_t kWidth = 1600;
+  constexpr size_t kHeight = 1200;
+  constexpr double kMinRatio = 0.1;
+  constexpr double kMaxRatio = 10.0;
+  constexpr double kMaxExtra = 1.0;
+
+  const auto [lower_bounds, upper_bounds] =
+      CameraModelParamsBounds(SkewedPinholeCameraModel::model_id,
+                              kWidth,
+                              kHeight,
+                              kMinRatio,
+                              kMaxRatio,
+                              kMaxExtra);
+  EXPECT_DOUBLE_EQ(lower_bounds[4], -kMaxExtra * lower_bounds[0]);
+  EXPECT_DOUBLE_EQ(upper_bounds[4], kMaxExtra * lower_bounds[0]);
+
+  // Even at the minimum focal length, extreme skew inside the box is non-bogus.
+  const std::vector<double> params = {
+      lower_bounds[0], lower_bounds[1], 800, 600, upper_bounds[4]};
+  EXPECT_FALSE(CameraModelHasBogusParams(SkewedPinholeCameraModel::model_id,
+                                         params,
+                                         kWidth,
+                                         kHeight,
+                                         kMinRatio,
+                                         kMaxRatio,
+                                         kMaxExtra));
+}
+
+TEST(CameraModelParamsBounds, InvalidModelThrows) {
+  EXPECT_THROW(CameraModelParamsBounds(
+                   CameraModelId::kInvalid, 100, 100, 0.1, 10.0, 1.0),
+               std::domain_error);
 }
 
 }  // namespace

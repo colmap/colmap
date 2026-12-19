@@ -184,6 +184,28 @@ struct SkewedPinholeCameraModel
              max_extra_param * std::abs(mean_focal_length));
   }
 
+  static inline std::pair<std::vector<double>, std::vector<double>>
+  ParamsBounds(const size_t width,
+               const size_t height,
+               const double min_focal_length_ratio,
+               const double max_focal_length_ratio,
+               const double max_extra_param) {
+    auto [lower_bounds, upper_bounds] =
+        BasePerspectiveCameraModel<SkewedPinholeCameraModel>::ParamsBounds(
+            width,
+            height,
+            min_focal_length_ratio,
+            max_focal_length_ratio,
+            max_extra_param);
+    // HasBogusExtraParams bounds |s| <= max_extra_param * mean_focal_length.
+    // Scaling by the minimum allowed focal length guarantees any parameter
+    // vector inside the box is non-bogus regardless of fx and fy.
+    const double max_skew = max_extra_param * lower_bounds[0];
+    lower_bounds[4] = -max_skew;
+    upper_bounds[4] = max_skew;
+    return {std::move(lower_bounds), std::move(upper_bounds)};
+  }
+
   // The skew scales with the image width, like the horizontal focal length.
   static inline void Rescale(double scale_x,
                              double scale_y,
