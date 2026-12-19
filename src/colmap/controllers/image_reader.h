@@ -7,6 +7,8 @@
 #include "colmap/util/hash_containers.h"
 
 #include <filesystem>
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace colmap {
@@ -91,18 +93,26 @@ class ImageReader {
   static std::string StatusToString(Status status);
 
  private:
+  enum class GroupingMode {
+    AUTO,
+    SINGLE,
+    PER_FOLDER,
+    PER_IMAGE,
+    EXISTING_CAMERA,
+  };
+
+  GroupingMode GetGroupingMode() const;
+  std::optional<std::string> ComputeCameraGroupKey(
+      const std::string& image_folder, const Bitmap* bitmap) const;
+  Camera CreateCameraFromBitmap(const Bitmap& bitmap) const;
+
   // Image reader options.
   ImageReaderOptions options_;
   Database* database_;
   // Index of previously processed image.
   size_t image_index_;
-  // Previously processed rig/camera.
-  Rig prev_rig_;
-  Camera prev_camera_;
-  NodeHashMap<std::string, camera_t> camera_model_to_id_;
-  // Names of image sub-folders.
-  std::string prev_image_folder_;
-  FlatHashSet<std::string> image_folders_;
+  // Mapping from camera grouping key to database camera ID.
+  FlatHashMap<std::string, camera_t> camera_group_to_id_;
 };
 
 }  // namespace colmap
