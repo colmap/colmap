@@ -164,6 +164,9 @@ BundleAdjustmentOptions IncrementalPipelineOptions::LocalBundleAdjustment()
   options.camera_bounds.min_focal_length_ratio = min_focal_length_ratio;
   options.camera_bounds.max_focal_length_ratio = max_focal_length_ratio;
   options.camera_bounds.max_extra_param = max_extra_param;
+  options.camera_prior.focal_length_stddev = ba_prior_focal_length_stddev;
+  options.camera_prior.principal_point_stddev = ba_prior_principal_point_stddev;
+  options.camera_prior.extra_params_stddev = ba_prior_extra_params_stddev;
   options.refine_sensor_from_rig = ba_refine_sensor_from_rig;
   if (options.ceres) {
     options.ceres->solver_options.function_tolerance =
@@ -220,6 +223,9 @@ BundleAdjustmentOptions IncrementalPipelineOptions::GlobalBundleAdjustment()
   options.camera_bounds.min_focal_length_ratio = min_focal_length_ratio;
   options.camera_bounds.max_focal_length_ratio = max_focal_length_ratio;
   options.camera_bounds.max_extra_param = max_extra_param;
+  options.camera_prior.focal_length_stddev = ba_prior_focal_length_stddev;
+  options.camera_prior.principal_point_stddev = ba_prior_principal_point_stddev;
+  options.camera_prior.extra_params_stddev = ba_prior_extra_params_stddev;
   options.refine_sensor_from_rig = ba_refine_sensor_from_rig;
   options.pose_prior.use_position = use_prior_position;
   options.pose_prior.position_stddev = prior_position_stddev;

@@ -156,6 +156,40 @@ TEST(BundleAdjustmentOptions, CameraBoundsCheck) {
   EXPECT_TRUE(options.Check());
 }
 
+TEST(BundleAdjustmentOptions, CameraPriorCheck) {
+  BundleAdjustmentOptions options;
+  EXPECT_FALSE(options.camera_prior.HasAnyPrior());
+  EXPECT_TRUE(options.camera_prior.Check());
+  EXPECT_TRUE(options.Check());
+
+  options.camera_prior.focal_length_stddev = -0.1;
+  EXPECT_FALSE(options.camera_prior.Check());
+  EXPECT_FALSE(options.Check());
+  options.camera_prior.focal_length_stddev =
+      std::numeric_limits<double>::infinity();
+  EXPECT_FALSE(options.camera_prior.Check());
+  options.camera_prior.focal_length_stddev = 0.0;
+
+  options.camera_prior.principal_point_stddev =
+      std::numeric_limits<double>::quiet_NaN();
+  EXPECT_FALSE(options.camera_prior.Check());
+  options.camera_prior.principal_point_stddev = 0.0;
+
+  options.camera_prior.extra_params_stddev = -1.0;
+  EXPECT_FALSE(options.camera_prior.Check());
+  options.camera_prior.extra_params_stddev = 0.5;
+  EXPECT_TRUE(options.camera_prior.HasAnyPrior());
+  EXPECT_TRUE(options.camera_prior.Check());
+
+  options.backend = BundleAdjustmentBackend::CASPAR;
+  EXPECT_FALSE(options.Check());
+  options.backend = BundleAdjustmentBackend::CERES;
+  EXPECT_TRUE(options.Check());
+
+  options.ceres->prior_camera_loss_scale = 0.0;
+  EXPECT_FALSE(options.Check());
+}
+
 TEST(BundleAdjustmentSummary, IsSolutionUsable) {
   BundleAdjustmentSummary summary;
 

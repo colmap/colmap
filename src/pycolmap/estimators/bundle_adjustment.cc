@@ -218,6 +218,14 @@ void BindBundleAdjuster(py::module& m) {
               &CeresBAOpts::prior_position_loss_scale,
               "Threshold on the whitened residual for the robust position "
               "prior loss (sqrt of chi2 for 3DOF at 95% = 2.795).")
+          .def_readwrite("prior_camera_loss_function_type",
+                         &CeresBAOpts::prior_camera_loss_function_type,
+                         "Loss function for prior camera intrinsics residuals.")
+          .def_readwrite(
+              "prior_camera_loss_scale",
+              &CeresBAOpts::prior_camera_loss_scale,
+              "Threshold on the whitened residual for the robust camera "
+              "prior loss.")
           .def_readwrite("use_gpu",
                          &CeresBAOpts::use_gpu,
                          "Whether to use Ceres' CUDA linear algebra library, "
@@ -332,6 +340,33 @@ void BindBundleAdjuster(py::module& m) {
           .def("check", &BACameraBoundsOpts::Check);
   MakeDataclass(PyBundleAdjustmentCameraBoundsOptions);
 
+  // Solver-agnostic camera intrinsics prior options for bundle adjustment
+  using BACameraPriorOpts = BundleAdjustmentCameraPriorOptions;
+  auto PyBundleAdjustmentCameraPriorOptions =
+      py::classh<BACameraPriorOpts>(m, "BundleAdjustmentCameraPriorOptions")
+          .def(py::init<>())
+          .def_readwrite(
+              "focal_length_stddev",
+              &BACameraPriorOpts::focal_length_stddev,
+              "Relative focal length prior standard deviation (fraction of "
+              "prior focal length). Applied only when a prior camera with "
+              "has_prior_focal_length is supplied in "
+              "BundleAdjustmentPriors.camera_priors. 0 disables the prior.")
+          .def_readwrite(
+              "principal_point_stddev",
+              &BACameraPriorOpts::principal_point_stddev,
+              "Relative principal point prior standard deviation (fraction of "
+              "max(width, height) from image center). 0 disables the prior.")
+          .def_readwrite(
+              "extra_params_stddev",
+              &BACameraPriorOpts::extra_params_stddev,
+              "Extra parameter prior standard deviation around model defaults "
+              "(dimensionless shear s / f for SKEWED_PINHOLE). 0 disables the "
+              "prior.")
+          .def("has_any_prior", &BACameraPriorOpts::HasAnyPrior)
+          .def("check", &BACameraPriorOpts::Check);
+  MakeDataclass(PyBundleAdjustmentCameraPriorOptions);
+
   // Solver-agnostic pose-prior options for bundle adjustment
   using BAPosePriorOpts = BundleAdjustmentPosePriorOptions;
   auto PyBundleAdjustmentPosePriorOptions =
@@ -397,6 +432,9 @@ void BindBundleAdjuster(py::module& m) {
           .def_readwrite("camera_bounds",
                          &BAOpts::camera_bounds,
                          "Camera parameter bounds bundle adjustment options.")
+          .def_readwrite("camera_prior",
+                         &BAOpts::camera_prior,
+                         "Camera intrinsics prior bundle adjustment options.")
           .def_readwrite("pose_prior",
                          &BAOpts::pose_prior,
                          "Pose-prior bundle adjustment options.")
@@ -427,7 +465,14 @@ void BindBundleAdjuster(py::module& m) {
               "prior. Note: the getter returns a copy; assign the list as a "
               "whole (e.g. `priors.pose_priors = [...]` or "
               "`BundleAdjustmentPriors(pose_priors=...)`) rather than mutating "
-              "it in place via `.append()`.");
+              "it in place via `.append()`.")
+          .def_readwrite(
+              "camera_priors",
+              &BundleAdjustmentPriors::camera_priors,
+              py::return_value_policy::copy,
+              "Prior cameras keyed by camera_id used to anchor focal-length "
+              "priors. Note: the getter returns a copy; assign the dict as a "
+              "whole rather than mutating it in place.");
   MakeDataclass(PyBundleAdjustmentPriors);
 
   py::classh<BundleAdjuster, PyBundleAdjuster>(m, "BundleAdjuster")

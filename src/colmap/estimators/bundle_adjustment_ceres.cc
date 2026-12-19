@@ -18,6 +18,8 @@
 #include <cmath>
 #include <iomanip>
 
+#include <ceres/normal_prior.h>
+
 namespace colmap {
 
 namespace {
@@ -200,6 +202,9 @@ bool CeresBundleAdjustmentOptions::Check() const {
   CHECK_OPTION_GT(prior_position_loss_scale, 0);
   CHECK_OPTION(IsValidCeresLossFunction(prior_position_loss_function_type,
                                         prior_position_loss_scale));
+  CHECK_OPTION_GT(prior_camera_loss_scale, 0);
+  CHECK_OPTION(IsValidCeresLossFunction(prior_camera_loss_function_type,
+                                        prior_camera_loss_scale));
   CHECK_OPTION_LT(max_num_images_direct_dense_cpu_solver,
                   max_num_images_direct_sparse_cpu_solver);
   CHECK_OPTION_LT(max_num_images_direct_dense_gpu_solver,
@@ -208,6 +213,48 @@ bool CeresBundleAdjustmentOptions::Check() const {
 }
 
 namespace {
+
+template <typename TargetFn, typename InvStddevFn>
+void AddCameraGroupPrior(const span<const size_t> param_idxs,
+                         const std::vector<double>* lower_bounds,
+                         const std::vector<double>* upper_bounds,
+                         const TargetFn& target_fn,
+                         const InvStddevFn& inv_stddev_fn,
+                         ceres::LossFunction* loss_function,
+                         Camera& camera,
+                         ceres::Problem& problem) {
+  if (param_idxs.empty()) {
+    return;
+  }
+  const Eigen::Index num_params =
+      static_cast<Eigen::Index>(camera.params.size());
+  ceres::Matrix stiffness = ceres::Matrix::Zero(
+      static_cast<Eigen::Index>(param_idxs.size()), num_params);
+  ceres::Vector prior = ceres::Vector::Zero(num_params);
+  Eigen::Index row = 0;
+  for (const size_t idx : param_idxs) {
+    double target = target_fn(idx);
+    if (lower_bounds != nullptr) {
+      if ((*lower_bounds)[idx] == (*upper_bounds)[idx]) {
+        continue;
+      }
+      target = std::clamp(target, (*lower_bounds)[idx], (*upper_bounds)[idx]);
+    }
+    const double inv_stddev = inv_stddev_fn(idx);
+    THROW_CHECK(std::isfinite(target));
+    THROW_CHECK(std::isfinite(inv_stddev) && inv_stddev > 0.0);
+    const Eigen::Index col = static_cast<Eigen::Index>(idx);
+    stiffness(row, col) = inv_stddev;
+    prior(col) = target;
+    ++row;
+  }
+  if (row > 0) {
+    problem.AddResidualBlock(
+        new ceres::NormalPrior(stiffness.topRows(row), std::move(prior)),
+        loss_function,
+        camera.params.data());
+  }
+}
 
 void ValidateCameraBounds(const BundleAdjustmentOptions& options,
                           const BundleAdjustmentConfig& config,
@@ -701,6 +748,7 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
                         parameterized_camera_ids_,
                         reconstruction_,
                         *problem_);
+    AddCameraPriorsToProblem(priors.camera_priors);
     ParameterizeRigsAndFrames(options_,
                               config_,
                               parameterized_image_ids_,
@@ -1016,11 +1064,135 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     }
   }
 
+  void AddCameraPriorsToProblem(
+      const FlatHashMap<camera_t, Camera>& camera_priors) {
+    if (!options_.camera_prior.HasAnyPrior()) {
+      return;
+    }
+
+    const bool constant_camera = !options_.refine_focal_length &&
+                                 !options_.refine_principal_point &&
+                                 !options_.refine_extra_params;
+    if (constant_camera) {
+      return;
+    }
+
+    prior_camera_loss_function_ =
+        CreateCeresLossFunction(options_.ceres->prior_camera_loss_function_type,
+                                options_.ceres->prior_camera_loss_scale);
+
+    for (const camera_t camera_id : parameterized_camera_ids_) {
+      Camera& camera = reconstruction_.Camera(camera_id);
+      if (config_.HasConstantCamIntrinsics(camera_id) ||
+          problem_->IsParameterBlockConstant(camera.params.data())) {
+        continue;
+      }
+
+      std::vector<double> lower_bounds;
+      std::vector<double> upper_bounds;
+      const std::vector<double>* lower_ptr = nullptr;
+      const std::vector<double>* upper_ptr = nullptr;
+      if (options_.camera_bounds.enabled) {
+        std::tie(lower_bounds, upper_bounds) =
+            camera.ParamsBounds(options_.camera_bounds.min_focal_length_ratio,
+                                options_.camera_bounds.max_focal_length_ratio,
+                                options_.camera_bounds.max_extra_param);
+        lower_ptr = &lower_bounds;
+        upper_ptr = &upper_bounds;
+      }
+
+      const Camera* prior_camera = nullptr;
+      if (const auto it = camera_priors.find(camera_id);
+          it != camera_priors.end() && it->second.HasPriorFocalLength()) {
+        prior_camera = &it->second;
+        THROW_CHECK_EQ(prior_camera->model_id, camera.model_id);
+        THROW_CHECK_EQ(prior_camera->width, camera.width);
+        THROW_CHECK_EQ(prior_camera->height, camera.height);
+        THROW_CHECK_EQ(prior_camera->params.size(), camera.params.size());
+      }
+
+      if (options_.refine_focal_length &&
+          options_.camera_prior.focal_length_stddev > 0 &&
+          prior_camera != nullptr) {
+        AddCameraGroupPrior(
+            camera.FocalLengthIdxs(),
+            lower_ptr,
+            upper_ptr,
+            [&](const size_t idx) {
+              const double f_prior = prior_camera->params[idx];
+              THROW_CHECK(std::isfinite(f_prior) && f_prior > 0.0);
+              return f_prior;
+            },
+            [&](const size_t idx) {
+              return 1.0 / (options_.camera_prior.focal_length_stddev *
+                            prior_camera->params[idx]);
+            },
+            prior_camera_loss_function_.get(),
+            camera,
+            *problem_);
+      }
+
+      const bool need_pp_prior =
+          options_.refine_principal_point &&
+          options_.camera_prior.principal_point_stddev > 0 &&
+          !camera.PrincipalPointIdxs().empty();
+      const bool need_extra_prior =
+          options_.refine_extra_params &&
+          options_.camera_prior.extra_params_stddev > 0 &&
+          !camera.ExtraParamsIdxs().empty();
+      if (!need_pp_prior && !need_extra_prior) {
+        continue;
+      }
+
+      const std::vector<double> default_params = CameraModelInitializeParams(
+          camera.model_id, /*focal_length=*/1.0, camera.width, camera.height);
+
+      if (need_pp_prior) {
+        const double max_size = std::max(camera.width, camera.height);
+        THROW_CHECK_GT(max_size, 0.0);
+        const double inv_stddev =
+            1.0 / (options_.camera_prior.principal_point_stddev * max_size);
+        AddCameraGroupPrior(
+            camera.PrincipalPointIdxs(),
+            lower_ptr,
+            upper_ptr,
+            [&](const size_t idx) { return default_params[idx]; },
+            [&](const size_t) { return inv_stddev; },
+            prior_camera_loss_function_.get(),
+            camera,
+            *problem_);
+      }
+
+      if (need_extra_prior) {
+        double extra_scale = 1.0;
+        if (camera.model_id == SkewedPinholeCameraModel::model_id) {
+          // Skew is in pixels; convert dimensionless shear stddev to pixels.
+          extra_scale = prior_camera != nullptr
+                            ? prior_camera->MeanFocalLength()
+                            : camera.MeanFocalLength();
+          THROW_CHECK(std::isfinite(extra_scale) && extra_scale > 0.0);
+        }
+        const double inv_stddev =
+            1.0 / (options_.camera_prior.extra_params_stddev * extra_scale);
+        AddCameraGroupPrior(
+            camera.ExtraParamsIdxs(),
+            lower_ptr,
+            upper_ptr,
+            [&](const size_t idx) { return default_params[idx]; },
+            [&](const size_t) { return inv_stddev; },
+            prior_camera_loss_function_.get(),
+            camera,
+            *problem_);
+      }
+    }
+  }
+
   Reconstruction& reconstruction_;
   std::optional<Sim3d> normalized_from_metric_;
   std::shared_ptr<ceres::Problem> problem_;
   std::unique_ptr<ceres::LossFunction> loss_function_;
   std::unique_ptr<ceres::LossFunction> prior_position_loss_function_;
+  std::unique_ptr<ceres::LossFunction> prior_camera_loss_function_;
 
   std::set<camera_t> parameterized_camera_ids_;
   std::set<image_t> parameterized_image_ids_;

@@ -34,13 +34,27 @@ void BundleAdjustmentController::Run() {
   ba_options.check_if_stopped = [this]() { return CheckIfStopped(); };
 
   BundleAdjustmentPriors priors;
-  if (ba_options.pose_prior.use_position) {
+  const bool need_pose_priors = ba_options.pose_prior.use_position;
+  const bool need_camera_priors =
+      ba_options.refine_focal_length &&
+      ba_options.camera_prior.focal_length_stddev > 0;
+  if (need_pose_priors || need_camera_priors) {
     THROW_CHECK(!options_.database_path->empty())
         << "database_path must be specified when bundle adjustment priors are "
            "enabled.";
     THROW_CHECK_FILE_EXISTS(*options_.database_path);
-    priors.pose_priors =
-        Database::Open(*options_.database_path)->ReadAllPosePriors();
+    auto database = Database::Open(*options_.database_path);
+    if (need_pose_priors) {
+      priors.pose_priors = database->ReadAllPosePriors();
+    }
+    if (need_camera_priors) {
+      std::vector<Camera> cameras = database->ReadAllCameras();
+      priors.camera_priors.reserve(cameras.size());
+      for (Camera& camera : cameras) {
+        const camera_t camera_id = camera.camera_id;
+        priors.camera_priors.emplace(camera_id, std::move(camera));
+      }
+    }
   }
 
   // Avoid degeneracies in bundle adjustment.

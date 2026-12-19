@@ -172,10 +172,15 @@ int RunBundleAdjuster(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (options.bundle_adjustment->pose_prior.use_position &&
+  const bool need_database =
+      options.bundle_adjustment->pose_prior.use_position ||
+      (options.bundle_adjustment->refine_focal_length &&
+       options.bundle_adjustment->camera_prior.focal_length_stddev > 0);
+  if (need_database &&
       (options.database_path->empty() || !ExistsFile(*options.database_path))) {
     LOG(ERROR) << "`database_path` must be an existing file when "
-                  "`BundleAdjustment.use_prior_position` is enabled";
+                  "`BundleAdjustment.use_prior_position` or "
+                  "`BundleAdjustment.prior_focal_length_stddev` is enabled";
     return EXIT_FAILURE;
   }
 

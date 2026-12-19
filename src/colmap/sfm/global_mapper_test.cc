@@ -212,5 +212,43 @@ TEST(GlobalMapperOptions, RefineSensorFromRigPropagatesToSubOptions) {
   EXPECT_FALSE(options.BundleAdjustment().refine_sensor_from_rig);
 }
 
+TEST(GlobalMapper, CameraFocalPriorAnchoredToDatabaseCache) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_options;
+  synthetic_options.num_rigs = 1;
+  synthetic_options.num_cameras_per_rig = 1;
+  synthetic_options.num_frames_per_rig = 5;
+  synthetic_options.num_points3D = 50;
+  synthetic_options.camera_has_prior_focal_length = true;
+  SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+  // Set the database camera prior focal length to differ from the noiseless
+  // ground truth so that a tight prior must pull optimization away from GT
+  // toward the database_cache anchor.
+  Camera db_camera = database->ReadCamera(1);
+  const double prior_focal = db_camera.FocalLength() * 1.15;
+  db_camera.params[0] = prior_focal;
+  database->UpdateCamera(db_camera);
+  const auto database_cache = CreateDatabaseCache(*database);
+  ASSERT_TRUE(database_cache->Camera(1).HasPriorFocalLength());
+
+  auto reconstruction = std::make_shared<Reconstruction>(gt_reconstruction);
+
+  GlobalMapper global_mapper(database_cache);
+  global_mapper.BeginReconstruction(reconstruction);
+
+  BundleAdjustmentOptions ba_options;
+  ba_options.print_summary = false;
+  ba_options.camera_prior.focal_length_stddev = 1e-4;
+  ASSERT_TRUE(global_mapper.IterativeBundleAdjustment(
+      ba_options,
+      /*max_normalized_reproj_error=*/1e-2,
+      /*min_tri_angle_deg=*/1.0,
+      /*num_iterations=*/1,
+      /*skip_fixed_rotation_stage=*/true,
+      /*skip_joint_optimization_stage=*/false));
+  EXPECT_NEAR(reconstruction->Camera(1).FocalLength(), prior_focal, 2.0);
+}
+
 }  // namespace
 }  // namespace colmap
