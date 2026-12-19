@@ -73,6 +73,10 @@ TEST(BundleAdjustmentOptions, Copy) {
   options.refine_focal_length = false;
   options.refine_principal_point = true;
   options.min_track_length = 5;
+  options.bound_camera_params = true;
+  options.min_focal_length_ratio = 0.2;
+  options.max_focal_length_ratio = 5.0;
+  options.max_extra_param = 0.5;
   options.ceres->solver_options.max_num_iterations = 42;
 
   BundleAdjustmentOptions copy = options;
@@ -81,6 +85,10 @@ TEST(BundleAdjustmentOptions, Copy) {
   EXPECT_EQ(copy.refine_focal_length, false);
   EXPECT_EQ(copy.refine_principal_point, true);
   EXPECT_EQ(copy.min_track_length, 5);
+  EXPECT_EQ(copy.bound_camera_params, true);
+  EXPECT_EQ(copy.min_focal_length_ratio, 0.2);
+  EXPECT_EQ(copy.max_focal_length_ratio, 5.0);
+  EXPECT_EQ(copy.max_extra_param, 0.5);
   EXPECT_EQ(copy.ceres->solver_options.max_num_iterations, 42);
 
   // Verify deep copy of shared_ptr (different pointer instances)
@@ -852,6 +860,107 @@ TEST_P(BundleAdjusterBackendTest, IgnorePoint) {
 INSTANTIATE_TEST_SUITE_P(BundleAdjusterBackends,
                          BundleAdjusterBackendTest,
                          ::testing::ValuesIn(BundleAdjustmentBackends()));
+
+BundleAdjustmentConfig SynthesizeCameraBoundsDataset(
+    Reconstruction* reconstruction,
+    CameraModelId model_id = SimpleRadialCameraModel::model_id,
+    std::vector<double> camera_params = {}) {
+  SetPRNGSeed(0);
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 1;
+  synthetic_dataset_options.num_cameras_per_rig = 1;
+  synthetic_dataset_options.num_frames_per_rig = 10;
+  synthetic_dataset_options.num_points3D = 200;
+  synthetic_dataset_options.camera_model_id = model_id;
+  if (!camera_params.empty()) {
+    synthetic_dataset_options.camera_params = std::move(camera_params);
+  }
+  SynthesizeDataset(synthetic_dataset_options, reconstruction);
+
+  BundleAdjustmentConfig config;
+  for (const image_t image_id : reconstruction->RegImageIds()) {
+    config.AddImage(image_id);
+  }
+  config.SetConstantRigFromWorldPose(1);
+  config.SetConstantRigFromWorldPose(2);
+  return config;
+}
+
+TEST(DefaultBundleAdjuster, BoundCameraParams) {
+  Reconstruction reconstruction;
+  const BundleAdjustmentConfig config =
+      SynthesizeCameraBoundsDataset(&reconstruction);
+
+  Camera& camera =
+      reconstruction.Camera(reconstruction.Cameras().begin()->first);
+  BundleAdjustmentOptions options;
+  options.print_summary = false;
+  options.refine_principal_point = true;
+  options.bound_camera_params = true;
+
+  // Start from parameters that violate every bound; BA must clamp them first
+  // and keep the solution non-bogus.
+  camera.SetFocalLength(100 * std::max(camera.width, camera.height));
+  camera.SetPrincipalPointX(-100);
+  camera.params[camera.ExtraParamsIdxs()[0]] = 10 * options.max_extra_param;
+
+  const auto summary =
+      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+  EXPECT_TRUE(summary->IsSolutionUsable());
+  EXPECT_FALSE(camera.HasBogusParams(options.min_focal_length_ratio,
+                                     options.max_focal_length_ratio,
+                                     options.max_extra_param));
+}
+
+TEST(DefaultBundleAdjuster, BoundCameraParamsDegenerateIntervalPinsParam) {
+  Reconstruction reconstruction;
+  const BundleAdjustmentConfig config =
+      SynthesizeCameraBoundsDataset(&reconstruction);
+
+  Camera& camera =
+      reconstruction.Camera(reconstruction.Cameras().begin()->first);
+  // Perturb focal length and extra param, then collapse extra param bounds to
+  // [0, 0] and focal bounds to [1.0 * max_dim, 1.0 * max_dim].
+  camera.SetFocalLength(1.5 * camera.FocalLength());
+  camera.params[camera.ExtraParamsIdxs()[0]] = 0.3;
+
+  BundleAdjustmentOptions options;
+  options.print_summary = false;
+  options.bound_camera_params = true;
+  options.min_focal_length_ratio = 1.0;
+  options.max_focal_length_ratio = 1.0;
+  options.max_extra_param = 0.0;
+
+  const auto summary =
+      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+  EXPECT_TRUE(summary->IsSolutionUsable());
+  EXPECT_DOUBLE_EQ(camera.FocalLength(),
+                   static_cast<double>(std::max(camera.width, camera.height)));
+  EXPECT_DOUBLE_EQ(camera.params[camera.ExtraParamsIdxs()[0]], 0.0);
+}
+
+TEST(DefaultBundleAdjuster, BoundCameraParamsEUCM) {
+  Reconstruction reconstruction;
+  const BundleAdjustmentConfig config = SynthesizeCameraBoundsDataset(
+      &reconstruction, EUCMCameraModel::model_id, {1280, 1280, 512, 384, 0, 1});
+
+  Camera& camera =
+      reconstruction.Camera(reconstruction.Cameras().begin()->first);
+  camera.params[camera.ExtraParamsIdxs()[0]] = -0.5;
+  camera.params[camera.ExtraParamsIdxs()[1]] = -0.5;
+
+  BundleAdjustmentOptions options;
+  options.print_summary = false;
+  options.refine_principal_point = true;
+  options.bound_camera_params = true;
+
+  const auto summary =
+      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+  EXPECT_TRUE(summary->IsSolutionUsable());
+  EXPECT_FALSE(camera.HasBogusParams(options.min_focal_length_ratio,
+                                     options.max_focal_length_ratio,
+                                     options.max_extra_param));
+}
 
 }  // namespace
 }  // namespace colmap

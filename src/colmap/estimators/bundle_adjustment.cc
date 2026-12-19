@@ -282,6 +282,9 @@ bool BundleAdjustmentOptions::Check() const {
   CHECK_OPTION(pose_prior.Check());
   CHECK_OPTION(!pose_prior.use_position ||
                backend != BundleAdjustmentBackend::CASPAR);
+  CHECK_OPTION_GT(min_focal_length_ratio, 0);
+  CHECK_OPTION_GE(max_focal_length_ratio, min_focal_length_ratio);
+  CHECK_OPTION_GE(max_extra_param, 0);
   return THROW_CHECK_NOTNULL(ceres)->Check();
 }
 
@@ -295,6 +298,11 @@ std::unique_ptr<BundleAdjuster> CreateDefaultBundleAdjuster(
       return CreateDefaultCeresBundleAdjuster(
           options, config, reconstruction, priors);
     case BundleAdjustmentBackend::CASPAR:
+      if (options.bound_camera_params) {
+        LOG_FIRST_N(WARNING, 1)
+            << "Camera parameter bounds are not supported by the Caspar "
+               "bundle adjustment backend and are ignored";
+      }
       return CreateDefaultCasparBundleAdjuster(options, config, reconstruction);
   }
   LOG(FATAL_THROW) << "Unknown bundle adjustment backend: "
