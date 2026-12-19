@@ -67,7 +67,7 @@ class Bitmap {
   // Scan line size in bytes, also known as stride.
   inline int Pitch() const;
 
-  // Check whether the image is empty (i.e., width/height=0).
+  // Check whether the image has no pixel data (i.e., NumBytes() == 0).
   inline bool IsEmpty() const;
 
   // Check whether image is grey- or colorscale.
@@ -116,6 +116,12 @@ class Bitmap {
   bool Read(const std::filesystem::path& path,
             bool as_rgb = true,
             bool linearize_colorspace = false);
+
+  // Read only image dimensions and metadata (e.g., EXIF) from the file header
+  // without decoding pixel data. On success, the pixel buffer is cleared
+  // (IsEmpty() is true) while Width(), Height(), and metadata accessors remain
+  // populated. Failures return false and leave the bitmap unchanged.
+  bool ReadMetaData(const std::filesystem::path& path);
 
   // Write bitmap to file at given path. By default, linearized pixels are
   // converted back to the source colorspace. Disabling it writes linearized

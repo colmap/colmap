@@ -181,7 +181,7 @@ Bitmap::Bitmap(const Bitmap& other) {
   channels_ = other.channels_;
   linear_colorspace_ = other.linear_colorspace_;
   data_ = other.data_;
-  if (!other.IsEmpty()) {
+  if (other.meta_data_ != nullptr) {
     meta_data_ = OIIOMetaData::Clone(other.meta_data_);
   }
 }
@@ -204,7 +204,7 @@ Bitmap& Bitmap::operator=(const Bitmap& other) {
   channels_ = other.channels_;
   linear_colorspace_ = other.linear_colorspace_;
   data_ = other.data_;
-  if (other.IsEmpty()) {
+  if (other.meta_data_ == nullptr) {
     meta_data_ = nullptr;
   } else {
     meta_data_ = OIIOMetaData::Clone(other.meta_data_);
@@ -495,8 +495,44 @@ bool Bitmap::Read(const std::filesystem::path& path,
   return true;
 }
 
+bool Bitmap::ReadMetaData(const std::filesystem::path& path) {
+  if (!ExistsFile(path)) {
+    VLOG(3) << "Failed to read bitmap metadata, because file does not exist";
+    return false;
+  }
+
+  OIIO::ImageSpec config;
+  config["oiio:reorient"] = 0;
+
+  const auto input = OIIO::ImageInput::open(PathToUtf8(path), &config);
+  if (!input) {
+    // Always retrieve the error to clear OIIO's pending error state.
+    const std::string error = OIIO::geterror();
+    VLOG(3) << "Failed to read bitmap metadata: " << error;
+    return false;
+  }
+
+  auto meta_data = std::make_unique<OIIOMetaData>();
+  meta_data->image_spec = input->spec();
+
+  const bool close_success = input->close();
+  if (!close_success) {
+    VLOG(3) << "Error closing " << path << ", error = " << input->geterror();
+    return false;
+  }
+
+  width_ = meta_data->image_spec.width;
+  height_ = meta_data->image_spec.height;
+  channels_ = 0;
+  linear_colorspace_ = false;
+  data_.clear();
+  meta_data_ = std::move(meta_data);
+  return true;
+}
+
 bool Bitmap::Write(const std::filesystem::path& path,
                    const bool delinearize_colorspace) const {
+  THROW_CHECK(!IsEmpty());
   const std::string utf8_path = PathToUtf8(path);
   const auto output = OIIO::ImageOutput::create(utf8_path);
   if (!output) {
@@ -577,6 +613,7 @@ void Bitmap::SetImageData(int width, int height, std::vector<uint8_t>&& data) {
 void Bitmap::Rescale(const int new_width,
                      const int new_height,
                      RescaleFilter filter) {
+  THROW_CHECK(!IsEmpty());
   const OIIO::ImageBuf buf(
       OIIO::ImageSpec(width_, height_, channels_, OIIO::TypeDesc::UINT8),
       data_.data());
@@ -664,6 +701,7 @@ void Bitmap::Crop(const int left,
                   const int top,
                   const int width,
                   const int height) {
+  THROW_CHECK(!IsEmpty());
   THROW_CHECK_GE(left, 0);
   THROW_CHECK_GE(top, 0);
   THROW_CHECK_GT(width, 0);
@@ -692,6 +730,7 @@ Bitmap Bitmap::CloneAsGrey() const {
   if (IsGrey()) {
     return Clone();
   } else {
+    THROW_CHECK_EQ(channels_, 3);
     Bitmap cloned;
     cloned.width_ = width_;
     cloned.height_ = height_;
