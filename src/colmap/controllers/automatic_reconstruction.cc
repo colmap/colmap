@@ -55,6 +55,8 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   }
 
   THROW_CHECK(ExistsCameraModelWithName(options_.camera_model));
+  THROW_CHECK(
+      !(options_.single_camera && options_.single_camera_per_resolution));
 
   // Set feature type first so quality modifiers can query EffMaxImageSize().
   if (options_.feature == Feature::SIFT) {
@@ -209,6 +211,8 @@ void AutomaticReconstructionController::Setup() {
     reader_options.mask_path = options_.mask_path;
     reader_options.single_camera = options_.single_camera;
     reader_options.single_camera_per_folder = options_.single_camera_per_folder;
+    reader_options.single_camera_per_resolution =
+        options_.single_camera_per_resolution;
     reader_options.camera_model = options_.camera_model;
     reader_options.camera_params = options_.camera_params;
     reader_options.image_path = *option_manager_.image_path;

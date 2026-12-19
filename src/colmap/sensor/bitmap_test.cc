@@ -937,6 +937,38 @@ TEST(Bitmap, ExifCameraModelNoFocalLength) {
   EXPECT_FALSE(bitmap.ExifCameraModel().has_value());
 }
 
+TEST(Bitmap, GetExifCameraInfo) {
+  Bitmap bitmap(100, 80, /*as_rgb=*/true);
+  const Bitmap::ExifCameraInfo empty_info = bitmap.GetExifCameraInfo();
+  EXPECT_FALSE(empty_info.make.has_value());
+  EXPECT_FALSE(empty_info.model.has_value());
+  EXPECT_FALSE(empty_info.focal_length_in_35mm.has_value());
+  EXPECT_FALSE(empty_info.focal_length.has_value());
+
+  bitmap.SetMetaData("Make", "Canon");
+  const float zero = 0.f;
+  const float neg = -5.f;
+  bitmap.SetMetaData("Exif:FocalLengthIn35mmFilm", "float", &zero);
+  bitmap.SetMetaData("Exif:FocalLength", "float", &neg);
+  const Bitmap::ExifCameraInfo partial_info = bitmap.GetExifCameraInfo();
+  EXPECT_EQ(partial_info.make, "Canon");
+  EXPECT_FALSE(partial_info.model.has_value());
+  EXPECT_FALSE(partial_info.focal_length_in_35mm.has_value());
+  EXPECT_FALSE(partial_info.focal_length.has_value());
+
+  bitmap.SetMetaData("Model", "EOS 5D");
+  const float f35 = 50.f;
+  const float fmm = 35.f;
+  bitmap.SetMetaData("Exif:FocalLengthIn35mmFilm", "float", &f35);
+  bitmap.SetMetaData("Exif:FocalLength", "float", &fmm);
+  const Bitmap::ExifCameraInfo full_info = bitmap.GetExifCameraInfo();
+  EXPECT_EQ(full_info.make, "Canon");
+  EXPECT_EQ(full_info.model, "EOS 5D");
+  EXPECT_EQ(full_info.focal_length_in_35mm, 50.f);
+  EXPECT_EQ(full_info.focal_length, 35.f);
+  EXPECT_NE(full_info, partial_info);
+}
+
 TEST(Bitmap, ExifFocalLengthIn35mm) {
   Bitmap bitmap(100, 80, /*as_rgb=*/true);
 

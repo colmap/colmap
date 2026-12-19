@@ -67,6 +67,9 @@ int RunAutomaticReconstructor(int argc, char** argv) {
                            &reconstruction_options.single_camera);
   options.AddDefaultOption("single_camera_per_folder",
                            &reconstruction_options.single_camera_per_folder);
+  options.AddDefaultOption(
+      "single_camera_per_resolution",
+      &reconstruction_options.single_camera_per_resolution);
   options.AddDefaultOption("camera_params",
                            &reconstruction_options.camera_params);
   options.AddDefaultOption("refine_intrinsics",
@@ -90,6 +93,13 @@ int RunAutomaticReconstructor(int argc, char** argv) {
   options.AddDefaultOption("gpu_index", &reconstruction_options.gpu_index);
   options.AddDefaultOption("Mapper.ba_backend", &ba_backend, "{ceres, caspar}");
   if (!options.Parse(argc, argv)) {
+    return EXIT_FAILURE;
+  }
+
+  if (reconstruction_options.single_camera &&
+      reconstruction_options.single_camera_per_resolution) {
+    LOG(ERROR) << "Cannot enable both `single_camera` and "
+                  "`single_camera_per_resolution`";
     return EXIT_FAILURE;
   }
 

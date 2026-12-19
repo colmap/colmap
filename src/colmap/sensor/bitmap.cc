@@ -249,30 +249,50 @@ std::optional<int> Bitmap::ExifOrientation() const {
   return std::nullopt;
 }
 
+bool Bitmap::ExifCameraInfo::operator==(const ExifCameraInfo& other) const {
+  return make == other.make && model == other.model &&
+         focal_length_in_35mm == other.focal_length_in_35mm &&
+         focal_length == other.focal_length;
+}
+
+bool Bitmap::ExifCameraInfo::operator!=(const ExifCameraInfo& other) const {
+  return !(*this == other);
+}
+
+Bitmap::ExifCameraInfo Bitmap::GetExifCameraInfo() const {
+  ExifCameraInfo info;
+  info.make = GetMetaData("Make");
+  info.model = GetMetaData("Model");
+  float focal_length_35mm = 0.f;
+  if (GetMetaData("Exif:FocalLengthIn35mmFilm", "float", &focal_length_35mm) &&
+      std::isfinite(focal_length_35mm) && focal_length_35mm > 0.f) {
+    info.focal_length_in_35mm = focal_length_35mm;
+  }
+  float focal_length = 0.f;
+  if (GetMetaData("Exif:FocalLength", "float", &focal_length) &&
+      std::isfinite(focal_length) && focal_length > 0.f) {
+    info.focal_length = focal_length;
+  }
+  return info;
+}
+
 std::optional<std::string> Bitmap::ExifCameraModel() const {
-  // Read camera make and model
-  const std::optional<std::string> make_str = GetMetaData("Make");
-  if (!make_str.has_value()) {
+  const ExifCameraInfo info = GetExifCameraInfo();
+  if (!info.make.has_value() || !info.model.has_value()) {
     return std::nullopt;
   }
-  const std::optional<std::string> model_str = GetMetaData("Model");
-  if (!model_str.has_value()) {
+  const std::optional<float> focal_length =
+      info.focal_length_in_35mm.has_value() ? info.focal_length_in_35mm
+                                            : info.focal_length;
+  if (!focal_length.has_value()) {
     return std::nullopt;
   }
-  float focal_length = 0;
-  if ((!GetMetaData("Exif:FocalLengthIn35mmFilm", "float", &focal_length) ||
-       !(focal_length > 0)) &&
-      (!GetMetaData("Exif:FocalLength", "float", &focal_length) ||
-       !(focal_length > 0))) {
-    return std::nullopt;
-  }
-  std::string camera_model = StringPrintf("%s-%s-%.6f-%dx%d",
-                                          make_str->c_str(),
-                                          model_str->c_str(),
-                                          static_cast<double>(focal_length),
-                                          width_,
-                                          height_);
-  return camera_model;
+  return StringPrintf("%s-%s-%.6f-%dx%d",
+                      info.make->c_str(),
+                      info.model->c_str(),
+                      static_cast<double>(*focal_length),
+                      width_,
+                      height_);
 }
 
 std::optional<double> Bitmap::ExifFocalLength() const {
