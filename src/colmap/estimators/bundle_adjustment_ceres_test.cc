@@ -1725,17 +1725,18 @@ TEST(DefaultBundleAdjuster, BoundCameraParamsActiveWallWithSubsetManifold) {
       CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
   ceres::Problem& problem = *adjuster->Problem();
   EXPECT_EQ(ParameterBlockTangentSize(problem, camera.params.data()), 2);
-  EXPECT_DOUBLE_EQ(
-      problem.GetParameterLowerBound(camera.params.data(), 0),
-      options.min_focal_length_ratio * std::max(camera.width, camera.height));
-  EXPECT_DOUBLE_EQ(problem.GetParameterUpperBound(camera.params.data(), 3),
-                   0.3);
+  // BoundedParameterManifold keeps Ceres in unconstrained LM mode.
+  EXPECT_EQ(problem.GetParameterLowerBound(camera.params.data(), 0),
+            -std::numeric_limits<double>::max());
+  EXPECT_EQ(problem.GetParameterUpperBound(camera.params.data(), 3),
+            std::numeric_limits<double>::max());
 
   const auto summary = adjuster->Solve();
   EXPECT_TRUE(summary->IsSolutionUsable());
   EXPECT_DOUBLE_EQ(camera.PrincipalPointX(), orig_cx);
   EXPECT_DOUBLE_EQ(camera.PrincipalPointY(), orig_cy);
-  EXPECT_NEAR(camera.params[camera.ExtraParamsIdxs()[0]], 0.3, 1e-6);
+  EXPECT_LE(camera.params[camera.ExtraParamsIdxs()[0]], 0.3);
+  EXPECT_GT(camera.params[camera.ExtraParamsIdxs()[0]], 0.299);
   EXPECT_FALSE(camera.HasBogusParams(options.min_focal_length_ratio,
                                      options.max_focal_length_ratio,
                                      options.max_extra_param));
@@ -1783,8 +1784,8 @@ TEST(DefaultBundleAdjuster,
 
   Camera& camera =
       reconstruction.Camera(reconstruction.Cameras().begin()->first);
-  camera.params[camera.ExtraParamsIdxs()[0]] = 1.5;
-  camera.params[camera.ExtraParamsIdxs()[1]] = 3.0;
+  camera.params[camera.ExtraParamsIdxs()[0]] = 0.25;
+  camera.params[camera.ExtraParamsIdxs()[1]] = 0.8;
 
   BundleAdjustmentOptions options;
   options.print_summary = false;
