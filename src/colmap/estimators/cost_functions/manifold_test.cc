@@ -28,8 +28,7 @@ TEST(BoundedParameterManifold, PlusMinusAndFiniteDifferenceJacobians) {
   const std::vector<double> upper = {4.0, 10.0, kInf, 3.0, 1.5, kInf};
   const std::vector<int> constant_params = {1};
 
-  auto manifold =
-      CreateBoundedParameterManifold(lower, upper, constant_params);
+  auto manifold = CreateBoundedParameterManifold(lower, upper, constant_params);
 
 #if CERES_VERSION_MAJOR >= 3 || \
     (CERES_VERSION_MAJOR == 2 && CERES_VERSION_MINOR >= 1)
@@ -50,7 +49,8 @@ TEST(BoundedParameterManifold, PlusMinusAndFiniteDifferenceJacobians) {
   ASSERT_TRUE(manifold->Minus(x.data(), x.data(), d_out.data()));
   EXPECT_NEAR(d_out.norm(), 0.0, 1e-12);
 
-  // Round-trip: Plus(x, Minus(y, x)) == y and Minus(Plus(x, delta), x) == delta.
+  // Round-trip: Plus(x, Minus(y, x)) == y and Minus(Plus(x, delta), x) ==
+  // delta.
   ASSERT_TRUE(manifold->Minus(y.data(), x.data(), d_out.data()));
   ASSERT_TRUE(manifold->Plus(x.data(), d_out.data(), x_out.data()));
   EXPECT_TRUE(x_out.isApprox(y, 1e-10));
