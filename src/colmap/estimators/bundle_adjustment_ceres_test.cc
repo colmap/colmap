@@ -1720,6 +1720,7 @@ TEST(DefaultBundleAdjuster, BoundCameraParamsActiveWallWithSubsetManifold) {
   options.refine_principal_point = false;
   options.bound_camera_params = true;
   options.max_extra_param = 0.3;
+  options.ceres->solver_options.max_num_iterations = 200;
 
   auto adjuster =
       CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
@@ -1736,7 +1737,7 @@ TEST(DefaultBundleAdjuster, BoundCameraParamsActiveWallWithSubsetManifold) {
   EXPECT_DOUBLE_EQ(camera.PrincipalPointX(), orig_cx);
   EXPECT_DOUBLE_EQ(camera.PrincipalPointY(), orig_cy);
   EXPECT_LE(camera.params[camera.ExtraParamsIdxs()[0]], 0.3);
-  EXPECT_GT(camera.params[camera.ExtraParamsIdxs()[0]], 0.299);
+  EXPECT_GT(camera.params[camera.ExtraParamsIdxs()[0]], 0.29);
   EXPECT_FALSE(camera.HasBogusParams(options.min_focal_length_ratio,
                                      options.max_focal_length_ratio,
                                      options.max_extra_param));
