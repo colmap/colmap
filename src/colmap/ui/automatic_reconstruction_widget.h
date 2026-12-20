@@ -24,6 +24,7 @@ class AutomaticReconstructionWidget : public OptionsWidget {
   ThreadControlWidget* thread_control_widget_;
   QComboBox* data_type_cb_;
   QComboBox* quality_cb_;
+  QComboBox* camera_mode_cb_;
   QComboBox* mesher_cb_;
 #ifdef CASPAR_ENABLED
   QComboBox* ba_backend_cb_;

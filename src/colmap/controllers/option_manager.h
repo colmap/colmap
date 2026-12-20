@@ -140,10 +140,18 @@ class OptionManager : public BaseOptionManager {
   // must be set explicitly there, also in project files.
   void SetDefaultFlexGlueImagePath();
 
+  void ApplyLegacyImageReaderOptions();
+
   std::filesystem::path mapper_image_list_path_;
   std::filesystem::path mapper_constant_rig_list_path_;
   std::filesystem::path mapper_constant_camera_list_path_;
   std::filesystem::path global_mapper_image_list_path_;
+
+  // Deprecated CLI/INI aliases mapped to `image_reader->camera_mode`.
+  bool legacy_single_camera_ = false;
+  bool legacy_single_camera_per_folder_ = false;
+  bool legacy_single_camera_per_image_ = false;
+  bool legacy_image_reader_options_valid_ = true;
 };
 
 }  // namespace colmap

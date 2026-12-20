@@ -20,6 +20,9 @@
 #include "colmap/util/misc.h"
 #include "colmap/util/opengl_utils.h"
 
+#include <array>
+#include <tuple>
+
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 
@@ -38,6 +41,62 @@ ExtractExistingImages(const Reconstruction& reconstruction) {
   return {std::move(fixed_image_ids), std::move(orig_fixed_image_positions)};
 }
 
+bool ParseAutomaticReconstructorCameraMode(const OptionManager& options,
+                                           std::string camera_mode_str,
+                                           bool single_camera,
+                                           bool single_camera_per_folder,
+                                           CameraMode* camera_mode) {
+  StringToUpper(&camera_mode_str);
+  try {
+    *camera_mode = CameraModeFromString(camera_mode_str);
+  } catch (const std::exception&) {
+    LOG(ERROR) << "Invalid camera_mode: " << camera_mode_str;
+    return false;
+  }
+
+  const std::array<std::tuple<const char*, bool, CameraMode, const char*>, 2>
+      legacy_flags = {
+          {{"single_camera", single_camera, CameraMode::SINGLE, "single"},
+           {"single_camera_per_folder",
+            single_camera_per_folder,
+            CameraMode::PER_FOLDER,
+            "per_folder"}}};
+
+  const auto camera_mode_src = options.GetOptionSource("camera_mode");
+  auto max_src = camera_mode_src;
+  for (const auto& [flag_name, value, mode, mode_str] : legacy_flags) {
+    max_src = std::max(max_src, options.GetOptionSource(flag_name));
+  }
+
+  std::optional<CameraMode> legacy_mode;
+  for (const auto& [flag_name, value, mode, mode_str] : legacy_flags) {
+    if (options.GetOptionSource(flag_name) != max_src || !value) {
+      continue;
+    }
+    LOG(WARNING) << "--" << flag_name << " is deprecated; use --camera_mode "
+                 << mode_str << " instead.";
+    if (legacy_mode.has_value()) {
+      LOG(ERROR) << "Cannot combine deprecated --single_camera and "
+                    "--single_camera_per_folder; use --camera_mode.";
+      return false;
+    }
+    legacy_mode = mode;
+  }
+
+  if (legacy_mode.has_value()) {
+    if (camera_mode_src == max_src && *camera_mode != *legacy_mode) {
+      LOG(ERROR) << "Conflicting --camera_mode and deprecated "
+                    "--single_camera* option.";
+      return false;
+    }
+    *camera_mode = *legacy_mode;
+  } else if (max_src != BaseOptionManager::OptionSource::DEFAULT &&
+             camera_mode_src != max_src) {
+    *camera_mode = CameraMode::AUTO;
+  }
+  return true;
+}
+
 }  // namespace
 
 int RunAutomaticReconstructor(int argc, char** argv) {
@@ -45,6 +104,9 @@ int RunAutomaticReconstructor(int argc, char** argv) {
   std::filesystem::path image_list_path;
   std::string data_type = "individual";
   std::string quality = "high";
+  std::string camera_mode = "auto";
+  bool single_camera = false;
+  bool single_camera_per_folder = false;
   std::string feature = "sift";
   std::string mapper = "incremental";
   std::string mesher = "poisson";
@@ -63,13 +125,16 @@ int RunAutomaticReconstructor(int argc, char** argv) {
   options.AddDefaultOption("quality", &quality, "{low, medium, high, extreme}");
   options.AddDefaultOption("camera_model",
                            &reconstruction_options.camera_model);
-  options.AddDefaultOption("single_camera",
-                           &reconstruction_options.single_camera);
-  options.AddDefaultOption("single_camera_per_folder",
-                           &reconstruction_options.single_camera_per_folder);
   options.AddDefaultOption(
-      "single_camera_per_resolution",
-      &reconstruction_options.single_camera_per_resolution);
+      "camera_mode",
+      &camera_mode,
+      "{auto, single, per_folder, per_image, per_resolution, "
+      "per_folder_and_resolution}");
+  options.AddDefaultOption(
+      "single_camera", &single_camera, "Deprecated: use --camera_mode single");
+  options.AddDefaultOption("single_camera_per_folder",
+                           &single_camera_per_folder,
+                           "Deprecated: use --camera_mode per_folder");
   options.AddDefaultOption("camera_params",
                            &reconstruction_options.camera_params);
   options.AddDefaultOption("refine_intrinsics",
@@ -96,10 +161,12 @@ int RunAutomaticReconstructor(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (reconstruction_options.single_camera &&
-      reconstruction_options.single_camera_per_resolution) {
-    LOG(ERROR) << "Cannot enable both `single_camera` and "
-                  "`single_camera_per_resolution`";
+  if (!ParseAutomaticReconstructorCameraMode(
+          options,
+          camera_mode,
+          single_camera,
+          single_camera_per_folder,
+          &reconstruction_options.camera_mode)) {
     return EXIT_FAILURE;
   }
 

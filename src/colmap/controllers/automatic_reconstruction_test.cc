@@ -43,7 +43,7 @@ TEST_P(ParameterizedAutomaticReconstructionTests, Nominal) {
   options.image_path = image_path;
   options.data_type = AutomaticReconstructionController::DataType::INDIVIDUAL;
   options.quality = AutomaticReconstructionController::Quality::LOW;
-  options.single_camera = false;
+  options.camera_mode = CameraMode::AUTO;
   options.dense = false;  // Disable dense reconstruction to avoid GPU
   options.use_gpu = false;
   options.random_seed = 1;

@@ -291,24 +291,20 @@ QGroupBox* FeatureExtractionWidget::CreateCameraModelBox() {
   camera_params_text_ = new QLineEdit(this);
   camera_params_text_->setEnabled(false);
 
-  single_camera_cb_ = new QCheckBox("Shared for all images", this);
-  single_camera_cb_->setChecked(false);
-
-  single_camera_per_folder_cb_ = new QCheckBox("Shared per sub-folder", this);
-  single_camera_per_folder_cb_->setChecked(false);
-
-  single_camera_per_resolution_cb_ =
-      new QCheckBox("Shared per resolution", this);
-  single_camera_per_resolution_cb_->setChecked(false);
+  camera_mode_cb_ = new QComboBox(this);
+  for (const std::string_view mode : CameraModeStrings()) {
+    camera_mode_cb_->addItem(QString::fromUtf8(mode.data(), mode.size()));
+  }
 
   QGroupBox* box = new QGroupBox(tr("Camera model"), this);
 
   QVBoxLayout* vbox = new QVBoxLayout(box);
   vbox->addWidget(camera_model_cb_);
   vbox->addWidget(camera_params_info_);
-  vbox->addWidget(single_camera_cb_);
-  vbox->addWidget(single_camera_per_folder_cb_);
-  vbox->addWidget(single_camera_per_resolution_cb_);
+  QHBoxLayout* camera_mode_row = new QHBoxLayout();
+  camera_mode_row->addWidget(new QLabel(tr("Camera mode"), this));
+  camera_mode_row->addWidget(camera_mode_cb_, 1);
+  vbox->addLayout(camera_mode_row);
   vbox->addWidget(camera_params_exif_rb_);
   vbox->addWidget(camera_params_custom_rb_);
   vbox->addWidget(camera_params_text_);
@@ -322,19 +318,6 @@ QGroupBox* FeatureExtractionWidget::CreateCameraModelBox() {
           (void (QComboBox::*)(int))&QComboBox::currentIndexChanged,
           this,
           &FeatureExtractionWidget::SelectCameraModel);
-  connect(single_camera_cb_, &QCheckBox::toggled, this, [this](bool checked) {
-    if (checked) {
-      single_camera_per_resolution_cb_->setChecked(false);
-    }
-  });
-  connect(single_camera_per_resolution_cb_,
-          &QCheckBox::toggled,
-          this,
-          [this](bool checked) {
-            if (checked) {
-              single_camera_cb_->setChecked(false);
-            }
-          });
   connect(camera_params_exif_rb_,
           &QRadioButton::clicked,
           camera_params_text_,
@@ -367,11 +350,8 @@ void FeatureExtractionWidget::ReadOptions() {
       break;
     }
   }
-  single_camera_cb_->setChecked(options_->image_reader->single_camera);
-  single_camera_per_folder_cb_->setChecked(
-      options_->image_reader->single_camera_per_folder);
-  single_camera_per_resolution_cb_->setChecked(
-      options_->image_reader->single_camera_per_resolution);
+  camera_mode_cb_->setCurrentIndex(
+      static_cast<int>(options_->image_reader->camera_mode));
   camera_params_text_->setText(
       QString::fromStdString(options_->image_reader->camera_params));
 }
@@ -380,11 +360,8 @@ void FeatureExtractionWidget::WriteOptions() {
   options_->image_reader->camera_model =
       CameraModelIdToName(static_cast<CameraModelId>(
           camera_model_ids_[camera_model_cb_->currentIndex()]));
-  options_->image_reader->single_camera = single_camera_cb_->isChecked();
-  options_->image_reader->single_camera_per_folder =
-      single_camera_per_folder_cb_->isChecked();
-  options_->image_reader->single_camera_per_resolution =
-      single_camera_per_resolution_cb_->isChecked();
+  options_->image_reader->camera_mode =
+      static_cast<CameraMode>(camera_mode_cb_->currentIndex());
   options_->image_reader->camera_params =
       camera_params_text_->text().toUtf8().constData();
 }
