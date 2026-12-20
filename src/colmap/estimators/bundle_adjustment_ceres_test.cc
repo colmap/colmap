@@ -1832,7 +1832,9 @@ ceres::ResidualBlockId FindCameraPriorResidualBlock(ceres::Problem& problem,
   for (const ceres::ResidualBlockId block : blocks) {
     std::vector<double*> param_blocks;
     problem.GetParameterBlocksForResidualBlock(block, &param_blocks);
-    if (param_blocks.size() == 1 && param_blocks[0] == camera.params.data()) {
+    if (param_blocks.size() == 1 && param_blocks[0] == camera.params.data() &&
+        problem.GetCostFunctionForResidualBlock(block)->num_residuals() ==
+            static_cast<int>(camera.params.size())) {
       EXPECT_EQ(prior_block, nullptr);
       prior_block = block;
     }
