@@ -210,28 +210,35 @@ bool CeresBundleAdjustmentOptions::Check() const {
 
 namespace {
 
-// Validates and clamps refined camera parameters into their bounds, freezing
-// any parameter whose feasible interval is a singleton (lower == upper).
-CameraParamBounds ClampAndFreezeCameraParamBounds(
-    const BundleAdjustmentOptions& options,
-    Camera& camera,
-    std::vector<bool>& is_const) {
-  CameraParamBounds bounds =
-      CameraModelParamsBounds(camera.model_id,
-                              camera.width,
-                              camera.height,
-                              options.min_focal_length_ratio,
-                              options.max_focal_length_ratio,
-                              options.max_extra_param);
-  for (size_t idx = 0; idx < camera.params.size(); ++idx) {
-    if (is_const[idx]) {
-      continue;
+// Builds the per-parameter constant mask for a camera under BA options.
+std::vector<bool> BuildCameraConstMask(const BundleAdjustmentOptions& options,
+                                       const Camera& camera) {
+  std::vector<bool> is_const(camera.params.size(), false);
+  const auto mark_const = [&is_const](span<const size_t> idxs) {
+    for (const size_t idx : idxs) {
+      is_const[idx] = true;
     }
-    THROW_CHECK_LE(bounds.lower[idx], bounds.upper[idx])
-        << "Empty feasible bound interval for camera " << camera.camera_id
-        << " param " << idx << ": [" << bounds.lower[idx] << ", "
-        << bounds.upper[idx] << "]";
+  };
+  // Metadata parameters (e.g. the (w, h) image dimensions of spherical
+  // models) are sensor properties and are never optimized.
+  mark_const(camera.MetaDataParamsIdxs());
+  if (!options.refine_focal_length) {
+    mark_const(camera.FocalLengthIdxs());
   }
+  if (!options.refine_principal_point) {
+    mark_const(camera.PrincipalPointIdxs());
+  }
+  if (!options.refine_extra_params) {
+    mark_const(camera.ExtraParamsIdxs());
+  }
+  return is_const;
+}
+
+// Clamps refined camera parameters into validated bounds, freezing any
+// parameter whose feasible interval is a singleton (lower == upper).
+void ClampAndFreezeCameraParamBounds(const CameraParamBounds& bounds,
+                                     Camera& camera,
+                                     std::vector<bool>& is_const) {
   for (size_t idx = 0; idx < camera.params.size(); ++idx) {
     if (is_const[idx]) {
       continue;
@@ -242,7 +249,6 @@ CameraParamBounds ClampAndFreezeCameraParamBounds(
       is_const[idx] = true;
     }
   }
-  return bounds;
 }
 
 // Soft Gaussian prior on the parameters of a camera, weighted by per-parameter
@@ -253,26 +259,27 @@ using CameraParamsPriorCostFunctor =
     ScaleWeightedCostFunctor<NormalPriorCostFunctor<CameraModel::num_params>>;
 
 // Adds a Gaussian (L2) prior residual block on the variable extra parameters of
-// a perspective camera, returning the number of residuals added (0 if inactive
-// or if all extra parameters are constant/frozen).
-int AddCameraExtraParamsPrior(const BundleAdjustmentOptions& options,
-                              Camera& camera,
-                              const std::vector<bool>& is_const,
-                              const std::optional<CameraParamBounds>& bounds,
-                              ceres::Problem& problem) {
+// a perspective camera.
+void AddCameraExtraParamsPrior(const BundleAdjustmentOptions& options,
+                               Camera& camera,
+                               const std::vector<bool>& is_const,
+                               const CameraParamBounds* bounds,
+                               ceres::Problem& problem) {
   if (!options.refine_extra_params || options.extra_params_prior_weight <= 0 ||
       !camera.IsPerspective()) {
-    return 0;
+    return;
   }
 
   const span<const size_t> extra_idxs = camera.ExtraParamsIdxs();
   if (extra_idxs.empty()) {
-    return 0;
+    return;
   }
 
   const double mean_focal_length = camera.MeanFocalLength();
   const bool is_skewed_pinhole =
       camera.model_id == SkewedPinholeCameraModel::model_id;
+  // Intentionally frozen at the pre-BA focal length to avoid coupling the skew
+  // prior gradient into fx/fy.
   const double abs_mean_f = std::abs(mean_focal_length);
 
   std::vector<double> default_params = CameraModelInitializeParams(
@@ -296,7 +303,7 @@ int AddCameraExtraParamsPrior(const BundleAdjustmentOptions& options,
       stddevs[idx] = 1.0 / options.extra_params_prior_weight;
     }
     double target = default_params[idx];
-    if (bounds.has_value()) {
+    if (bounds != nullptr) {
       target = std::clamp(target, bounds->lower[idx], bounds->upper[idx]);
     }
     priors[idx] = target;
@@ -304,7 +311,7 @@ int AddCameraExtraParamsPrior(const BundleAdjustmentOptions& options,
   }
 
   if (!has_prior) {
-    return 0;
+    return;
   }
 
   problem.AddResidualBlock(
@@ -312,20 +319,48 @@ int AddCameraExtraParamsPrior(const BundleAdjustmentOptions& options,
           camera.model_id, stddevs, priors),
       /*loss_function=*/nullptr,
       camera.params.data());
-  return static_cast<int>(camera.params.size());
 }
 
 // Parameterizes cameras (applying optional box bounds and soft extra-parameter
-// priors) and returns the total number of camera prior residuals added.
-int ParameterizeCameras(const BundleAdjustmentOptions& options,
-                        const BundleAdjustmentConfig& config,
-                        const std::set<camera_t>& camera_ids,
-                        Reconstruction& reconstruction,
-                        ceres::Problem& problem) {
-  int num_prior_residuals = 0;
+// priors).
+void ParameterizeCameras(const BundleAdjustmentOptions& options,
+                         const BundleAdjustmentConfig& config,
+                         const std::set<camera_t>& camera_ids,
+                         Reconstruction& reconstruction,
+                         ceres::Problem& problem) {
   const bool constant_camera = !options.refine_focal_length &&
                                !options.refine_principal_point &&
                                !options.refine_extra_params;
+
+  // Validate bounds for all bounded cameras before mutating any camera.params
+  // in place so an invalid bound interval leaves reconstruction untouched.
+  FlatHashMap<camera_t, CameraParamBounds> validated_bounds;
+  for (const camera_t camera_id : camera_ids) {
+    if (constant_camera || config.HasConstantCamIntrinsics(camera_id)) {
+      continue;
+    }
+    const Camera& camera = reconstruction.Camera(camera_id);
+    if (!ShouldBoundCameraParams(options.bound_camera_params,
+                                 camera.model_id)) {
+      continue;
+    }
+    const std::vector<bool> is_const = BuildCameraConstMask(options, camera);
+    CameraParamBounds bounds =
+        camera.ParamsBounds(options.min_focal_length_ratio,
+                            options.max_focal_length_ratio,
+                            options.max_extra_param);
+    for (size_t idx = 0; idx < camera.params.size(); ++idx) {
+      if (is_const[idx]) {
+        continue;
+      }
+      THROW_CHECK_LE(bounds.lower[idx], bounds.upper[idx])
+          << "Empty feasible bound interval for camera " << camera.camera_id
+          << " param " << idx << ": [" << bounds.lower[idx] << ", "
+          << bounds.upper[idx] << "]";
+    }
+    validated_bounds.emplace(camera_id, std::move(bounds));
+  }
+
   for (const camera_t camera_id : camera_ids) {
     Camera& camera = reconstruction.Camera(camera_id);
 
@@ -334,28 +369,13 @@ int ParameterizeCameras(const BundleAdjustmentOptions& options,
       continue;
     }
 
-    std::vector<bool> is_const(camera.params.size(), false);
-    const auto mark_const = [&is_const](span<const size_t> idxs) {
-      for (const size_t idx : idxs) {
-        is_const[idx] = true;
-      }
-    };
-    // Metadata parameters (e.g. the (w, h) image dimensions of spherical
-    // models) are sensor properties and are never optimized.
-    mark_const(camera.MetaDataParamsIdxs());
-    if (!options.refine_focal_length) {
-      mark_const(camera.FocalLengthIdxs());
-    }
-    if (!options.refine_principal_point) {
-      mark_const(camera.PrincipalPointIdxs());
-    }
-    if (!options.refine_extra_params) {
-      mark_const(camera.ExtraParamsIdxs());
-    }
+    std::vector<bool> is_const = BuildCameraConstMask(options, camera);
 
-    std::optional<CameraParamBounds> bounds;
-    if (options.bound_camera_params && camera.IsPerspective()) {
-      bounds = ClampAndFreezeCameraParamBounds(options, camera, is_const);
+    const CameraParamBounds* bounds = nullptr;
+    if (auto it = validated_bounds.find(camera_id);
+        it != validated_bounds.end()) {
+      bounds = &it->second;
+      ClampAndFreezeCameraParamBounds(*bounds, camera, is_const);
     }
 
     std::vector<int> const_camera_params;
@@ -377,7 +397,7 @@ int ParameterizeCameras(const BundleAdjustmentOptions& options,
           CreateSubsetManifold(camera.params.size(), const_camera_params));
     }
 
-    if (bounds.has_value()) {
+    if (bounds != nullptr) {
       for (size_t idx = 0; idx < camera.params.size(); ++idx) {
         if (is_const[idx]) {
           continue;
@@ -393,10 +413,8 @@ int ParameterizeCameras(const BundleAdjustmentOptions& options,
       }
     }
 
-    num_prior_residuals +=
-        AddCameraExtraParamsPrior(options, camera, is_const, bounds, problem);
+    AddCameraExtraParamsPrior(options, camera, is_const, bounds, problem);
   }
-  return num_prior_residuals;
 }
 
 void ParameterizeRigsAndFrames(const BundleAdjustmentOptions& options,
@@ -762,11 +780,11 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
                        point3D_num_observations_,
                        reconstruction_,
                        *problem_);
-    num_camera_prior_residuals_ = ParameterizeCameras(options_,
-                                                      config_,
-                                                      parameterized_camera_ids_,
-                                                      reconstruction_,
-                                                      *problem_);
+    ParameterizeCameras(options_,
+                        config_,
+                        parameterized_camera_ids_,
+                        reconstruction_,
+                        *problem_);
   }
 
   std::shared_ptr<BundleAdjustmentSummary> Solve() override {
@@ -789,8 +807,7 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
 
     auto summary = CreateSummaryAndLogFailure(std::move(ceres_summary),
                                               "Bundle adjustment");
-    summary->num_reprojection_observations =
-        std::max(0, (summary->num_residuals - num_camera_prior_residuals_) / 2);
+    summary->num_reprojection_observations = num_reprojection_observations_;
     return summary;
   }
 
@@ -831,6 +848,7 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
       }
 
       num_observations += 1;
+      num_reprojection_observations_ += 1;
       point3D_num_observations_[point2D.point3D_id] += 1;
 
       if (constant_cam_from_world) {
@@ -887,6 +905,7 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
       }
 
       num_observations += 1;
+      num_reprojection_observations_ += 1;
       point3D_num_observations_[point2D.point3D_id] += 1;
 
       // The !constant_sensor_from_rig && constant_rig_from_world is
@@ -950,6 +969,7 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
       }
 
       num_observations += 1;
+      num_reprojection_observations_ += 1;
 
       if (validated_external_image_ids_.insert(track_el.image_id).second) {
         CheckImageConsistency(track_el.image_id, reconstruction_);
@@ -1085,7 +1105,7 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
   std::set<image_t> parameterized_image_ids_;
   FlatHashMap<point3D_t, size_t> point3D_num_observations_;
   FlatHashSet<image_t> validated_external_image_ids_;
-  int num_camera_prior_residuals_ = 0;
+  int num_reprojection_observations_ = 0;
 };
 
 }  // namespace

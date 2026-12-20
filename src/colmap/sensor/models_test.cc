@@ -803,7 +803,9 @@ TEST_P(CameraModelParamsBoundsTest, ClampedParamsAreNotBogus) {
         std::tuple<size_t, size_t, double, double, double>(
             6000, 4000, 0.1, 10.0, 0.5),
         std::tuple<size_t, size_t, double, double, double>(
-            6720, 4480, 0.1, 10.0, 1.0)}) {
+            6720, 4480, 0.1, 10.0, 1.0),
+        std::tuple<size_t, size_t, double, double, double>(
+            1600, 1200, 0.1, 10.0, std::numeric_limits<double>::max())}) {
     const CameraParamBounds bounds = CameraModelParamsBounds(
         model_id, width, height, min_ratio, max_ratio, max_extra);
     for (size_t idx = 0; idx < bounds.lower.size(); ++idx) {
@@ -834,6 +836,19 @@ INSTANTIATE_TEST_SUITE_P(AllCameraModels,
                          [](const auto& info) {
                            return CameraModelIdToName(info.param);
                          });
+
+TEST(EUCM, HasBogusExtraParamsCenteredAtBetaOne) {
+  // Beta is centered around the pinhole neutral value 1.0, so max_extra_param
+  // = 1.0 accepts beta in (0, 2.0] and rejects beta > 2.0 or beta <= 0.
+  EXPECT_FALSE(EUCMCameraModel::HasBogusExtraParams(
+      {500, 500, 512, 384, 0.5, 1.3}, 1.0));
+  EXPECT_FALSE(EUCMCameraModel::HasBogusExtraParams(
+      {500, 500, 512, 384, 0.5, 2.0}, 1.0));
+  EXPECT_TRUE(EUCMCameraModel::HasBogusExtraParams(
+      {500, 500, 512, 384, 0.5, 2.1}, 1.0));
+  EXPECT_TRUE(EUCMCameraModel::HasBogusExtraParams(
+      {500, 500, 512, 384, 0.5, 0.0}, 1.0));
+}
 
 }  // namespace
 }  // namespace colmap

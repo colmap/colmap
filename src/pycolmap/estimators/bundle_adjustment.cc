@@ -110,6 +110,13 @@ void BindBundleAdjuster(py::module& m) {
           .value("CASPAR", BundleAdjustmentBackend::CASPAR);
   AddStringToEnumConstructor(PyBundleAdjustmentBackend);
 
+  auto PyCameraParamBoundsMode =
+      py::enum_<CameraParamBoundsMode>(m, "CameraParamBoundsMode")
+          .value("OFF", CameraParamBoundsMode::OFF)
+          .value("ON", CameraParamBoundsMode::ON)
+          .value("AUTO", CameraParamBoundsMode::AUTO);
+  AddStringToEnumConstructor(PyCameraParamBoundsMode);
+
   using BACfg = BundleAdjustmentConfig;
   py::classh<BACfg> PyBundleAdjustmentConfig(m, "BundleAdjustmentConfig");
   PyBundleAdjustmentConfig.def(py::init<>())

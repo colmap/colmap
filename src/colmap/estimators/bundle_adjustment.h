@@ -29,6 +29,13 @@ MAKE_ENUM_CLASS_OVERLOAD_STREAM(BundleAdjustmentTerminationType,
 
 // Backend for bundle adjustment solver.
 MAKE_ENUM_CLASS_OVERLOAD_STREAM(BundleAdjustmentBackend, 0, CERES, CASPAR);
+MAKE_ENUM_CLASS_OVERLOAD_STREAM(CameraParamBoundsMode, 0, OFF, ON, AUTO);
+
+// Returns whether camera parameter bounds should be applied for the given
+// camera model under the selected mode. AUTO enables bounds only for models
+// with strict physical domain constraints (currently EUCM).
+bool ShouldBoundCameraParams(CameraParamBoundsMode mode,
+                             CameraModelId model_id);
 
 // Summary of bundle adjustment results, independent of solver backend.
 struct BundleAdjustmentSummary {
@@ -208,15 +215,17 @@ struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
   // Note: this prior enters the joint objective unweighted relative to pixel
   // reprojection residuals, so its effective strength decreases as the number
   // of observations per camera grows.
-  double extra_params_prior_weight = 0;
+  double extra_params_prior_weight = 5.0;
 
   // Whether to constrain the camera parameters to bounds that are consistent
   // with Camera::HasBogusParams, such that the intrinsics cannot leave the
   // region that the bogus parameter filter considers valid. Parameters that
-  // already violate the bounds are clamped into them.
-  bool bound_camera_params = false;
+  // already violate the bounds are clamped into them. AUTO enables bounds only
+  // for models with strict physical domain constraints (currently EUCM) and
+  // leaves other models unbounded to avoid box-constrained solver overhead.
+  CameraParamBoundsMode bound_camera_params = CameraParamBoundsMode::AUTO;
 
-  // Bounds for the camera parameters, only used if bound_camera_params is set.
+  // Bounds for the camera parameters, used when bound_camera_params is active.
   // The focal length bounds are relative to the maximum image dimension.
   double min_focal_length_ratio = kDefaultMinFocalLengthRatio;
   double max_focal_length_ratio = kDefaultMaxFocalLengthRatio;

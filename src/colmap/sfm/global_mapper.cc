@@ -102,7 +102,7 @@ BundleAdjustmentOptions GlobalMapperOptions::BundleAdjustment() const {
 
 IncrementalTriangulator::Options GlobalMapperOptions::Retriangulation() const {
   IncrementalTriangulator::Options opts = retriangulation;
-  if (bundle_adjustment.bound_camera_params) {
+  if (bundle_adjustment.bound_camera_params != CameraParamBoundsMode::OFF) {
     opts.min_focal_length_ratio = bundle_adjustment.min_focal_length_ratio;
     opts.max_focal_length_ratio = bundle_adjustment.max_focal_length_ratio;
     opts.max_extra_param = bundle_adjustment.max_extra_param;
