@@ -67,9 +67,14 @@ def test_filter_reconstruction_compacts_tracks_and_strips_untriangulated() -> (
     source = pycolmap.synthesize_dataset(options)
 
     # Make a 2D observation untriangulated so we verify it gets stripped.
-    first_id = min(source.images.keys())
-    source.delete_observation(first_id, 0)
-    assert any(not p.has_point3D() for p in source.images[first_id].points2D)
+    image_id, triangulated_idx = next(
+        (image_id, idx)
+        for image_id, image in sorted(source.images.items())
+        for idx, p in enumerate(image.points2D)
+        if p.has_point3D()
+    )
+    source.delete_observation(image_id, triangulated_idx)
+    assert any(not p.has_point3D() for p in source.images[image_id].points2D)
 
     keep_ids = sorted(source.images.keys())[:3]
     filtered = filter_reconstruction(source, image_ids=keep_ids)

@@ -19,8 +19,15 @@ def _make_source_zip(zip_path: Path, capture: str) -> pycolmap.Reconstruction:
     options.num_points3D = 25
     rec = pycolmap.synthesize_dataset(options)
 
-    # Make a 2D observation untriangulated to confirm it gets stripped.
-    rec.delete_observation(min(rec.images.keys()), 0)
+    # Make a 2D observation untriangulated to confirm it gets stripped,
+    # picking a track of length >= 3 so the 3D point itself survives.
+    image_id, triangulated_idx = next(
+        (image_id, idx)
+        for image_id, image in sorted(rec.images.items())
+        for idx, p in enumerate(image.points2D)
+        if p.has_point3D() and rec.points3D[p.point3D_id].track.length() >= 3
+    )
+    rec.delete_observation(image_id, triangulated_idx)
 
     sparse_dir = zip_path.parent / f"{capture}_sparse"
     sparse_dir.mkdir()
