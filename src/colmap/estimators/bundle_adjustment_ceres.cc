@@ -209,9 +209,8 @@ bool CeresBundleAdjustmentOptions::Check() const {
 
 namespace {
 
-// Validates camera parameter bounds, clamps refined parameters strictly into
-// the open interior for BoundedParameterManifold, and marks singleton intervals
-// (lower == upper) constant.
+// Validates and clamps refined camera parameters into their bounds, freezing
+// any parameter whose feasible interval is a singleton (lower == upper).
 CameraParamBounds ClampAndFreezeCameraParamBounds(
     const BundleAdjustmentOptions& options,
     Camera& camera,
@@ -223,11 +222,8 @@ CameraParamBounds ClampAndFreezeCameraParamBounds(
                               options.min_focal_length_ratio,
                               options.max_focal_length_ratio,
                               options.max_extra_param);
-  std::vector<int> initial_const;
-  initial_const.reserve(camera.params.size());
   for (size_t idx = 0; idx < camera.params.size(); ++idx) {
     if (is_const[idx]) {
-      initial_const.push_back(static_cast<int>(idx));
       continue;
     }
     THROW_CHECK_LE(bounds.lower[idx], bounds.upper[idx])
@@ -235,10 +231,13 @@ CameraParamBounds ClampAndFreezeCameraParamBounds(
         << " param " << idx << ": [" << bounds.lower[idx] << ", "
         << bounds.upper[idx] << "]";
   }
-  ClampToBoundedManifoldInterior(
-      bounds.lower, bounds.upper, initial_const, camera.params.data());
   for (size_t idx = 0; idx < camera.params.size(); ++idx) {
-    if (!is_const[idx] && bounds.lower[idx] == bounds.upper[idx]) {
+    if (is_const[idx]) {
+      continue;
+    }
+    camera.params[idx] =
+        std::clamp(camera.params[idx], bounds.lower[idx], bounds.upper[idx]);
+    if (bounds.lower[idx] == bounds.upper[idx]) {
       is_const[idx] = true;
     }
   }
@@ -297,16 +296,27 @@ void ParameterizeCameras(const BundleAdjustmentOptions& options,
       problem.SetParameterBlockConstant(camera.params.data());
       continue;
     }
-    if (bounds.has_value()) {
-      SetManifold(&problem,
-                  camera.params.data(),
-                  CreateBoundedParameterManifold(
-                      bounds->lower, bounds->upper, const_camera_params));
-    } else if (!const_camera_params.empty()) {
+    if (!const_camera_params.empty()) {
       SetManifold(
           &problem,
           camera.params.data(),
           CreateSubsetManifold(camera.params.size(), const_camera_params));
+    }
+
+    if (bounds.has_value()) {
+      for (size_t idx = 0; idx < camera.params.size(); ++idx) {
+        if (is_const[idx]) {
+          continue;
+        }
+        if (std::isfinite(bounds->lower[idx])) {
+          problem.SetParameterLowerBound(
+              camera.params.data(), static_cast<int>(idx), bounds->lower[idx]);
+        }
+        if (std::isfinite(bounds->upper[idx])) {
+          problem.SetParameterUpperBound(
+              camera.params.data(), static_cast<int>(idx), bounds->upper[idx]);
+        }
+      }
     }
   }
 }
