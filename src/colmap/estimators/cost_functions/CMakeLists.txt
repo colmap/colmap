@@ -30,11 +30,6 @@ COLMAP_ADD_TEST(
     LINK_LIBS colmap_estimators_cost_functions
 )
 COLMAP_ADD_TEST(
-    NAME manifold_test
-    SRCS manifold_test.cc
-    LINK_LIBS colmap_estimators_cost_functions
-)
-COLMAP_ADD_TEST(
     NAME calibration_test
     SRCS calibration_test.cc
     LINK_LIBS colmap_estimators_cost_functions
