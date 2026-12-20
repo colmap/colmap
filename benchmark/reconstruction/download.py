@@ -290,7 +290,7 @@ def download_tartanair_v2(
 
 
 def download_smerf(data_path: Path, scenes: list[str] | None = None) -> None:
-    """Downloads the SMERF captures shared by smerf and smerf-* variants."""
+    """Downloads the SMERF captures shared by the smerf-* variants."""
     manifest = smerf_dataset.load_manifest()
     all_captures = manifest["source"]["captures"]
     selected_captures = (

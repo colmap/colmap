@@ -18,9 +18,11 @@ with the following size-reducing modifications:
 
 The overlap splits (`high`, `medium`, `low`, `minimal`) are defined by image ID
 lists in `smerf_manifest.json`, taken verbatim from MP-SfM
-(`cvg/mpsfm`, commit `fa49640862391437865b2fd89ca3db3e6948b63b`):
+(`cvg/mpsfm`, commit `fa49640862391437865b2fd89ca3db3e6948b63b`). Only the four
+subsampled split tiers are exposed as benchmark datasets, because the full
+captures were reconstructed with COLMAP on all images and therefore serve as
+ground truth for the sparser subsets rather than for the full image set itself:
 
-- `smerf`: 4 full scenes (`alameda`, `berlin`, `london`, `nyc`; 6,109 images).
 - `smerf-high`: 20 scenes (5 splits per capture; 112–265 images per scene).
 - `smerf-medium`: 20 scenes (5 splits per capture; 75–142 images per scene).
 - `smerf-low`: 20 scenes (5 splits per capture; 55–106 images per scene).
@@ -50,11 +52,11 @@ Please cite the original papers when publishing results based on this benchmark:
 ## Usage
 
 From the COLMAP checkout, download the shared captures once and evaluate any
-subset of the five dataset variants:
+subset of the four dataset variants:
 
 ```bash
 python benchmark/reconstruction/download.py --datasets smerf
 python benchmark/reconstruction/evaluate.py \
-  --datasets smerf smerf-high smerf-medium smerf-low smerf-minimal \
+  --datasets smerf-high smerf-medium smerf-low smerf-minimal \
   --colmap_path /path/to/colmap
 ```

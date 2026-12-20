@@ -10,7 +10,6 @@ import pycolmap
 
 from .. import smerf as smerf_module
 from . import (
-    DatasetSMERF,
     DatasetSMERFHigh,
     DatasetSMERFLow,
     DatasetSMERFMedium,
@@ -88,9 +87,7 @@ def test_filter_reconstruction_compacts_tracks_and_strips_untriangulated() -> (
         np.testing.assert_allclose(point3D.xyz, source.points3D[point3D_id].xyz)
         for el in point3D.track.elements:
             assert (
-                filtered.images[el.image_id]
-                .points2D[el.point2D_idx]
-                .point3D_id
+                filtered.images[el.image_id].points2D[el.point2D_idx].point3D_id
                 == point3D_id
             )
     filtered.update_point_3d_errors()
@@ -108,37 +105,8 @@ def test_filter_reconstruction_missing_image_id_raises() -> None:
         filter_reconstruction(source, image_ids=[99999])
 
 
-def test_dataset_smerf_full_list_scenes(tmp_path: Path) -> None:
-    data_path = tmp_path / "data"
-    _create_synthetic_capture(data_path, "nyc", num_frames=5)
-    dataset = DatasetSMERF(
-        data_path=data_path,
-        categories=[],
-        scenes=[],
-        run_path=tmp_path / "runs",
-        run_name="test",
-    )
-    scenes = dataset.list_scenes()
-    assert len(scenes) == 1
-    info = scenes[0]
-    assert info.dataset == "smerf"
-    assert info.category == "all"
-    assert info.scene == "nyc"
-    assert info.num_images == 5
-    assert info.has_camera_priors is True
-    assert info.fix_camera_priors is True
-    assert info.covisibility_min_shared_points == 1
-    assert info.colmap_extra_args == [
-        "--data_type",
-        "individual",
-        "--single_camera",
-        "1",
-    ]
-
-
 def test_dataset_smerf_missing_raises(tmp_path: Path) -> None:
     for cls in (
-        DatasetSMERF,
         DatasetSMERFHigh,
         DatasetSMERFMedium,
         DatasetSMERFLow,
@@ -186,7 +154,17 @@ def test_dataset_smerf_split_prepare_scene(
     assert scene_info.category == "nyc"
     assert scene_info.scene == "nyc_minimal_0"
     assert scene_info.num_images == 3
+    assert scene_info.has_camera_priors is True
+    assert scene_info.fix_camera_priors is True
     assert scene_info.covisibility_min_shared_points == 1
+    assert scene_info.colmap_extra_args == [
+        "--data_type",
+        "individual",
+        "--single_camera",
+        "1",
+        "--image_list_path",
+        scene_info.sparse_gt_path.parent / "images.txt",
+    ]
 
     dataset.prepare_scene(scene_info)
     # Re-running prepare_scene is idempotent.

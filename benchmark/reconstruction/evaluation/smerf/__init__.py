@@ -18,8 +18,6 @@ from ..utils import Dataset, SceneInfo
 MANIFEST_PATH = Path(__file__).with_name("smerf_manifest.json")
 CHECKSUMS_PATH = Path(__file__).with_name("smerf_checksums.json")
 
-_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
-
 
 def load_manifest() -> dict[str, Any]:
     return json.loads(MANIFEST_PATH.read_text())
@@ -127,8 +125,17 @@ def filter_reconstruction(
     return filtered
 
 
-class _DatasetSMERFBase(Dataset):
+class _DatasetSMERF(Dataset):
+    """MP-SfM overlap split variant of the SMERF benchmark.
+
+    Only the subsampled overlap splits (`high`, `medium`, `low`, `minimal`) are
+    evaluated as benchmark datasets: the full captures were reconstructed with
+    COLMAP on all images, so their poses serve as ground truth for the sparser
+    subsets rather than for the full image set itself.
+    """
+
     dataset_name = ""
+    split_tier = ""
 
     @property
     def position_accuracy_gt(self) -> float:
@@ -142,94 +149,6 @@ class _DatasetSMERFBase(Dataset):
         return (capture_path / "images").is_dir() and (
             capture_path / "sparse" / "0"
         ).is_dir()
-
-
-class DatasetSMERF(_DatasetSMERFBase):
-    """Full SMERF / Zip-NeRF undistorted reconstruction benchmark (4 scenes)."""
-
-    dataset_name = "smerf"
-
-    def list_scenes(self) -> list[SceneInfo]:
-        if self.categories and "all" not in self.categories:
-            return []
-
-        manifest = load_manifest()
-        dataset_path = self.data_path / "smerf"
-        captures = [
-            capture
-            for capture in manifest["source"]["captures"]
-            if not self.scenes or capture in self.scenes
-        ]
-
-        scene_infos: list[SceneInfo] = []
-        missing_captures: list[str] = []
-        for capture in captures:
-            capture_path = dataset_path / capture
-            if not self._capture_ready(capture_path):
-                missing_captures.append(capture)
-                continue
-
-            metadata_path = capture_path / "scene.json"
-            if metadata_path.exists():
-                num_images = int(
-                    json.loads(metadata_path.read_text())["num_images"]
-                )
-            else:
-                num_images = sum(
-                    1
-                    for path in (capture_path / "images").iterdir()
-                    if path.is_file() and path.suffix.lower() in _IMAGE_SUFFIXES
-                )
-
-            scene_infos.append(
-                SceneInfo(
-                    dataset=self.dataset_name,
-                    category="all",
-                    scene=capture,
-                    num_images=num_images,
-                    workspace_path=(
-                        self.run_path
-                        / self.run_name
-                        / self.dataset_name
-                        / "all"
-                        / capture
-                    ),
-                    image_path=capture_path / "images",
-                    sparse_gt_path=capture_path / "sparse" / "0",
-                    has_camera_priors=True,
-                    fix_camera_priors=True,
-                    colmap_extra_args=[
-                        "--data_type",
-                        "individual",
-                        "--single_camera",
-                        "1",
-                    ],
-                    covisibility_min_shared_points=1,
-                )
-            )
-
-        if not scene_infos and missing_captures:
-            raise RuntimeError(
-                f"No {self.dataset_name} scenes found for "
-                f"{', '.join(missing_captures)}. Download them with "
-                "`python download.py --datasets smerf`."
-            )
-        for capture in missing_captures:
-            pycolmap.logging.warning(
-                f"Skipping {self.dataset_name} scene {capture}: "
-                "missing images/ or sparse/0"
-            )
-        return scene_infos
-
-    def prepare_scene(self, scene_info: SceneInfo) -> None:
-        # Full SMERF captures ship with sparse/0 ready to use.
-        pass
-
-
-class _DatasetSMERFSplit(_DatasetSMERFBase):
-    """MP-SfM overlap split variant of the SMERF benchmark."""
-
-    split_tier = ""
 
     def list_scenes(self) -> list[SceneInfo]:
         manifest = load_manifest()
@@ -341,21 +260,21 @@ class _DatasetSMERFSplit(_DatasetSMERFBase):
             raise
 
 
-class DatasetSMERFHigh(_DatasetSMERFSplit):
+class DatasetSMERFHigh(_DatasetSMERF):
     dataset_name = "smerf-high"
     split_tier = "high"
 
 
-class DatasetSMERFMedium(_DatasetSMERFSplit):
+class DatasetSMERFMedium(_DatasetSMERF):
     dataset_name = "smerf-medium"
     split_tier = "medium"
 
 
-class DatasetSMERFLow(_DatasetSMERFSplit):
+class DatasetSMERFLow(_DatasetSMERF):
     dataset_name = "smerf-low"
     split_tier = "low"
 
 
-class DatasetSMERFMinimal(_DatasetSMERFSplit):
+class DatasetSMERFMinimal(_DatasetSMERF):
     dataset_name = "smerf-minimal"
     split_tier = "minimal"
