@@ -29,7 +29,7 @@ struct BoundedParameterSpec {
     double upper;
   };
 
-  static constexpr double kMinEps = 1e-6;
+  static constexpr double kMinEps = 1e-12;
   static constexpr double kMaxExpStep = 30.0;
 
   int ambient_size = 0;
@@ -95,7 +95,7 @@ struct BoundedParameterSpec {
         const double span = c.upper - c.lower;
         const double t =
             std::clamp((xi - c.lower) / span, kMinEps, 1.0 - kMinEps);
-        return span * t * (1.0 - t);
+        return 4.0 * t * (1.0 - t);
       }
     }
     return 1.0;
@@ -127,7 +127,7 @@ struct BoundedParameterSpec {
           const double span = c.upper - c.lower;
           const double t =
               std::clamp((x[i] - c.lower) / span, kMinEps, 1.0 - kMinEps);
-          const double z = std::log(t / (1.0 - t)) + d;
+          const double z = std::log(t / (1.0 - t)) + 4.0 * d / span;
           const double t_new = std::clamp(Sigmoid(z), kMinEps, 1.0 - kMinEps);
           x_plus_delta[i] = c.lower + span * t_new;
           break;
@@ -182,7 +182,9 @@ struct BoundedParameterSpec {
               std::clamp((x[i] - c.lower) / span, kMinEps, 1.0 - kMinEps);
           const double ty =
               std::clamp((y[i] - c.lower) / span, kMinEps, 1.0 - kMinEps);
-          y_minus_x[k] = std::log(ty / (1.0 - ty)) - std::log(tx / (1.0 - tx));
+          y_minus_x[k] =
+              0.25 * span *
+              (std::log(ty / (1.0 - ty)) - std::log(tx / (1.0 - tx)));
           break;
         }
       }
