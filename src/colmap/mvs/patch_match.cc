@@ -469,10 +469,8 @@ void PatchMatchController::ProcessProblem(const PatchMatchOptions& options,
     }
 
     // Read images in parallel using the shared I/O thread pool.
-    std::vector<std::shared_future<void>> futures;
-    futures.reserve(valid_image_idxs.size());
     for (const int image_idx : valid_image_idxs) {
-      futures.push_back(io_thread_pool_->AddTask([&, image_idx]() {
+      io_thread_pool_->AddTask([&, image_idx]() {
         images.at(image_idx).SetBitmap(*workspace_->GetBitmapLease(image_idx));
         if (options.geom_consistency) {
           depth_maps.at(image_idx) = *workspace_->GetDepthMapLease(image_idx);
@@ -482,11 +480,10 @@ void PatchMatchController::ProcessProblem(const PatchMatchOptions& options,
                 *workspace_->GetNormalMapLease(image_idx);
           }
         }
-      }));
+      });
     }
-    for (auto& future : futures) {
-      future.get();
-    }
+    // Join all reads before releasing the workspace lock or input buffers.
+    io_thread_pool_->Wait();
 
     problem.src_image_idxs = src_image_idxs;
   }
