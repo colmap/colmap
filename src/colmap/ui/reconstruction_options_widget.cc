@@ -117,8 +117,21 @@ class IncrementalMapperBundleAdjustmentOptionsWidget : public OptionsWidget {
                   "refine_extra_params");
     AddOptionBool(&options->mapper->ba_refine_sensor_from_rig,
                   "refine_sensor_from_rig");
-    AddOptionBool(&options->mapper->ba_bound_camera_params,
-                  "bound_camera_params");
+    {
+      auto* bounds_combo = new QComboBox(this);
+      for (const std::string_view name : CameraParamBoundsModeStrings()) {
+        bounds_combo->addItem(QString::fromUtf8(name.data(), name.size()));
+      }
+      bounds_combo->setCurrentIndex(
+          static_cast<int>(options->mapper->ba_bound_camera_params));
+      connect(bounds_combo,
+              QOverload<int>::of(&QComboBox::currentIndexChanged),
+              [options](int idx) {
+                options->mapper->ba_bound_camera_params =
+                    static_cast<CameraParamBoundsMode>(idx);
+              });
+      AddWidgetRow("bound_camera_params", bounds_combo);
+    }
 
     AddSpacer();
 
@@ -375,8 +388,21 @@ class GlobalMapperBundleAdjustmentOptionsWidget : public OptionsWidget {
                   "refine_principal_point");
     AddOptionBool(&bundle_adjustment.refine_extra_params,
                   "refine_extra_params");
-    AddOptionBool(&bundle_adjustment.bound_camera_params,
-                  "bound_camera_params");
+    {
+      auto* bounds_combo = new QComboBox(this);
+      for (const std::string_view name : CameraParamBoundsModeStrings()) {
+        bounds_combo->addItem(QString::fromUtf8(name.data(), name.size()));
+      }
+      bounds_combo->setCurrentIndex(
+          static_cast<int>(bundle_adjustment.bound_camera_params));
+      connect(bounds_combo,
+              QOverload<int>::of(&QComboBox::currentIndexChanged),
+              [&bundle_adjustment](int idx) {
+                bundle_adjustment.bound_camera_params =
+                    static_cast<CameraParamBoundsMode>(idx);
+              });
+      AddWidgetRow("bound_camera_params", bounds_combo);
+    }
     AddOptionBool(&bundle_adjustment.refine_rig_from_world,
                   "refine_rig_from_world");
     AddOptionBool(&bundle_adjustment.refine_points3D, "refine_points3D");

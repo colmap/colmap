@@ -56,8 +56,20 @@ BundleAdjustmentWidget::BundleAdjustmentWidget(MainWindow* main_window,
                 "refine_principal_point");
   AddOptionBool(&options->bundle_adjustment->refine_extra_params,
                 "refine_extra_params");
-  AddOptionBool(&options->bundle_adjustment->bound_camera_params,
-                "bound_camera_params");
+  bound_camera_params_combo_ = new QComboBox(this);
+  for (const std::string_view name : CameraParamBoundsModeStrings()) {
+    bound_camera_params_combo_->addItem(
+        QString::fromUtf8(name.data(), name.size()));
+  }
+  bound_camera_params_combo_->setCurrentIndex(
+      static_cast<int>(options->bundle_adjustment->bound_camera_params));
+  connect(bound_camera_params_combo_,
+          QOverload<int>::of(&QComboBox::currentIndexChanged),
+          [options](int idx) {
+            options->bundle_adjustment->bound_camera_params =
+                static_cast<CameraParamBoundsMode>(idx);
+          });
+  AddWidgetRow("bound_camera_params", bound_camera_params_combo_);
   AddOptionBool(&options->bundle_adjustment->refine_rig_from_world,
                 "refine_rig_from_world");
   AddOptionBool(&options->bundle_adjustment->refine_sensor_from_rig,
@@ -154,6 +166,8 @@ BundleAdjustmentWidget::BundleAdjustmentWidget(MainWindow* main_window,
 void BundleAdjustmentWidget::Show(
     std::shared_ptr<Reconstruction> reconstruction) {
   reconstruction_ = std::move(reconstruction);
+  bound_camera_params_combo_->setCurrentIndex(
+      static_cast<int>(options_->bundle_adjustment->bound_camera_params));
   prior_position_loss_combo_->setCurrentIndex(static_cast<int>(
       options_->bundle_adjustment->ceres->prior_position_loss_function_type));
   show();

@@ -209,28 +209,35 @@ bool CeresBundleAdjustmentOptions::Check() const {
 
 namespace {
 
-// Validates and clamps refined camera parameters into their bounds, freezing
-// any parameter whose feasible interval is a singleton (lower == upper).
-CameraParamBounds ClampAndFreezeCameraParamBounds(
-    const BundleAdjustmentOptions& options,
-    Camera& camera,
-    std::vector<bool>& is_const) {
-  CameraParamBounds bounds =
-      CameraModelParamsBounds(camera.model_id,
-                              camera.width,
-                              camera.height,
-                              options.min_focal_length_ratio,
-                              options.max_focal_length_ratio,
-                              options.max_extra_param);
-  for (size_t idx = 0; idx < camera.params.size(); ++idx) {
-    if (is_const[idx]) {
-      continue;
+// Builds the per-parameter constant mask for a camera under BA options.
+std::vector<bool> BuildCameraConstMask(const BundleAdjustmentOptions& options,
+                                       const Camera& camera) {
+  std::vector<bool> is_const(camera.params.size(), false);
+  const auto mark_const = [&is_const](span<const size_t> idxs) {
+    for (const size_t idx : idxs) {
+      is_const[idx] = true;
     }
-    THROW_CHECK_LE(bounds.lower[idx], bounds.upper[idx])
-        << "Empty feasible bound interval for camera " << camera.camera_id
-        << " param " << idx << ": [" << bounds.lower[idx] << ", "
-        << bounds.upper[idx] << "]";
+  };
+  // Metadata parameters (e.g. the (w, h) image dimensions of spherical
+  // models) are sensor properties and are never optimized.
+  mark_const(camera.MetaDataParamsIdxs());
+  if (!options.refine_focal_length) {
+    mark_const(camera.FocalLengthIdxs());
   }
+  if (!options.refine_principal_point) {
+    mark_const(camera.PrincipalPointIdxs());
+  }
+  if (!options.refine_extra_params) {
+    mark_const(camera.ExtraParamsIdxs());
+  }
+  return is_const;
+}
+
+// Clamps refined camera parameters into validated bounds, freezing any
+// parameter whose feasible interval is a singleton (lower == upper).
+void ClampAndFreezeCameraParamBounds(const CameraParamBounds& bounds,
+                                     Camera& camera,
+                                     std::vector<bool>& is_const) {
   for (size_t idx = 0; idx < camera.params.size(); ++idx) {
     if (is_const[idx]) {
       continue;
@@ -241,7 +248,6 @@ CameraParamBounds ClampAndFreezeCameraParamBounds(
       is_const[idx] = true;
     }
   }
-  return bounds;
 }
 
 void ParameterizeCameras(const BundleAdjustmentOptions& options,
@@ -252,6 +258,36 @@ void ParameterizeCameras(const BundleAdjustmentOptions& options,
   const bool constant_camera = !options.refine_focal_length &&
                                !options.refine_principal_point &&
                                !options.refine_extra_params;
+
+  // Validate bounds for all bounded cameras before mutating any camera.params
+  // in place so an invalid bound interval leaves reconstruction untouched.
+  FlatHashMap<camera_t, CameraParamBounds> validated_bounds;
+  for (const camera_t camera_id : camera_ids) {
+    if (constant_camera || config.HasConstantCamIntrinsics(camera_id)) {
+      continue;
+    }
+    const Camera& camera = reconstruction.Camera(camera_id);
+    if (!ShouldBoundCameraParams(options.bound_camera_params,
+                                 camera.model_id)) {
+      continue;
+    }
+    const std::vector<bool> is_const = BuildCameraConstMask(options, camera);
+    CameraParamBounds bounds =
+        camera.ParamsBounds(options.min_focal_length_ratio,
+                            options.max_focal_length_ratio,
+                            options.max_extra_param);
+    for (size_t idx = 0; idx < camera.params.size(); ++idx) {
+      if (is_const[idx]) {
+        continue;
+      }
+      THROW_CHECK_LE(bounds.lower[idx], bounds.upper[idx])
+          << "Empty feasible bound interval for camera " << camera.camera_id
+          << " param " << idx << ": [" << bounds.lower[idx] << ", "
+          << bounds.upper[idx] << "]";
+    }
+    validated_bounds.emplace(camera_id, std::move(bounds));
+  }
+
   for (const camera_t camera_id : camera_ids) {
     Camera& camera = reconstruction.Camera(camera_id);
 
@@ -260,28 +296,13 @@ void ParameterizeCameras(const BundleAdjustmentOptions& options,
       continue;
     }
 
-    std::vector<bool> is_const(camera.params.size(), false);
-    const auto mark_const = [&is_const](span<const size_t> idxs) {
-      for (const size_t idx : idxs) {
-        is_const[idx] = true;
-      }
-    };
-    // Metadata parameters (e.g. the (w, h) image dimensions of spherical
-    // models) are sensor properties and are never optimized.
-    mark_const(camera.MetaDataParamsIdxs());
-    if (!options.refine_focal_length) {
-      mark_const(camera.FocalLengthIdxs());
-    }
-    if (!options.refine_principal_point) {
-      mark_const(camera.PrincipalPointIdxs());
-    }
-    if (!options.refine_extra_params) {
-      mark_const(camera.ExtraParamsIdxs());
-    }
+    std::vector<bool> is_const = BuildCameraConstMask(options, camera);
 
-    std::optional<CameraParamBounds> bounds;
-    if (options.bound_camera_params && camera.IsPerspective()) {
-      bounds = ClampAndFreezeCameraParamBounds(options, camera, is_const);
+    const CameraParamBounds* bounds = nullptr;
+    if (auto it = validated_bounds.find(camera_id);
+        it != validated_bounds.end()) {
+      bounds = &it->second;
+      ClampAndFreezeCameraParamBounds(*bounds, camera, is_const);
     }
 
     std::vector<int> const_camera_params;
@@ -303,7 +324,7 @@ void ParameterizeCameras(const BundleAdjustmentOptions& options,
           CreateSubsetManifold(camera.params.size(), const_camera_params));
     }
 
-    if (bounds.has_value()) {
+    if (bounds != nullptr) {
       for (size_t idx = 0; idx < camera.params.size(); ++idx) {
         if (is_const[idx]) {
           continue;

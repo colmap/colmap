@@ -85,9 +85,10 @@ struct IncrementalPipelineOptions {
   // Whether to constrain the camera intrinsics during bundle adjustment to
   // the same bounds that the degenerate intrinsics filter above applies. Note
   // that because bounded parameters stay within these thresholds, the post-BA
-  // bogus-intrinsics reset filter will not trigger for refined groups. See
-  // BundleAdjustmentOptions::bound_camera_params.
-  bool ba_bound_camera_params = false;
+  // bogus-intrinsics reset filter will not trigger for refined groups. AUTO
+  // enables bounds only for models with strict physical domain constraints
+  // (currently EUCM). See BundleAdjustmentOptions::bound_camera_params.
+  CameraParamBoundsMode ba_bound_camera_params = CameraParamBoundsMode::AUTO;
 
   // Whether to optimize rig poses during the reconstruction.
   bool ba_refine_sensor_from_rig = true;

@@ -73,7 +73,7 @@ TEST(BundleAdjustmentOptions, Copy) {
   options.refine_focal_length = false;
   options.refine_principal_point = true;
   options.min_track_length = 5;
-  options.bound_camera_params = true;
+  options.bound_camera_params = CameraParamBoundsMode::ON;
   options.min_focal_length_ratio = 0.2;
   options.max_focal_length_ratio = 5.0;
   options.max_extra_param = 0.5;
@@ -85,7 +85,7 @@ TEST(BundleAdjustmentOptions, Copy) {
   EXPECT_EQ(copy.refine_focal_length, false);
   EXPECT_EQ(copy.refine_principal_point, true);
   EXPECT_EQ(copy.min_track_length, 5);
-  EXPECT_EQ(copy.bound_camera_params, true);
+  EXPECT_EQ(copy.bound_camera_params, CameraParamBoundsMode::ON);
   EXPECT_EQ(copy.min_focal_length_ratio, 0.2);
   EXPECT_EQ(copy.max_focal_length_ratio, 5.0);
   EXPECT_EQ(copy.max_extra_param, 0.5);
@@ -877,8 +877,24 @@ TEST(BundleAdjustmentOptions, BoundsCheck) {
   EXPECT_FALSE(options.Check());
   options.max_extra_param = 1.0;
 
-  options.bound_camera_params = true;
+  // AUTO enables bounds only for EUCM; ON enables for all perspective models.
+  EXPECT_FALSE(ShouldBoundCameraParams(CameraParamBoundsMode::OFF,
+                                       EUCMCameraModel::model_id));
+  EXPECT_FALSE(ShouldBoundCameraParams(CameraParamBoundsMode::AUTO,
+                                       SimpleRadialCameraModel::model_id));
+  EXPECT_TRUE(ShouldBoundCameraParams(CameraParamBoundsMode::AUTO,
+                                      EUCMCameraModel::model_id));
+  EXPECT_TRUE(ShouldBoundCameraParams(CameraParamBoundsMode::ON,
+                                      SimpleRadialCameraModel::model_id));
+  EXPECT_FALSE(ShouldBoundCameraParams(CameraParamBoundsMode::ON,
+                                       EquirectangularCameraModel::model_id));
+
   options.backend = BundleAdjustmentBackend::CASPAR;
+  options.bound_camera_params = CameraParamBoundsMode::OFF;
+  EXPECT_TRUE(options.Check());
+  options.bound_camera_params = CameraParamBoundsMode::AUTO;
+  EXPECT_TRUE(options.Check());
+  options.bound_camera_params = CameraParamBoundsMode::ON;
   EXPECT_FALSE(options.Check());
 }
 

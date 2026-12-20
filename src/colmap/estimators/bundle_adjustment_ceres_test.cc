@@ -1718,8 +1718,19 @@ TEST(DefaultBundleAdjuster, BoundCameraParamsActiveWallWithSubsetManifold) {
   BundleAdjustmentOptions options;
   options.print_summary = false;
   options.refine_principal_point = false;
-  options.bound_camera_params = true;
   options.max_extra_param = 0.3;
+
+  // AUTO leaves SimpleRadial unbounded.
+  EXPECT_EQ(options.bound_camera_params, CameraParamBoundsMode::AUTO);
+  {
+    auto auto_adjuster =
+        CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
+    EXPECT_EQ(auto_adjuster->Problem()->GetParameterUpperBound(
+                  camera.params.data(), 3),
+              std::numeric_limits<double>::max());
+  }
+
+  options.bound_camera_params = CameraParamBoundsMode::ON;
 
   auto adjuster =
       CreateDefaultCeresBundleAdjuster(options, config, reconstruction);
@@ -1756,7 +1767,7 @@ TEST(DefaultBundleAdjuster, BoundCameraParamsSingletonPinsOnlyCollapsedParam) {
   BundleAdjustmentOptions options;
   options.print_summary = false;
   options.refine_principal_point = false;
-  options.bound_camera_params = true;
+  options.bound_camera_params = CameraParamBoundsMode::ON;
   options.max_extra_param = 0.0;
 
   auto adjuster =
@@ -1789,7 +1800,8 @@ TEST(DefaultBundleAdjuster,
   BundleAdjustmentOptions options;
   options.print_summary = false;
   options.refine_principal_point = false;
-  options.bound_camera_params = true;
+  // Default AUTO automatically enables bounds for EUCM.
+  EXPECT_EQ(options.bound_camera_params, CameraParamBoundsMode::AUTO);
 
   const auto summary =
       CreateDefaultCeresBundleAdjuster(options, config, reconstruction)

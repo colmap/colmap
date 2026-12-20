@@ -337,6 +337,7 @@ bool IncrementalPipelineOptions::Check() const {
 #endif
   CHECK_OPTION(Mapper().Check());
   CHECK_OPTION(Triangulation().Check());
+  CHECK_OPTION(LocalBundleAdjustment().Check());
   CHECK_OPTION(GlobalBundleAdjustment().Check());
   return true;
 }

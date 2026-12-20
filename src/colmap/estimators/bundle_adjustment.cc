@@ -4,6 +4,7 @@
 
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
+#include "colmap/sensor/models.h"
 #include "colmap/util/hash_containers.h"
 
 namespace colmap {
@@ -272,6 +273,19 @@ BundleAdjustmentBackendOptions& BundleAdjustmentBackendOptions::operator=(
   return *this;
 }
 
+bool ShouldBoundCameraParams(const CameraParamBoundsMode mode,
+                             const CameraModelId model_id) {
+  switch (mode) {
+    case CameraParamBoundsMode::OFF:
+      return false;
+    case CameraParamBoundsMode::ON:
+      return CameraModelIsPerspective(model_id);
+    case CameraParamBoundsMode::AUTO:
+      return model_id == EUCMCameraModel::model_id;
+  }
+  return false;
+}
+
 bool BundleAdjustmentPosePriorOptions::Check() const {
   CHECK_OPTION(position_stddev.allFinite() &&
                (position_stddev.array() > 0).all());
@@ -282,7 +296,7 @@ bool BundleAdjustmentOptions::Check() const {
   CHECK_OPTION(pose_prior.Check());
   CHECK_OPTION(!pose_prior.use_position ||
                backend != BundleAdjustmentBackend::CASPAR);
-  CHECK_OPTION(!bound_camera_params ||
+  CHECK_OPTION(bound_camera_params != CameraParamBoundsMode::ON ||
                backend != BundleAdjustmentBackend::CASPAR);
   CHECK_OPTION(std::isfinite(min_focal_length_ratio) &&
                min_focal_length_ratio > 0);

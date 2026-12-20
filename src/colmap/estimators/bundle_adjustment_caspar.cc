@@ -40,6 +40,18 @@ class CasparBundleAdjuster : public BundleAdjuster {
              "The option will be ignored and eligible rig rotations will be "
              "refined.";
     }
+    if (options_.bound_camera_params == CameraParamBoundsMode::AUTO) {
+      for (const auto& [camera_id, camera] : reconstruction_.Cameras()) {
+        if (ShouldBoundCameraParams(options_.bound_camera_params,
+                                    camera.model_id)) {
+          LOG(WARNING)
+              << "Caspar does not support bound_camera_params. Bounds will be "
+                 "ignored for camera "
+              << camera_id << ".";
+          break;
+        }
+      }
+    }
   }
 
   ICasparModelAdapter* GetAdapter(const CameraModelId model_id) {
