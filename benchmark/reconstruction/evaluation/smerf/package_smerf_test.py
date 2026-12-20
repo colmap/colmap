@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
+import inspect
 import json
 import tarfile
 import zipfile
@@ -83,7 +84,10 @@ def test_build_capture_archive_from_local_zip(tmp_path: Path) -> None:
         assert "SMERF_README.md" in names
         assert "smerf_manifest.json" in names
         assert not any("images_2" in name for name in names)
-        tar.extractall(extract_dir, filter="data")
+        if "filter" in inspect.signature(tar.extractall).parameters:
+            tar.extractall(extract_dir, filter="data")
+        else:
+            tar.extractall(extract_dir)
 
     scene_meta = json.loads((extract_dir / "nyc" / "scene.json").read_text())
     assert scene_meta["num_images"] == len(image_ids)
