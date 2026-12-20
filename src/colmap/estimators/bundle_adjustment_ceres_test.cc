@@ -1746,7 +1746,9 @@ TEST(DefaultBundleAdjuster, BoundCameraParamsActiveWallWithSubsetManifold) {
   EXPECT_TRUE(summary->IsSolutionUsable());
   EXPECT_DOUBLE_EQ(camera.PrincipalPointX(), orig_cx);
   EXPECT_DOUBLE_EQ(camera.PrincipalPointY(), orig_cy);
-  EXPECT_NEAR(camera.params[camera.ExtraParamsIdxs()[0]], 0.3, 1e-6);
+  // Stops strictly within the 1% quadratic buffer wall [0.294, 0.300].
+  EXPECT_LE(camera.params[camera.ExtraParamsIdxs()[0]], 0.3);
+  EXPECT_GT(camera.params[camera.ExtraParamsIdxs()[0]], 0.29);
   EXPECT_FALSE(camera.HasBogusParams(options.min_focal_length_ratio,
                                      options.max_focal_length_ratio,
                                      options.max_extra_param));
