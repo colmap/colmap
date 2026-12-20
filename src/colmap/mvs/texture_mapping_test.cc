@@ -674,13 +674,21 @@ TEST(MeshTextureMapping, GlobalColorCorrectionSolvesSeam) {
     const auto base = MeshTextureMapping(mesh, images, options);
     ASSERT_EQ(base.face_view_ids, (std::vector<int>{0, 1}));
     options.apply_color_correction = true;
-    options.color_correction_regularization =
-        missing_samples ? std::numeric_limits<double>::denorm_min() : 2;
+    options.color_correction_regularization = 2;
     const auto corrected = MeshTextureMapping(mesh, images, options);
     ASSERT_EQ(corrected.face_uvs, base.face_uvs);
     if (missing_samples) {
       EXPECT_EQ(corrected.texture_atlas.RowMajorData(),
                 base.texture_atlas.RowMajorData());
+      // Some floating-point environments treat subnormal values as zero.
+      options.color_correction_regularization =
+          std::numeric_limits<double>::denorm_min();
+      if (options.Check()) {
+        const auto tiny = MeshTextureMapping(mesh, images, options);
+        EXPECT_EQ(tiny.face_uvs, base.face_uvs);
+        EXPECT_EQ(tiny.texture_atlas.RowMajorData(),
+                  base.texture_atlas.RowMajorData());
+      }
       continue;
     }
 
