@@ -234,6 +234,63 @@ std::vector<bool> BuildCameraConstMask(const BundleAdjustmentOptions& options,
   return is_const;
 }
 
+// One-sided linear buffer residual on the outer 1% margin b = 0.01 * (u - l)
+// of each bounded camera parameter (weight w = 50). Inside [l + b, u - b] both
+// residual and Jacobian are identically zero (preserving exact interior
+// optimization and covariance); inside the outer 1% margin it adds +(w / b)^2
+// to J^T J to prevent Ceres's box-constrained projected line search from
+// crawling along active walls.
+class CameraParamBoundsBufferCostFunction : public ceres::CostFunction {
+ public:
+  struct Coord {
+    int idx;
+    double lo_buf;
+    double hi_buf;
+    double slope;
+  };
+
+  static constexpr double kBufferFrac = 0.01;
+  static constexpr double kWeight = 50.0;
+
+  CameraParamBoundsBufferCostFunction(int num_params, std::vector<Coord> coords)
+      : num_params_(num_params), coords_(std::move(coords)) {
+    set_num_residuals(static_cast<int>(coords_.size()));
+    mutable_parameter_block_sizes()->push_back(num_params_);
+  }
+
+  bool Evaluate(double const* const* parameters,
+                double* residuals,
+                double** jacobians) const override {
+    const double* x = parameters[0];
+    double* J = (jacobians != nullptr) ? jacobians[0] : nullptr;
+    if (J != nullptr) {
+      std::fill(J, J + coords_.size() * num_params_, 0.0);
+    }
+    for (size_t r = 0; r < coords_.size(); ++r) {
+      const Coord& c = coords_[r];
+      const double xi = x[c.idx];
+      if (xi > c.hi_buf) {
+        residuals[r] = c.slope * (xi - c.hi_buf);
+        if (J != nullptr) {
+          J[r * num_params_ + c.idx] = c.slope;
+        }
+      } else if (xi < c.lo_buf) {
+        residuals[r] = c.slope * (xi - c.lo_buf);
+        if (J != nullptr) {
+          J[r * num_params_ + c.idx] = c.slope;
+        }
+      } else {
+        residuals[r] = 0.0;
+      }
+    }
+    return true;
+  }
+
+ private:
+  int num_params_;
+  std::vector<Coord> coords_;
+};
+
 // Clamps refined camera parameters into validated bounds, freezing any
 // parameter whose feasible interval is a singleton (lower == upper).
 void ClampAndFreezeCameraParamBounds(const CameraParamBounds& bounds,
@@ -398,18 +455,39 @@ void ParameterizeCameras(const BundleAdjustmentOptions& options,
     }
 
     if (bounds != nullptr) {
+      std::vector<CameraParamBoundsBufferCostFunction::Coord> buffer_coords;
       for (size_t idx = 0; idx < camera.params.size(); ++idx) {
         if (is_const[idx]) {
           continue;
         }
-        if (std::isfinite(bounds->lower[idx])) {
+        const double lo = bounds->lower[idx];
+        const double hi = bounds->upper[idx];
+        if (std::isfinite(lo)) {
           problem.SetParameterLowerBound(
-              camera.params.data(), static_cast<int>(idx), bounds->lower[idx]);
+              camera.params.data(), static_cast<int>(idx), lo);
         }
-        if (std::isfinite(bounds->upper[idx])) {
+        if (std::isfinite(hi)) {
           problem.SetParameterUpperBound(
-              camera.params.data(), static_cast<int>(idx), bounds->upper[idx]);
+              camera.params.data(), static_cast<int>(idx), hi);
         }
+        const double span = hi - lo;
+        if (std::isfinite(lo) && std::isfinite(hi) && std::isfinite(span) &&
+            span > 0.0) {
+          const double b =
+              CameraParamBoundsBufferCostFunction::kBufferFrac * span;
+          buffer_coords.push_back(
+              {static_cast<int>(idx),
+               lo + b,
+               hi - b,
+               CameraParamBoundsBufferCostFunction::kWeight / b});
+        }
+      }
+      if (!buffer_coords.empty()) {
+        problem.AddResidualBlock(new CameraParamBoundsBufferCostFunction(
+                                     static_cast<int>(camera.params.size()),
+                                     std::move(buffer_coords)),
+                                 /*loss_function=*/nullptr,
+                                 camera.params.data());
       }
     }
 
