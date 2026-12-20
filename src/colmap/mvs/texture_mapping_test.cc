@@ -680,6 +680,29 @@ TEST(MeshTextureMapping, CorrectsSharedTexelOnce) {
   const auto pixel = result.texture_atlas.GetPixel(x, y);
   ASSERT_TRUE(pixel);
   EXPECT_NEAR(pixel->r, 52, 4);
+
+  // Two overlapping triangles share edge (1, 2), but the later one
+  // initially uses a duplicate of vertex 0 without a seam correction.
+  mesh.vertices[4] = mesh.vertices[0];
+  mesh.faces = {
+      PlyMeshFace(0, 1, 2), PlyMeshFace(4, 1, 2), PlyMeshFace(1, 0, 3)};
+  for (const int expected_red : {45, 60}) {
+    SCOPED_TRACE(expected_red);
+    const auto overlap = MeshTextureMapping(mesh, {front, side}, options);
+    ASSERT_EQ(overlap.face_view_ids, (std::vector<int>{0, 0, 1}));
+    ASSERT_EQ(overlap.face_uvs.size(), 18u);
+    const int cx =
+        (overlap.face_uvs[0] + overlap.face_uvs[2] + overlap.face_uvs[4]) / 3 *
+        overlap.atlas_width;
+    const int cy =
+        (1 - (overlap.face_uvs[1] + overlap.face_uvs[3] + overlap.face_uvs[5]) /
+                 3) *
+        overlap.atlas_height;
+    const auto overlap_pixel = overlap.texture_atlas.GetPixel(cx, cy);
+    ASSERT_TRUE(overlap_pixel);
+    EXPECT_NEAR(overlap_pixel->r, expected_red, 4);
+    std::swap(mesh.faces[0], mesh.faces[1]);
+  }
 }
 
 TEST(MeshTextureMapping, PyramidMultiFace) {
