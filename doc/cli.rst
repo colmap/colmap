@@ -292,7 +292,7 @@ the available options, e.g.::
             --project_path arg
             --database_path arg
             --image_path arg
-            --camera_mode arg (=-1)
+            --camera_mode arg (=-1)               Deprecated: use --ImageReader.camera_mode
             --image_list_path arg
             --descriptor_normalization arg (=L1_ROOT)
                                                   {L1_ROOT, L2}
@@ -302,10 +302,12 @@ the available options, e.g.::
                                                   FULL_OPENCV, FOV, SIMPLE_RADIAL_FISHEYE, RADIAL_FISHEYE, THIN_PRISM_FISHEYE,
                                                   RAD_TAN_THIN_PRISM_FISHEYE, SIMPLE_DIVISION, DIVISION, SIMPLE_FISHEYE, FISHEYE,
                                                   EUCM, EQUIRECTANGULAR, SKEWED_PINHOLE}
-            --ImageReader.single_camera arg (=0)
+            --ImageReader.camera_mode arg (=AUTO) {AUTO, SINGLE, PER_FOLDER, PER_IMAGE, PER_RESOLUTION, PER_FOLDER_AND_RESOLUTION}
+            --ImageReader.single_camera arg (=0)  Deprecated: use --ImageReader.camera_mode SINGLE
             --ImageReader.single_camera_per_folder arg (=0)
-            --ImageReader.single_camera_per_resolution arg (=0)
+                                                  Deprecated: use --ImageReader.camera_mode PER_FOLDER
             --ImageReader.single_camera_per_image arg (=0)
+                                                  Deprecated: use --ImageReader.camera_mode PER_IMAGE
             --ImageReader.existing_camera_id arg (=-1)
             --ImageReader.camera_params arg
             --ImageReader.default_focal_length_factor arg (=1.2)

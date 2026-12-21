@@ -200,8 +200,8 @@ class _DatasetSMERF(Dataset):
                         colmap_extra_args=[
                             "--data_type",
                             "individual",
-                            "--single_camera",
-                            "1",
+                            "--camera_mode",
+                            "single",
                             "--image_list_path",
                             split_dir / "images.txt",
                         ],

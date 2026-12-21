@@ -106,6 +106,9 @@ TEST(BaseOptionManager, WriteAndRead) {
                                      TestEnumTypeToString,
                                      TestEnumTypeFromString);
 
+  // Mutating the enum after registration must be reflected in Write().
+  enum_option_write = TestEnumType::VALUE_C;
+
   *options_write.database_path = test_dir / "database.db";
   *options_write.image_path = test_dir / "images";
 

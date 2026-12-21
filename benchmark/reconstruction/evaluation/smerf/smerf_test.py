@@ -165,8 +165,8 @@ def test_dataset_smerf_split_prepare_scene(
     assert scene_info.colmap_extra_args == [
         "--data_type",
         "individual",
-        "--single_camera",
-        "1",
+        "--camera_mode",
+        "single",
         "--image_list_path",
         scene_info.sparse_gt_path.parent / "images.txt",
     ]

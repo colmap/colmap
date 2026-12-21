@@ -37,29 +37,47 @@ bool VerifyCameraParams(const std::string& camera_model,
   return true;
 }
 
-void UpdateImageReaderOptionsFromCameraMode(ImageReaderOptions& options,
-                                            CameraMode mode) {
-  options.single_camera = false;
-  options.single_camera_per_folder = false;
-  options.single_camera_per_resolution = false;
-  options.single_camera_per_image = false;
-  switch (mode) {
-    case CameraMode::AUTO:
-      break;
-    case CameraMode::SINGLE:
-      options.single_camera = true;
-      break;
-    case CameraMode::PER_FOLDER:
-      options.single_camera_per_folder = true;
-      break;
-    case CameraMode::PER_IMAGE:
-      options.single_camera_per_image = true;
-      break;
-    case CameraMode::PER_RESOLUTION:
-      options.single_camera_per_resolution = true;
-      break;
+namespace {
+
+bool ApplyLegacyCameraMode(int camera_mode,
+                           const OptionManager& options,
+                           CameraMode* target) {
+  if (camera_mode == -1) {
+    return true;
   }
+  if (camera_mode < 0 ||
+      static_cast<size_t>(camera_mode) >= CameraModeValues().size()) {
+    LOG(ERROR) << "Invalid --camera_mode value: " << camera_mode;
+    return false;
+  }
+  const auto mode = static_cast<CameraMode>(camera_mode);
+  const auto cli_src = options.GetOptionSource("camera_mode");
+  const auto ir_src = std::max(
+      {options.GetOptionSource("ImageReader.camera_mode"),
+       options.GetOptionSource("ImageReader.single_camera"),
+       options.GetOptionSource("ImageReader.single_camera_per_folder"),
+       options.GetOptionSource("ImageReader.single_camera_per_image")});
+  if (ir_src > cli_src) {
+    // Higher-precedence CLI ImageReader option overrides config-file
+    // camera_mode.
+    return true;
+  }
+  LOG(WARNING) << "--camera_mode is deprecated; use --ImageReader.camera_mode "
+               << CameraModeToString(mode) << " instead.";
+  const bool has_same_source_ir_mode =
+      options.GetOptionSource("ImageReader.camera_mode") == cli_src ||
+      (ir_src == cli_src && *target != CameraMode::AUTO);
+  if (has_same_source_ir_mode && *target != mode) {
+    LOG(ERROR) << "Conflicting --camera_mode (" << CameraModeToString(mode)
+               << ") and ImageReader camera mode ("
+               << CameraModeToString(*target) << ").";
+    return false;
+  }
+  *target = mode;
+  return true;
 }
+
+}  // namespace
 
 int RunFeatureExtractor(int argc, char** argv) {
   std::filesystem::path image_list_path;
@@ -69,7 +87,8 @@ int RunFeatureExtractor(int argc, char** argv) {
   OptionManager options;
   options.AddDatabaseOptions();
   options.AddImageOptions();
-  options.AddDefaultOption("camera_mode", &camera_mode);
+  options.AddDefaultOption(
+      "camera_mode", &camera_mode, "Deprecated: use --ImageReader.camera_mode");
   options.AddDefaultOption("image_list_path", &image_list_path);
   options.AddDefaultOption(
       "descriptor_normalization",
@@ -84,12 +103,9 @@ int RunFeatureExtractor(int argc, char** argv) {
   reader_options.image_path = *options.image_path;
   reader_options.as_rgb = options.feature_extraction->RequiresRGB();
 
-  if (camera_mode >= 0) {
-    UpdateImageReaderOptionsFromCameraMode(reader_options,
-                                           (CameraMode)camera_mode);
-  }
-
-  if (!reader_options.Check()) {
+  if (!ApplyLegacyCameraMode(
+          camera_mode, options, &reader_options.camera_mode) ||
+      !reader_options.Check()) {
     return EXIT_FAILURE;
   }
 
@@ -132,7 +148,8 @@ int RunFeatureImporter(int argc, char** argv) {
   OptionManager options;
   options.AddDatabaseOptions();
   options.AddImageOptions();
-  options.AddDefaultOption("camera_mode", &camera_mode);
+  options.AddDefaultOption(
+      "camera_mode", &camera_mode, "Deprecated: use --ImageReader.camera_mode");
   options.AddRequiredOption("import_path", &import_path);
   options.AddDefaultOption("image_list_path", &image_list_path);
   options.AddFeatureExtractionOptions();
@@ -143,12 +160,9 @@ int RunFeatureImporter(int argc, char** argv) {
   ImageReaderOptions reader_options = *options.image_reader;
   reader_options.image_path = *options.image_path;
 
-  if (camera_mode >= 0) {
-    UpdateImageReaderOptionsFromCameraMode(reader_options,
-                                           (CameraMode)camera_mode);
-  }
-
-  if (!reader_options.Check()) {
+  if (!ApplyLegacyCameraMode(
+          camera_mode, options, &reader_options.camera_mode) ||
+      !reader_options.Check()) {
     return EXIT_FAILURE;
   }
 
