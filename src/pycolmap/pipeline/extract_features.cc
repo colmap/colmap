@@ -44,10 +44,7 @@ void ExtractFeatures(
     reader_options.image_names = image_names;
   }
 
-  THROW_CHECK(ExistsCameraModelWithName(reader_options.camera_model));
-  THROW_CHECK(VerifyCameraParams(reader_options.camera_model,
-                                 reader_options.camera_params))
-      << "Invalid camera parameters.";
+  THROW_CHECK(reader_options.Check());
 
   py::gil_scoped_release release;
   std::unique_ptr<Thread> extractor = CreateFeatureExtractorController(

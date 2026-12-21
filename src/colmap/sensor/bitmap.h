@@ -99,9 +99,22 @@ class Bitmap {
   inline std::optional<double> InterpolateBilinearGrey(
       double x, double y, double* dx = nullptr, double* dy = nullptr) const;
 
+  // Structured EXIF camera identity tags, each independently optional.
+  // Focal lengths are only populated when finite and strictly positive.
+  struct ExifCameraInfo {
+    std::optional<std::string> make;
+    std::optional<std::string> model;
+    std::optional<float> focal_length_in_35mm;
+    std::optional<float> focal_length;
+
+    bool operator==(const ExifCameraInfo& other) const;
+    bool operator!=(const ExifCameraInfo& other) const;
+  };
+
   // Extract EXIF information from bitmap. Returns std::nullopt if no EXIF
   // information is embedded in the bitmap.
   std::optional<int> ExifOrientation() const;
+  ExifCameraInfo GetExifCameraInfo() const;
   std::optional<std::string> ExifCameraModel() const;
   std::optional<double> ExifFocalLength() const;
   std::optional<double> ExifLatitude() const;

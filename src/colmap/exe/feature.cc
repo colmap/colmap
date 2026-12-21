@@ -39,26 +39,24 @@ bool VerifyCameraParams(const std::string& camera_model,
 
 void UpdateImageReaderOptionsFromCameraMode(ImageReaderOptions& options,
                                             CameraMode mode) {
+  options.single_camera = false;
+  options.single_camera_per_folder = false;
+  options.single_camera_per_resolution = false;
+  options.single_camera_per_image = false;
   switch (mode) {
     case CameraMode::AUTO:
-      options.single_camera = false;
-      options.single_camera_per_folder = false;
-      options.single_camera_per_image = false;
       break;
     case CameraMode::SINGLE:
       options.single_camera = true;
-      options.single_camera_per_folder = false;
-      options.single_camera_per_image = false;
       break;
     case CameraMode::PER_FOLDER:
-      options.single_camera = false;
       options.single_camera_per_folder = true;
-      options.single_camera_per_image = false;
       break;
     case CameraMode::PER_IMAGE:
-      options.single_camera = false;
-      options.single_camera_per_folder = false;
       options.single_camera_per_image = true;
+      break;
+    case CameraMode::PER_RESOLUTION:
+      options.single_camera_per_resolution = true;
       break;
   }
 }
@@ -91,6 +89,10 @@ int RunFeatureExtractor(int argc, char** argv) {
                                            (CameraMode)camera_mode);
   }
 
+  if (!reader_options.Check()) {
+    return EXIT_FAILURE;
+  }
+
   // Accept lowercase values (e.g. from existing config files), as
   // NormalizationFromString is case-sensitive.
   StringToUpper(&descriptor_normalization);
@@ -102,15 +104,6 @@ int RunFeatureExtractor(int argc, char** argv) {
     if (reader_options.image_names.empty()) {
       return EXIT_SUCCESS;
     }
-  }
-
-  if (!ExistsCameraModelWithName(reader_options.camera_model)) {
-    LOG(ERROR) << "Camera model does not exist";
-  }
-
-  if (!VerifyCameraParams(reader_options.camera_model,
-                          reader_options.camera_params)) {
-    return EXIT_FAILURE;
   }
 
   std::unique_ptr<QApplication> app;
@@ -155,16 +148,15 @@ int RunFeatureImporter(int argc, char** argv) {
                                            (CameraMode)camera_mode);
   }
 
+  if (!reader_options.Check()) {
+    return EXIT_FAILURE;
+  }
+
   if (!image_list_path.empty()) {
     reader_options.image_names = ReadTextFileLines(image_list_path);
     if (reader_options.image_names.empty()) {
       return EXIT_SUCCESS;
     }
-  }
-
-  if (!VerifyCameraParams(reader_options.camera_model,
-                          reader_options.camera_params)) {
-    return EXIT_FAILURE;
   }
 
   auto feature_importer = CreateFeatureImporterController(

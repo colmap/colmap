@@ -42,9 +42,29 @@ AutomaticReconstructionWidget::AutomaticReconstructionWidget(
 
   AddSpacer();
 
-  AddOptionBool(&options_.single_camera, "Shared intrinsics");
+  QCheckBox* single_camera_cb =
+      AddOptionBool(&options_.single_camera, "Shared intrinsics");
   AddOptionBool(&options_.single_camera_per_folder,
                 "Shared intrinsics per sub-folder");
+  QCheckBox* single_camera_per_resolution_cb =
+      AddOptionBool(&options_.single_camera_per_resolution,
+                    "Shared intrinsics per resolution");
+  connect(single_camera_cb,
+          &QCheckBox::toggled,
+          this,
+          [single_camera_per_resolution_cb](bool checked) {
+            if (checked) {
+              single_camera_per_resolution_cb->setChecked(false);
+            }
+          });
+  connect(single_camera_per_resolution_cb,
+          &QCheckBox::toggled,
+          this,
+          [single_camera_cb](bool checked) {
+            if (checked) {
+              single_camera_cb->setChecked(false);
+            }
+          });
   AddOptionBool(&options_.sparse, "Sparse model");
   AddOptionBool(&options_.dense, "Dense model");
 

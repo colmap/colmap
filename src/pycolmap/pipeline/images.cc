@@ -188,7 +188,8 @@ void BindImages(py::module& m) {
                           .value("AUTO", CameraMode::AUTO)
                           .value("SINGLE", CameraMode::SINGLE)
                           .value("PER_FOLDER", CameraMode::PER_FOLDER)
-                          .value("PER_IMAGE", CameraMode::PER_IMAGE);
+                          .value("PER_IMAGE", CameraMode::PER_IMAGE)
+                          .value("PER_RESOLUTION", CameraMode::PER_RESOLUTION);
   AddStringToEnumConstructor(PyCameraMode);
 
   using IROpts = ImageReaderOptions;

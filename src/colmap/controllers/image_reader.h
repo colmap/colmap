@@ -12,6 +12,22 @@
 #include <vector>
 
 namespace colmap {
+namespace internal {
+
+struct CameraGroupKey {
+  std::string folder;
+  size_t width = 0;
+  size_t height = 0;
+  Bitmap::ExifCameraInfo exif;
+
+  bool operator==(const CameraGroupKey& other) const;
+};
+
+struct CameraGroupKeyHash {
+  size_t operator()(const CameraGroupKey& key) const;
+};
+
+}  // namespace internal
 
 struct ImageReaderOptions {
   // Root path to folder which contains the images.
@@ -46,6 +62,12 @@ struct ImageReaderOptions {
 
   // Whether to use the same camera for all images in the same sub-folder.
   bool single_camera_per_folder = false;
+  // Whether to use the same camera for images with the same resolution and
+  // matching EXIF camera tags (Make, Model, FocalLength). Images without EXIF
+  // are grouped by (width, height) and never merged with images that have EXIF.
+  // When combined with `single_camera_per_folder`, cameras are also split per
+  // sub-folder.
+  bool single_camera_per_resolution = false;
   // Whether to use a different camera for each image.
   bool single_camera_per_image = false;
   // Whether to explicitly use an existing camera for all images. Note that in
@@ -97,12 +119,13 @@ class ImageReader {
     AUTO,
     SINGLE,
     PER_FOLDER,
+    PER_RESOLUTION,
     PER_IMAGE,
     EXISTING_CAMERA,
   };
 
   GroupingMode GetGroupingMode() const;
-  std::optional<std::string> ComputeCameraGroupKey(
+  std::optional<internal::CameraGroupKey> ComputeCameraGroupKey(
       const std::string& image_folder, const Bitmap* bitmap) const;
   Camera CreateCameraFromBitmap(const Bitmap& bitmap) const;
 
@@ -112,7 +135,8 @@ class ImageReader {
   // Index of previously processed image.
   size_t image_index_;
   // Mapping from camera grouping key to database camera ID.
-  FlatHashMap<std::string, camera_t> camera_group_to_id_;
+  FlatHashMap<internal::CameraGroupKey, camera_t, internal::CameraGroupKeyHash>
+      camera_group_to_id_;
 };
 
 }  // namespace colmap
