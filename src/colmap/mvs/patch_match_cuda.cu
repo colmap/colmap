@@ -233,9 +233,6 @@ __device__ inline void ComputeViewingAngles(
     const int image_idx,
     float* cos_triangulation_angle,
     float* cos_incident_angle) {
-  *cos_triangulation_angle = 0.0f;
-  *cos_incident_angle = 0.0f;
-
   // Projection center of source image.
   float C[3];
   for (int i = 0; i < 3; ++i) {
@@ -916,8 +913,6 @@ __global__ void ComputeInitialCost(
 
 struct SweepOptions {
   float perturbation = 1.0f;
-  float depth_min = 0.0f;
-  float depth_max = 1.0f;
   int num_samples = 15;
   float sigma_spatial = 3.0f;
   float sigma_color = 0.3f;
@@ -1248,19 +1243,6 @@ __global__ void SweepFromTopToBottom(
             consistency_mask.Set(row, col, image_idx, 1);
             num_consistent += 1;
           }
-        } else if (!kFilterPhotoConsistency) {
-          if (ComputeGeomConsistencyCost(ref_camera,
-                                         poses_texture,
-                                         src_depth_maps_texture,
-                                         row,
-                                         col,
-                                         best_depth,
-                                         image_idx,
-                                         options.geom_consistency_max_cost) <=
-              options.filter_geom_consistency_max_cost) {
-            consistency_mask.Set(row, col, image_idx, 1);
-            num_consistent += 1;
-          }
         } else {
           if (sel_prob_map.Get(row, col, image_idx) >= min_ncc_prob &&
               ComputeGeomConsistencyCost(ref_camera,
@@ -1433,8 +1415,6 @@ void PatchMatchCuda::RunWithWindowSizeAndStep() {
   const float total_num_steps = options_.num_iterations * 4;
 
   SweepOptions sweep_options;
-  sweep_options.depth_min = options_.depth_min;
-  sweep_options.depth_max = options_.depth_max;
   sweep_options.sigma_spatial = options_.sigma_spatial;
   sweep_options.sigma_color = options_.sigma_color;
   sweep_options.num_samples = options_.num_samples;
