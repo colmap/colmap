@@ -20,9 +20,6 @@
 #include "colmap/util/misc.h"
 #include "colmap/util/opengl_utils.h"
 
-#include <array>
-#include <tuple>
-
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 
@@ -53,48 +50,14 @@ bool ParseAutomaticReconstructorCameraMode(const OptionManager& options,
     LOG(ERROR) << "Invalid camera_mode: " << camera_mode_str;
     return false;
   }
-
-  const std::array<std::tuple<const char*, bool, CameraMode, const char*>, 2>
-      legacy_flags = {
-          {{"single_camera", single_camera, CameraMode::SINGLE, "single"},
-           {"single_camera_per_folder",
-            single_camera_per_folder,
-            CameraMode::PER_FOLDER,
-            "per_folder"}}};
-
-  const auto camera_mode_src = options.GetOptionSource("camera_mode");
-  auto max_src = camera_mode_src;
-  for (const auto& [flag_name, value, mode, mode_str] : legacy_flags) {
-    max_src = std::max(max_src, options.GetOptionSource(flag_name));
-  }
-
-  std::optional<CameraMode> legacy_mode;
-  for (const auto& [flag_name, value, mode, mode_str] : legacy_flags) {
-    if (options.GetOptionSource(flag_name) != max_src || !value) {
-      continue;
-    }
-    LOG(WARNING) << "--" << flag_name << " is deprecated; use --camera_mode "
-                 << mode_str << " instead.";
-    if (legacy_mode.has_value()) {
-      LOG(ERROR) << "Cannot combine deprecated --single_camera and "
-                    "--single_camera_per_folder; use --camera_mode.";
-      return false;
-    }
-    legacy_mode = mode;
-  }
-
-  if (legacy_mode.has_value()) {
-    if (camera_mode_src == max_src && *camera_mode != *legacy_mode) {
-      LOG(ERROR) << "Conflicting --camera_mode and deprecated "
-                    "--single_camera* option.";
-      return false;
-    }
-    *camera_mode = *legacy_mode;
-  } else if (max_src != BaseOptionManager::OptionSource::DEFAULT &&
-             camera_mode_src != max_src) {
-    *camera_mode = CameraMode::AUTO;
-  }
-  return true;
+  return ResolveLegacyCameraModeFlags(
+      options,
+      "camera_mode",
+      {{"single_camera", single_camera, CameraMode::SINGLE},
+       {"single_camera_per_folder",
+        single_camera_per_folder,
+        CameraMode::PER_FOLDER}},
+      camera_mode);
 }
 
 }  // namespace

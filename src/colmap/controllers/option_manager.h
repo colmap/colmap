@@ -8,6 +8,7 @@
 
 namespace colmap {
 
+enum class CameraMode;
 struct ImageReaderOptions;
 struct SingleViewCalibrationOptions;
 struct FeatureExtractionOptions;
@@ -153,5 +154,20 @@ class OptionManager : public BaseOptionManager {
   bool legacy_single_camera_per_image_ = false;
   bool legacy_image_reader_options_valid_ = true;
 };
+
+struct LegacyCameraModeFlag {
+  const char* name;
+  bool value;
+  CameraMode mode;
+};
+
+// Resolve deprecated boolean `single_camera*` flags against a canonical
+// `camera_mode` option using OptionSource precedence (CLI overrides config
+// files; same-source conflicts fail).
+bool ResolveLegacyCameraModeFlags(
+    const BaseOptionManager& options,
+    const std::string& camera_mode_option,
+    const std::vector<LegacyCameraModeFlag>& legacy_flags,
+    CameraMode* camera_mode);
 
 }  // namespace colmap
