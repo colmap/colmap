@@ -76,24 +76,18 @@ TEST(CameraParamBoundsBufferCostFunction, InteriorZeroAndBufferJacobians) {
 }
 
 TEST(CameraParamBoundsBufferCostFunction, ValidationThrowsOnInvalidInputs) {
-  EXPECT_THROW(
-      CameraParamBoundsBufferCostFunction::Create(0, {{0, 0.0, 1.0, 1.0}}),
-      std::exception);
-  EXPECT_THROW(CameraParamBoundsBufferCostFunction::Create(2, {}),
+  EXPECT_THROW(CameraParamBoundsBufferCostFunction(0, {{0, 0.0, 1.0, 1.0}}),
                std::exception);
-  EXPECT_THROW(
-      CameraParamBoundsBufferCostFunction::Create(2, {{-1, 0.0, 1.0, 1.0}}),
-      std::exception);
-  EXPECT_THROW(
-      CameraParamBoundsBufferCostFunction::Create(2, {{2, 0.0, 1.0, 1.0}}),
-      std::exception);
-  EXPECT_THROW(
-      CameraParamBoundsBufferCostFunction::Create(2, {{0, 2.0, 1.0, 1.0}}),
-      std::exception);
-  EXPECT_THROW(
-      CameraParamBoundsBufferCostFunction::Create(2, {{0, 0.0, 1.0, 0.0}}),
-      std::exception);
-  EXPECT_THROW(CameraParamBoundsBufferCostFunction::Create(
+  EXPECT_THROW(CameraParamBoundsBufferCostFunction(2, {}), std::exception);
+  EXPECT_THROW(CameraParamBoundsBufferCostFunction(2, {{-1, 0.0, 1.0, 1.0}}),
+               std::exception);
+  EXPECT_THROW(CameraParamBoundsBufferCostFunction(2, {{2, 0.0, 1.0, 1.0}}),
+               std::exception);
+  EXPECT_THROW(CameraParamBoundsBufferCostFunction(2, {{0, 2.0, 1.0, 1.0}}),
+               std::exception);
+  EXPECT_THROW(CameraParamBoundsBufferCostFunction(2, {{0, 0.0, 1.0, 0.0}}),
+               std::exception);
+  EXPECT_THROW(CameraParamBoundsBufferCostFunction(
                    2, {{0, 0.0, 1.0, std::numeric_limits<double>::infinity()}}),
                std::exception);
 }
@@ -118,7 +112,7 @@ TEST(CameraParamBoundsBufferCostFunction,
   constexpr double kBuf =
       CameraParamBoundsBufferCostFunction::kBufferFrac * (kHi - kLo);
   constexpr double kSlope = CameraParamBoundsBufferCostFunction::kWeight / kBuf;
-  problem.AddResidualBlock(CameraParamBoundsBufferCostFunction::Create(
+  problem.AddResidualBlock(CameraParamBoundsBufferCostFunction(
                                2,
                                {{0, kLo + kBuf, kHi - kBuf, kSlope},
                                 {1, kLo + kBuf, kHi - kBuf, kSlope}}),
