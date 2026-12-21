@@ -11,6 +11,7 @@ from pathlib import Path
 
 import py7zr
 import requests
+from evaluation import bonn_dynamic as bonn_dynamic_dataset
 from evaluation import package_eth3d_undistorted
 from evaluation import smerf as smerf_dataset
 from evaluation.eth3d import check_no_old_eth3d_folder
@@ -330,6 +331,55 @@ def download_smerf(data_path: Path, scenes: list[str] | None = None) -> None:
         archive_path.unlink()
 
 
+def download_bonn_dynamic(
+    data_path: Path,
+    categories: list[str] | None = None,
+    scenes: list[str] | None = None,
+) -> None:
+    """Downloads the Bonn Dynamic benchmark scenes."""
+    manifest = bonn_dynamic_dataset.load_manifest()
+    selected = [
+        entry
+        for entry in manifest["scenes"]
+        if (not categories or entry["category"] in categories)
+        and (not scenes or entry["scene"] in scenes)
+    ]
+    if not selected:
+        pycolmap.logging.warning("No Bonn Dynamic scenes matched the filters")
+        return
+
+    data_path.mkdir(parents=True, exist_ok=True)
+    release = manifest["release"]
+    base_url = (
+        f"https://github.com/{release['repository']}/releases/download/"
+        f"{release['tag']}"
+    )
+    checksums = json.loads(bonn_dynamic_dataset.CHECKSUMS_PATH.read_text())
+    for entry in selected:
+        category = entry["category"]
+        scene = entry["scene"]
+        filename = bonn_dynamic_dataset.archive_name(manifest, scene)
+        archive_path = data_path / filename
+        scene_dir = data_path / category / scene
+        if (
+            (scene_dir / "images").is_dir()
+            and (scene_dir / "poses.txt").is_file()
+            and (scene_dir / "scene.json").is_file()
+            and not archive_path.exists()
+        ):
+            pycolmap.logging.info(f"Skipping extracted Bonn Dynamic {scene}")
+            continue
+        expected = checksums.get(filename)
+        if expected is None:
+            raise RuntimeError(f"Missing release checksum for {filename}")
+        _download_verified_file(
+            f"{base_url}/{filename}", archive_path, expected
+        )
+        pycolmap.logging.info(f"Extracting Bonn Dynamic {filename}")
+        _extract_tar_safely(archive_path, data_path)
+        archive_path.unlink()
+
+
 DOWNLOADERS = {
     "eth3d-undistorted": download_eth3d_undistorted,
     "eth3d-undistorted-legacy": download_eth3d_undistorted_legacy,
@@ -338,6 +388,7 @@ DOWNLOADERS = {
     "imc2024": download_imc2024,
     "imc2025": download_imc2025,
     "blended-mvs": download_blended_mvs,
+    "bonn-dynamic": download_bonn_dynamic,
     "smerf": download_smerf,
     "tartanair-v2": download_tartanair_v2,
 }
@@ -392,6 +443,10 @@ def main() -> None:
             )
         elif dataset == "smerf":
             download_smerf(args.data_path / dataset, args.scenes)
+        elif dataset == "bonn-dynamic":
+            download_bonn_dynamic(
+                args.data_path / dataset, args.categories, args.scenes
+            )
         else:
             DOWNLOADERS[dataset](args.data_path / dataset)
 
