@@ -59,9 +59,8 @@ class CameraParamBoundsBufferCostFunction : public ceres::CostFunction {
                 double* residuals,
                 double** jacobians) const override {
     const double* x = parameters[0];
-    double* J =
-        (jacobians != nullptr && jacobians[0] != nullptr) ? jacobians[0]
-                                                          : nullptr;
+    double* J = (jacobians != nullptr && jacobians[0] != nullptr) ? jacobians[0]
+                                                                  : nullptr;
     if (J != nullptr) {
       std::fill(J, J + coords_.size() * num_params_, 0.0);
     }
@@ -86,8 +85,8 @@ class CameraParamBoundsBufferCostFunction : public ceres::CostFunction {
   }
 
  private:
-  int num_params_;
-  std::vector<Coord> coords_;
+  const int num_params_;
+  const std::vector<Coord> coords_;
 };
 
 }  // namespace colmap
