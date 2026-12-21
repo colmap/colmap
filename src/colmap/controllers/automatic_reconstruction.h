@@ -36,7 +36,8 @@ class AutomaticReconstructionController : public Thread {
     // The path to the mask folder which are used as input.
     std::filesystem::path mask_path;
 
-    // The path to the vocabulary tree for feature matching.
+    // The path to the vocabulary tree for feature matching. If empty, the
+    // default vocabulary tree for the feature type is used.
     std::filesystem::path vocab_tree_path;
 
     // The type of input data used to choose optimal mapper settings.
@@ -57,6 +58,12 @@ class AutomaticReconstructionController : public Thread {
 
     // Initial camera params for all images.
     std::string camera_params;
+
+    // Whether to refine the camera intrinsics during mapping. Disable to keep
+    // known intrinsics fixed, e.g., given by `camera_params` or written to
+    // the database before mapping. With the global mapper, this also skips
+    // view graph calibration.
+    bool refine_intrinsics = true;
 
     // Whether to perform feature extraction.
     bool extraction = true;

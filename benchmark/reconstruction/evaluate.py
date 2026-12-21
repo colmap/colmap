@@ -24,10 +24,11 @@ Example:
   # One binary across 5 seeds (run-to-run variance):
   python evaluate.py --colmap_path /path/colmap --num_seeds 5 \\
     --threads_per_scene 1 --overwrite_two_view_geometries \\
-    --data_path data --datasets eth3d --categories dslr --scenes meadow \\
+    --data_path data --datasets eth3d-undistorted --categories dslr \\
+    --scenes meadow \\
     --run_path runs --run_name variance-meadow
 
-  # Distorted ETH3D DSLR JPEGs (bare eth3d remains undistorted):
+  # Distorted ETH3D DSLR JPEGs:
   python evaluate.py --colmap_path /path/colmap \\
     --datasets eth3d-distorted --categories dslr \\
     --run_name eth3d-distorted
@@ -38,8 +39,19 @@ import json
 import pickle
 
 from evaluation.blended_mvs import DatasetBlendedMVS
-from evaluation.eth3d import DatasetETH3DDistorted, DatasetETH3DUndistorted
+from evaluation.eth3d import (
+    DatasetETH3DDistorted,
+    DatasetETH3DUndistorted,
+    DatasetETH3DUndistortedLegacy,
+)
 from evaluation.imc import DatasetIMC2023, DatasetIMC2024, DatasetIMC2025
+from evaluation.smerf import (
+    DatasetSMERFHigh,
+    DatasetSMERFLow,
+    DatasetSMERFMedium,
+    DatasetSMERFMinimal,
+)
+from evaluation.smerf import load_manifest as load_smerf_manifest
 from evaluation.tartanair import (
     DatasetTartanAirPerspective,
     DatasetTartanAirSpherical,
@@ -59,12 +71,17 @@ import pycolmap
 
 def _dataset_classes() -> dict[str, type[Dataset]]:
     return {
-        "eth3d": DatasetETH3DUndistorted,
+        "eth3d-undistorted": DatasetETH3DUndistorted,
+        "eth3d-undistorted-legacy": DatasetETH3DUndistortedLegacy,
         "eth3d-distorted": DatasetETH3DDistorted,
         "blended-mvs": DatasetBlendedMVS,
         "imc2023": DatasetIMC2023,
         "imc2024": DatasetIMC2024,
         "imc2025": DatasetIMC2025,
+        "smerf-high": DatasetSMERFHigh,
+        "smerf-medium": DatasetSMERFMedium,
+        "smerf-low": DatasetSMERFLow,
+        "smerf-minimal": DatasetSMERFMinimal,
         "tartanair-v2-perspective": DatasetTartanAirPerspective,
         "tartanair-v2-spherical": DatasetTartanAirSpherical,
     }
@@ -127,6 +144,8 @@ def run_once(args: argparse.Namespace) -> MetricsByDatasetByCatByScene | None:
         "uncalibrated": args.uncalibrated,
         "single_view_calibration": args.single_view_calibration,
     }
+    if any(name.startswith("smerf-") for name in metrics):
+        metadata["smerf_manifest_version"] = load_smerf_manifest()["version"]
     if any(name.startswith("tartanair-v2-") for name in metrics):
         metadata["tartanair_manifest_version"] = load_manifest()["version"]
     metadata_path.write_text(json.dumps(metadata, indent=2) + "\n")

@@ -52,13 +52,6 @@ option(ALL_SOURCE_TARGET "Whether to create a target for all source files (for V
 option(CASPAR_ENABLED "Whether to enable CASPAR-accelerated bundle adjustment" OFF)
 option(CASPAR_USE_DOUBLE "Use double precision in Caspar solver" OFF)
 
-if(CASPAR_ENABLED)
-    add_compile_definitions(CASPAR_ENABLED)
-    if(CASPAR_USE_DOUBLE)
-        add_compile_definitions(CASPAR_USE_DOUBLE)
-    endif()
-endif()
-
 # Disables default features, as we specify each required feature manually below.
 list(APPEND VCPKG_MANIFEST_FEATURES "core")
 
@@ -127,8 +120,73 @@ endif()
 # Dependency configuration
 ################################################################################
 
+# Enable C/CXX compiler caching before FetchContent dependencies (e.g., Boost)
+# are configured so their targets inherit the compiler launcher.
+if(CCACHE_ENABLED)
+    find_program(CCACHE ccache)
+    if(CCACHE)
+        message(STATUS "Enabling ccache support")
+        set(CMAKE_C_COMPILER_LAUNCHER ${CCACHE})
+        set(CMAKE_CXX_COMPILER_LAUNCHER ${CCACHE})
+    else()
+        message(STATUS "Disabling ccache support")
+    endif()
+else()
+    message(STATUS "Disabling ccache support")
+endif()
+
+# Enable sanitizer flags before FetchContent dependencies (e.g., Boost,
+# Abseil/Protobuf) so their ABI and ASan container-overflow annotations match
+# COLMAP targets.
+if(ASAN_ENABLED)
+    message(STATUS "Enabling ASan support")
+    if(IS_CLANG OR IS_GNU)
+        add_compile_options(-fsanitize=address -fno-omit-frame-pointer -fsanitize-address-use-after-scope)
+        add_link_options(-fsanitize=address)
+    else()
+        message(FATAL_ERROR "Unsupported compiler for ASan mode")
+    endif()
+endif()
+
+if(TSAN_ENABLED)
+    message(STATUS "Enabling TSan support")
+    if(IS_CLANG OR IS_GNU)
+        add_compile_options(-fsanitize=thread)
+        add_link_options(-fsanitize=thread)
+    else()
+        message(FATAL_ERROR "Unsupported compiler for TSan mode")
+    endif()
+endif()
+
+if(UBSAN_ENABLED)
+    message(STATUS "Enabling UBsan support")
+    if(IS_CLANG OR IS_GNU)
+        add_compile_options(-fsanitize=undefined)
+        add_link_options(-fsanitize=undefined)
+    else()
+        message(FATAL_ERROR "Unsupported compiler for UBsan mode")
+    endif()
+endif()
+
 set(COLMAP_FIND_QUIETLY FALSE)
 include(cmake/FindDependencies.cmake)
+
+set(CASPAR_CONFIG_ENABLED_DEFINE "/* #undef CASPAR_ENABLED */")
+set(CASPAR_CONFIG_USE_DOUBLE_DEFINE "/* #undef CASPAR_USE_DOUBLE */")
+if(CASPAR_ENABLED AND CUDA_ENABLED)
+    list(APPEND COLMAP_COMPILE_DEFINITIONS CASPAR_ENABLED)
+    set(CASPAR_CONFIG_ENABLED_DEFINE "#define CASPAR_ENABLED 1")
+    if(CASPAR_USE_DOUBLE)
+        list(APPEND COLMAP_COMPILE_DEFINITIONS CASPAR_USE_DOUBLE)
+        set(CASPAR_CONFIG_USE_DOUBLE_DEFINE "#define CASPAR_USE_DOUBLE 1")
+    endif()
+endif()
+
+configure_file(
+    src/colmap/util/caspar_config.h.in
+    include/colmap/util/caspar_config.h
+    @ONLY)
+include_directories("${CMAKE_CURRENT_BINARY_DIR}/include")
 
 ################################################################################
 # Compiler specific configuration
@@ -202,50 +260,8 @@ else()
     set(COLMAP_INTERPROCEDURAL_OPTIMIZATION FALSE)
 endif()
 
-if(ASAN_ENABLED)
-    message(STATUS "Enabling ASan support")
-    if(IS_CLANG OR IS_GNU)
-        add_compile_options(-fsanitize=address -fno-omit-frame-pointer -fsanitize-address-use-after-scope)
-        add_link_options(-fsanitize=address)
-    else()
-        message(FATAL_ERROR "Unsupported compiler for ASan mode")
-    endif()
-endif()
-
-if(TSAN_ENABLED)
-    message(STATUS "Enabling TSan support")
-    if(IS_CLANG OR IS_GNU)
-        add_compile_options(-fsanitize=thread)
-        add_link_options(-fsanitize=thread)
-    else()
-        message(FATAL_ERROR "Unsupported compiler for TSan mode")
-    endif()
-endif()
-
-if(UBSAN_ENABLED)
-    message(STATUS "Enabling UBsan support")
-    if(IS_CLANG OR IS_GNU)
-        add_compile_options(-fsanitize=undefined)
-        add_link_options(-fsanitize=undefined)
-    else()
-        message(FATAL_ERROR "Unsupported compiler for UBsan mode")
-    endif()
-endif()
-
-if(CCACHE_ENABLED)
-    find_program(CCACHE ccache)
-    if(CCACHE)
-        message(STATUS "Enabling ccache support")
-        set(CMAKE_C_COMPILER_LAUNCHER ${CCACHE})
-        set(CMAKE_CXX_COMPILER_LAUNCHER ${CCACHE})
-        if(CUDA_ENABLED)
-            set(CMAKE_CUDA_COMPILER_LAUNCHER ${CCACHE})
-        endif()
-    else()
-        message(STATUS "Disabling ccache support")
-    endif()
-else()
-    message(STATUS "Disabling ccache support")
+if(CCACHE_ENABLED AND CCACHE AND CUDA_ENABLED)
+    set(CMAKE_CUDA_COMPILER_LAUNCHER ${CCACHE})
 endif()
 
 if(PROFILING_ENABLED)
@@ -465,7 +481,7 @@ endif()
 if(FETCH_FAISS)
     list(APPEND COLMAP_EXPORT_LIBS faiss)
 endif()
-if(CASPAR_ENABLED)
+if(CASPAR_ENABLED AND CUDA_ENABLED)
     list(APPEND COLMAP_EXPORT_LIBS caspar_lib_core)
 endif()
 
@@ -476,12 +492,13 @@ target_include_directories(
     colmap
     INTERFACE
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
 
 install(
     TARGETS colmap ${COLMAP_EXPORT_LIBS}
     EXPORT colmap-targets
-    LIBRARY DESTINATION thirdparty/)
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 
 # Generate config and version.
 include(CMakePackageConfigHelpers)
@@ -506,6 +523,9 @@ install(
 
 # Install header files.
 install(
+    FILES "${CMAKE_CURRENT_BINARY_DIR}/include/colmap/util/caspar_config.h"
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/colmap/util)
+install(
     DIRECTORY src/colmap
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
     FILES_MATCHING PATTERN "*.h")
@@ -518,7 +538,7 @@ install(
 
 # Only ship the active Caspar precision tree (avoids bundling unused kernel
 # headers and the inactive precision when CASPAR_ENABLED is off).
-if(CASPAR_ENABLED)
+if(CASPAR_ENABLED AND CUDA_ENABLED)
     if(CASPAR_USE_DOUBLE)
         set(_caspar_install_precision "f64")
     else()

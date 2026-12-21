@@ -17,8 +17,14 @@ ccache --zero-stats
 
 # Setup vcpkg
 cd ${CURRDIR}
+$vcpkgCommit = (Get-Content -Raw vcpkg-configuration.json | ConvertFrom-Json).'default-registry'.baseline
+if (-not $vcpkgCommit) {
+    throw "Failed to read vcpkg baseline commit from vcpkg-configuration.json"
+}
+Write-Host "Checking out vcpkg baseline commit: $vcpkgCommit"
 git clone https://github.com/microsoft/vcpkg ${env:VCPKG_INSTALLATION_ROOT}
 cd ${env:VCPKG_INSTALLATION_ROOT}
+git checkout $vcpkgCommit
 ./bootstrap-vcpkg.bat
 
 cd ${CURRDIR}

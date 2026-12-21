@@ -153,10 +153,7 @@ bool Thread::CheckValidSetup() {
 }
 
 void Thread::RunFunc() {
-  Callback(STARTED_CALLBACK);
-  try {
-    Run();
-  } catch (...) {
+  const auto capture_error = [this]() {
     // Rethrown by Wait in the calling thread, instead of terminating.
     try {
       throw;
@@ -166,20 +163,36 @@ void Thread::RunFunc() {
       LOG(ERROR) << "Thread failed with an unknown exception.";
     }
     std::unique_lock<std::mutex> lock(mutex_);
-    error_ = std::current_exception();
+    if (!error_) {
+      error_ = std::current_exception();
+    }
     // Unblock CheckValidSetup if the thread failed before signaling its setup.
     if (!setup_) {
       setup_ = true;
       setup_valid_ = false;
       setup_condition_.notify_all();
     }
+  };
+  try {
+    Callback(STARTED_CALLBACK);
+    Run();
+  } catch (...) {
+    capture_error();
   }
   {
     std::unique_lock<std::mutex> lock(mutex_);
     finished_ = true;
     timer_.Pause();
   }
-  Callback(FINISHED_CALLBACK);
+  // Completion callbacks include UI cleanup. A failing earlier callback must
+  // not prevent those later callbacks from joining and releasing the thread.
+  for (const auto& callback : callbacks_.at(FINISHED_CALLBACK)) {
+    try {
+      callback();
+    } catch (...) {
+      capture_error();
+    }
+  }
 }
 
 ThreadPool::ThreadPool(const int num_threads)
@@ -212,13 +225,10 @@ void ThreadPool::Stop() {
       return;
     }
 
-    CheckFinishedTasks();
-
     stopped_ = true;
 
-    // Clear the queues.
+    // Cancel pending tasks while allowing active workers to finish.
     tasks_ = {};
-    finished_task_checkers_ = {};
   }
 
   task_condition_.notify_all();
@@ -228,6 +238,9 @@ void ThreadPool::Stop() {
   }
 
   finished_condition_.notify_all();
+
+  std::unique_lock<std::mutex> lock(mutex_);
+  CheckFinishedTasks();
 }
 
 void ThreadPool::Wait() {

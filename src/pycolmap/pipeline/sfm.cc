@@ -162,11 +162,15 @@ std::map<size_t, std::shared_ptr<Reconstruction>> HierarchicalMapping(
 void BundleAdjustment(
     const std::shared_ptr<Reconstruction>& reconstruction,
     const BundleAdjustmentOptions& options,
+    const std::optional<std::filesystem::path>& database_path,
     const std::shared_ptr<CancellationToken>& cancellation_token) {
   py::gil_scoped_release release;
   OptionManager option_manager;
   option_manager.bundle_adjustment =
       std::make_shared<BundleAdjustmentOptions>(options);
+  if (database_path.has_value()) {
+    *option_manager.database_path = *database_path;
+  }
   PyInterruptChecker interrupt_checker(cancellation_token);
   BundleAdjustmentController controller(option_manager, reconstruction);
   controller.SetCheckIfStoppedFunc(interrupt_checker.Callback());
@@ -202,6 +206,9 @@ void BindSfM(py::module& m) {
                            &Opts::max_focal_length_ratio)
             .def_readwrite("max_calibration_error",
                            &Opts::max_calibration_error)
+            .def_readwrite("min_num_inliers", &Opts::min_num_inliers)
+            .def_readwrite("warmup_loss_function_scale",
+                           &Opts::warmup_loss_function_scale)
             .def_readwrite("loss_function_scale", &Opts::loss_function_scale)
             .def_readwrite("relpose_max_error", &Opts::relpose_max_error)
             .def_readwrite("relpose_min_num_inliers",
@@ -276,6 +283,7 @@ void BindSfM(py::module& m) {
         "reconstruction"_a,
         py::arg_v(
             "options", BundleAdjustmentOptions(), "BundleAdjustmentOptions()"),
+        "database_path"_a = py::none(),
         "cancellation_token"_a = py::none(),
         "Jointly refine 3D points and camera poses");
 }

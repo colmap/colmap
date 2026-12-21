@@ -44,8 +44,7 @@ class ObservationManager {
   // Add image stats for streaming/online SfM, so that the image can be
   // registered and triangulated without rebuilding the ObservationManager.
   // The image must already be added to the Reconstruction and
-  // CorrespondenceGraph. Note: O(N) per call in the number of existing
-  // images for image pair stats update.
+  // CorrespondenceGraph. Updates statistics along its graph edges.
   void AddImage(image_t image_id);
 
   // Add new 3D object, and return its unique ID.
@@ -220,6 +219,7 @@ class ObservationManager {
   // is safe and faster.
   FlatHashMap<image_pair_t, ImagePairStat> image_pair_stats_;
   FlatHashMap<image_t, ImageStat> image_stats_;
+  FlatHashSet<frame_t> reg_frame_ids_;
 };
 
 std::ostream& operator<<(std::ostream& stream,
