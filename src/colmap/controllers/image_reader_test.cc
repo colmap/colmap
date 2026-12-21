@@ -269,6 +269,46 @@ TEST(ImageReaderTest, SingleCameraPerFolder) {
   EXPECT_EQ(database->NumCameras(), 2);
 }
 
+TEST(ImageReaderTest, ExistingCameraIdAfterPreassignedImage) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  ImageReaderOptions options;
+  options.image_path = CreateTestDir();
+  const Bitmap bitmap(20, 30, true);
+  ASSERT_TRUE(bitmap.Write(options.image_path / "assigned.png"));
+  ASSERT_TRUE(bitmap.Write(options.image_path / "new.png"));
+
+  auto add_camera = [&](double focal_length) {
+    const camera_t id = database->WriteCamera(Camera::CreateFromModelName(
+        kInvalidCameraId, "SIMPLE_PINHOLE", focal_length, 20, 30));
+    Rig rig;
+    rig.AddRefSensor(sensor_t(SensorType::CAMERA, id));
+    database->WriteRig(rig);
+    return id;
+  };
+  options.existing_camera_id = add_camera(50);
+  const camera_t assigned_id = add_camera(35);
+  Image assigned;
+  assigned.SetName("assigned.png");
+  assigned.SetCameraId(assigned_id);
+  database->WriteImage(assigned);
+
+  ImageReader reader(options, database.get());
+  Rig rig;
+  Camera camera;
+  Image image;
+  PosePrior prior;
+  Bitmap pixels;
+  ASSERT_EQ(reader.Next(&rig, &camera, &image, &prior, &pixels, nullptr),
+            ImageReader::Status::SUCCESS);
+  EXPECT_EQ(camera.camera_id, assigned_id);
+  image = Image();
+  ASSERT_EQ(reader.Next(&rig, &camera, &image, &prior, &pixels, nullptr),
+            ImageReader::Status::SUCCESS);
+  EXPECT_EQ(image.CameraId(), static_cast<camera_t>(options.existing_camera_id));
+  EXPECT_EQ(camera.FocalLength(), 50);
+  EXPECT_EQ(rig.RefSensorId(), camera.SensorId());
+}
+
 TEST(ImageReaderTest, SingleCameraPerImage) {
   auto database = Database::Open(kInMemorySqliteDatabasePath);
   const auto test_dir = CreateTestDir();
