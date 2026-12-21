@@ -8,6 +8,8 @@
 #include "colmap/util/eigen_matchers.h"
 #include "colmap/util/testing.h"
 
+#include <fstream>
+
 #include <Eigen/Core>
 #include <gtest/gtest.h>
 
@@ -142,6 +144,32 @@ TEST(Sim3d, ToFromFile) {
   EXPECT_EQ(written.scale(), read.scale());
   EXPECT_EQ(written.rotation().coeffs(), read.rotation().coeffs());
   EXPECT_EQ(written.translation(), read.translation());
+}
+
+TEST(Sim3d, FromLegacyMatrixFile) {
+  const auto dir = CreateTestDir();
+  const auto compact_path = dir / "compact.txt";
+  const auto matrix_path = dir / "matrix.txt";
+  std::ofstream(compact_path) << "2 0.5 0.5 0.5 0.5 1 -2 3\n";
+  const Sim3d compact = Sim3d::FromFile(compact_path);
+
+  for (const char* last_row : {"", "0 0 0 1\n"}) {
+    std::ofstream(matrix_path) << "0 0 2 1\n2 0 0 -2\n0 2 0 3\n" << last_row;
+    const Sim3d matrix = Sim3d::FromFile(matrix_path);
+    EXPECT_THAT(matrix.ToMatrix(), EigenMatrixNear(compact.ToMatrix(), 1e-12));
+    EXPECT_THAT(matrix * Eigen::Vector3d(1, 2, 3),
+                EigenMatrixNear(Eigen::Vector3d(7, 0, 7), 1e-12));
+  }
+}
+
+TEST(Sim3d, FromFileRejectsInvalidFormat) {
+  const auto path = CreateTestDir() / "transform.txt";
+  for (const char* contents : {"1 1 0 0 0 0 0 0 2",
+                               "1 1 0 0 0 0 0 0 invalid",
+                               "1 0 0 0\n0 1 0 0\n0 0 1 0\n0 0 1 0"}) {
+    std::ofstream(path) << contents;
+    EXPECT_ANY_THROW(Sim3d::FromFile(path)) << contents;
+  }
 }
 
 }  // namespace
