@@ -7,7 +7,11 @@ import numpy as np
 import pycolmap
 
 from ..utils import Dataset, SceneInfo
-from .depth_covisibility import covisibility_is_current, write_covisibility
+from .depth_covisibility import (
+    compute_depth_scene_depth,
+    covisibility_is_current,
+    write_covisibility,
+)
 
 # Precomputed TartanAir panoramas have a -90 degree longitude shift: panorama
 # +X is NED forward, +Y is down, and +Z is left.
@@ -76,6 +80,21 @@ class DatasetTartanAir(Dataset):
                     if self.render_type == "perspective_overlapping"
                     else "sparse"
                 )
+                scene_depth = metadata.get("scene_depth")
+                if scene_depth is None:
+                    depth_dir = scene_path / "depth"
+                    depth_scale = float(
+                        metadata.get("depth_processing", {}).get("scale", 8.0)
+                    )
+                    depth_paths = [
+                        depth_dir / frame["depth_name"]
+                        for frame in metadata["frames"]
+                        if "depth_name" in frame
+                        and (depth_dir / frame["depth_name"]).is_file()
+                    ]
+                    scene_depth = compute_depth_scene_depth(
+                        depth_paths, depth_scale
+                    )
                 scene_infos.append(
                     SceneInfo(
                         dataset=self.dataset_name,
@@ -91,6 +110,7 @@ class DatasetTartanAir(Dataset):
                         reconstruction_subdir=reconstruction_subdir,
                         covisibility_path=scene_path / "covisibility.npz",
                         covisibility_min_shared_points=1,
+                        scene_depth=scene_depth,
                     )
                 )
         return scene_infos

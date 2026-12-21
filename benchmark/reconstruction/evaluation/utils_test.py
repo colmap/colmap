@@ -22,9 +22,15 @@ from .utils import (
     compute_abs_errors,
     compute_auc,
     compute_avg_metrics,
+    compute_direction_scored_ratio,
     compute_grouped_abs_errors,
     compute_grouped_rel_errors,
+    compute_min_baseline,
     compute_recall,
+    compute_rel_pose_error,
+    compute_scene_depth,
+    compute_scene_errors,
+    create_result_table,
     diff_metrics,
     filter_smallest_scenes_per_category,
     get_scores,
@@ -1522,3 +1528,182 @@ class TestComputeGroupedAbsErrors:
         # Remaining cluster 1 credited by sub_model_1.
         for name in names[two_thirds:]:
             np.testing.assert_allclose(error_by_name[name], 0.0, atol=1e-10)
+
+
+class TestParallaxGuard:
+    def test_compute_scene_depth_is_scale_equivariant(self) -> None:
+        options = pycolmap.SyntheticDatasetOptions()
+        options.num_rigs = 1
+        options.num_cameras_per_rig = 1
+        options.num_frames_per_rig = 5
+        options.num_points3D = 50
+        gt = pycolmap.synthesize_dataset(options)
+        depth_1 = compute_scene_depth(gt)
+        assert depth_1 is not None and depth_1 > 0.0
+
+        scaled = copy.deepcopy(gt)
+        scale = 3.5
+        scaled.transform(
+            pycolmap.Sim3d(
+                scale,
+                pycolmap.Rotation3d(np.array([0, 0, 0, 1])),
+                np.array([0.0, 0.0, 0.0]),
+            )
+        )
+        depth_s = compute_scene_depth(scaled)
+        assert depth_s is not None
+        np.testing.assert_allclose(depth_s, depth_1 * scale, rtol=1e-6)
+
+        # Pose-only reconstruction (no 3D points) returns None.
+        assert compute_scene_depth(create_test_reconstruction()) is None
+
+    def test_compute_min_baseline_combines_accuracy_and_parallax(self) -> None:
+        # Parallax guard larger than position_accuracy_gt:
+        expected = 10.0 * np.tan(np.deg2rad(0.5))
+        np.testing.assert_allclose(
+            compute_min_baseline(0.005, 10.0, 0.5), expected
+        )
+        # Position accuracy larger than parallax guard:
+        assert compute_min_baseline(0.5, 2.0, 0.5) == 0.5
+        # Disabled parallax guard (0 deg) or missing depth:
+        assert compute_min_baseline(0.02, 10.0, 0.0) == 0.02
+        assert compute_min_baseline(0.02, None, 0.5) == 0.02
+
+    def test_compute_rel_pose_error_finiteness_guard(self) -> None:
+        gt = pycolmap.Rigid3d(
+            pycolmap.Rotation3d(), np.array([0.001, 0.0, 0.0])
+        )
+        est_ok = pycolmap.Rigid3d(
+            pycolmap.Rotation3d(), np.array([-0.001, 0.0, 0.0])
+        )
+        dt_ok, dR_ok = compute_rel_pose_error(est_ok, gt, 0.01)
+        assert dt_ok == 0.0
+        assert dR_ok == 0.0
+
+        est_nan = pycolmap.Rigid3d(
+            pycolmap.Rotation3d(), np.array([np.nan, 0.0, 0.0])
+        )
+        dt_nan, _ = compute_rel_pose_error(est_nan, gt, 0.01)
+        assert dt_nan == 180.0
+
+    def test_compute_scene_errors_parallax_guard_is_scale_invariant(
+        self, tmp_path: Path
+    ) -> None:
+        gt = pycolmap.Reconstruction()
+        cam = pycolmap.Camera(
+            camera_id=1,
+            model="PINHOLE",
+            width=640,
+            height=480,
+            params=[500.0, 500.0, 320.0, 240.0],
+        )
+        gt.add_camera_with_trivial_rig(cam)
+        # Two cameras 0.05 units apart, depth 10 units -> ~0.29 deg parallax.
+        gt.add_image_with_trivial_frame(
+            pycolmap.Image(name="a.png", camera_id=1, image_id=1),
+            pycolmap.Rigid3d(),
+        )
+        gt.add_image_with_trivial_frame(
+            pycolmap.Image(name="b.png", camera_id=1, image_id=2),
+            pycolmap.Rigid3d(
+                pycolmap.Rotation3d(), np.array([-0.05, 0.0, 0.0])
+            ),
+        )
+        # Estimate has exact rotation but reversed translation (180 deg dt).
+        est = pycolmap.Reconstruction()
+        est.add_camera_with_trivial_rig(cam)
+        est.add_image_with_trivial_frame(
+            pycolmap.Image(name="a.png", camera_id=1, image_id=1),
+            pycolmap.Rigid3d(),
+        )
+        est.add_image_with_trivial_frame(
+            pycolmap.Image(name="b.png", camera_id=1, image_id=2),
+            pycolmap.Rigid3d(pycolmap.Rotation3d(), np.array([0.05, 0.0, 0.0])),
+        )
+
+        info = SceneInfo(
+            dataset="d",
+            category="c",
+            scene="s",
+            num_images=2,
+            workspace_path=tmp_path,
+            image_path=tmp_path,
+            sparse_gt_path=tmp_path,
+            has_camera_priors=False,
+            colmap_extra_args=[],
+            scene_depth=10.0,
+        )
+        # With min_parallax_deg=0.5 (guard=0.087 > 0.05), pair is rotation-only.
+        args_guarded = argparse.Namespace(
+            error_type="relative_auc", min_parallax_deg=0.5
+        )
+        errs_guarded = compute_scene_errors(
+            args_guarded, info, [est], gt, position_accuracy_gt=0.0
+        )
+        np.testing.assert_allclose(errs_guarded, [0.0, 0.0], atol=1e-9)
+
+        # With min_parallax_deg=0.0, reversed translation scores 180 deg.
+        args_raw = argparse.Namespace(
+            error_type="relative_auc", min_parallax_deg=0.0
+        )
+        errs_raw = compute_scene_errors(
+            args_raw, info, [est], gt, position_accuracy_gt=0.0
+        )
+        np.testing.assert_allclose(errs_raw, [180.0, 180.0], atol=1e-6)
+
+        # direction_scored reflects guarded vs unguarded pairs cleanly.
+        ratio_guarded, n_pairs = compute_direction_scored_ratio(
+            gt, {"a.png": 0, "b.png": 0}, compute_min_baseline(0.0, 10.0, 0.5)
+        )
+        assert n_pairs == 2
+        assert ratio_guarded == 0.0
+
+    def test_aggregate_and_table_include_direction_scored(self) -> None:
+        thresholds = np.array([1.0, 5.0])
+        m1 = Metrics(
+            aucs=np.array([50.0, 80.0]),
+            recalls=np.array([50.0, 80.0]),
+            error_thresholds=thresholds,
+            error_type="relative_auc",
+            num_images=4,
+            num_reg_images=4,
+            num_components=1,
+            largest_component=4,
+            errors=np.array([0.5, 2.0]),
+            position_accuracy_gt=0.02,
+            direction_scored=0.5,
+            num_gt_pairs=10,
+        )
+        m2 = Metrics(
+            aucs=np.array([90.0, 100.0]),
+            recalls=np.array([90.0, 100.0]),
+            error_thresholds=thresholds,
+            error_type="relative_auc",
+            num_images=6,
+            num_reg_images=6,
+            num_components=1,
+            largest_component=6,
+            errors=np.array([0.2, 0.4]),
+            position_accuracy_gt=0.02,
+            direction_scored=1.0,
+            num_gt_pairs=30,
+        )
+        agg = aggregate_scene_metrics(
+            [("s1", m1), ("s2", m2)],
+            error_thresholds=thresholds,
+            error_type="relative_auc",
+        )
+        np.testing.assert_allclose(agg["__avg__"].direction_scored, 0.75)
+        # Pair-weighted: (0.5*10 + 1.0*30) / 40 = 0.875
+        np.testing.assert_allclose(agg["__all__"].direction_scored, 0.875)
+        # Relative AUC uses min_error=0.0 (not meter-valued 0.02).
+        expected_auc = compute_auc(
+            np.array([0.5, 2.0, 0.2, 0.4]), thresholds, min_error=0.0
+        )
+        np.testing.assert_allclose(agg["__all__"].aucs, expected_auc)
+
+        table = create_result_table(
+            {"ds": {"cat": {"s1": m1, "s2": m2, **agg}}}
+        )
+        assert "dir%" in table
+        assert "87.5" in table

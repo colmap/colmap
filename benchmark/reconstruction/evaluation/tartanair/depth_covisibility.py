@@ -130,6 +130,33 @@ def covisibility_is_current(path: Path, image_names: list[str]) -> bool:
         return False
 
 
+def compute_depth_scene_depth(
+    depth_paths: list[Path],
+    depth_scale: float,
+    *,
+    max_depth: float = 200.0,
+    max_frames: int = 32,
+) -> float | None:
+    """Median across sampled frames of each frame's median valid depth."""
+    from PIL import Image
+
+    if not depth_paths or depth_scale <= 0:
+        return None
+    indices = np.linspace(
+        0, len(depth_paths) - 1, min(max_frames, len(depth_paths)), dtype=int
+    )
+    frame_medians: list[float] = []
+    for idx in sorted(set(indices.tolist())):
+        raw = np.asarray(Image.open(depth_paths[idx]), dtype=np.uint16)
+        depths = raw.astype(np.float64) / depth_scale
+        valid = depths[(depths > 0.0) & (depths < max_depth)]
+        if valid.size:
+            frame_medians.append(float(np.median(valid)))
+    if not frame_medians:
+        return None
+    return float(np.median(frame_medians))
+
+
 def write_covisibility(
     output_path: Path,
     depth_paths: list[Path],

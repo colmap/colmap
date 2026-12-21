@@ -9,6 +9,7 @@ import datetime
 import functools
 import hashlib
 import itertools
+import math
 import multiprocessing
 import pickle
 import platform
@@ -126,6 +127,10 @@ class SceneInfo:
     image_name_to_component: dict[str, int] = dataclasses.field(
         default_factory=dict
     )
+    # Optional GT scene depth d_scene in GT pose units for the scale-free
+    # parallax guard (baseline < d_scene * tan(min_parallax_deg)). When None,
+    # compute_scene_depth() derives it from sparse_gt's triangulated 3D points.
+    scene_depth: float | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -142,6 +147,11 @@ class SceneResult:
     num_components: int
     # Number of images in the largest component.
     largest_component: int
+    # Share of GT pairs whose translation direction was scored (relative
+    # metrics only; NaN for absolute metrics or when no GT pairs exist).
+    direction_scored: float = float("nan")
+    # Number of ordered GT pairs (weights direction_scored in pooled __all__).
+    num_gt_pairs: int = 0
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -166,9 +176,14 @@ class Metrics:
     errors: npt.NDArray[np.floating] = dataclasses.field(
         default_factory=lambda: np.array([])
     )
-    # Ground-truth position accuracy (used as min_error when computing AUC).
+    # Ground-truth position accuracy (used as min_error for absolute AUC).
     # Carried so cross-dataset aggregations can pick a sensible value.
     position_accuracy_gt: float = 0.0
+    # Share of GT pairs whose translation direction was scored (relative
+    # metrics only; NaN for absolute metrics or legacy reports).
+    direction_scored: float = float("nan")
+    # Number of ordered GT pairs (weights direction_scored in pooled __all__).
+    num_gt_pairs: int = 0
 
 
 MetricsByScene = dict[str, Metrics]
@@ -561,7 +576,17 @@ def parse_args(description: str | None = None) -> argparse.Namespace:
         default=[0.02, 0.05, 0.2, 0.5],
         help="Evaluation thresholds in meters.",
     )
+    parser.add_argument(
+        "--min_parallax_deg",
+        type=float,
+        default=0.5,
+        help="Minimum GT parallax angle in degrees (baseline / scene_depth) "
+        "below which a pair is scored on rotation only (dt=0). Set to 0 to "
+        "disable the parallax guard and use only dataset.position_accuracy_gt.",
+    )
     args = parser.parse_args()
+    if args.min_parallax_deg < 0:
+        parser.error("--min_parallax_deg must be non-negative")
     args.colmap_path = Path(args.colmap_path).resolve()
     # Child processes run inside each scene's workspace, not the caller's cwd.
     args.data_path = args.data_path.resolve()
@@ -1114,6 +1139,28 @@ def process_scene(
         position_accuracy_gt=position_accuracy_gt,
     )
 
+    direction_scored = float("nan")
+    num_gt_pairs = 0
+    if args.error_type.startswith("relative"):
+        image_name_to_component = scene_info.image_name_to_component or {
+            image.name: 0 for image in sparse_gt.images.values()
+        }
+        scene_depth = (
+            scene_info.scene_depth
+            if scene_info.scene_depth is not None
+            else compute_scene_depth(sparse_gt)
+        )
+        min_baseline = compute_min_baseline(
+            position_accuracy_gt=position_accuracy_gt,
+            scene_depth=scene_depth,
+            min_parallax_deg=getattr(args, "min_parallax_deg", 0.5),
+        )
+        direction_scored, num_gt_pairs = compute_direction_scored_ratio(
+            sparse_gt=sparse_gt,
+            image_name_to_component=image_name_to_component,
+            min_proj_center_dist=min_baseline,
+        )
+
     tracker.set("finished")
     return SceneResult(
         scene_info=scene_info,
@@ -1122,6 +1169,8 @@ def process_scene(
         num_reg_images=num_reg_images,
         num_components=num_components,
         largest_component=largest_component,
+        direction_scored=direction_scored,
+        num_gt_pairs=num_gt_pairs,
     )
 
 
@@ -1240,13 +1289,16 @@ def process_scenes(
         if manager is not None:
             manager.shutdown()
 
+    auc_min_error = (
+        0.0 if args.error_type.startswith("relative") else position_accuracy_gt
+    )
     metrics: MetricsByCatByScene = collections.defaultdict(dict)
     for result in results:
         metrics[result.scene_info.category][result.scene_info.scene] = Metrics(
             aucs=compute_auc(
                 result.errors,
                 error_thresholds,
-                min_error=position_accuracy_gt,
+                min_error=auc_min_error,
             ),
             recalls=compute_recall(result.errors, error_thresholds),
             error_thresholds=error_thresholds,
@@ -1257,6 +1309,8 @@ def process_scenes(
             largest_component=result.largest_component,
             errors=np.asarray(result.errors),
             position_accuracy_gt=position_accuracy_gt,
+            direction_scored=result.direction_scored,
+            num_gt_pairs=result.num_gt_pairs,
         )
 
     for category in metrics:
@@ -1297,7 +1351,28 @@ def aggregate_scene_metrics(
     sum_num_components = sum(m.num_components for m in real)
     sum_largest_component = sum(m.largest_component for m in real)
     min_pos_acc = min(m.position_accuracy_gt for m in real)
+    auc_min_error = 0.0 if error_type.startswith("relative") else min_pos_acc
     pooled_errors = np.concatenate([m.errors for m in real])
+
+    finite_dirs = [
+        m.direction_scored for m in real if math.isfinite(m.direction_scored)
+    ]
+    avg_dir = float(np.mean(finite_dirs)) if finite_dirs else float("nan")
+    total_gt_pairs = sum(
+        m.num_gt_pairs
+        for m in real
+        if math.isfinite(m.direction_scored) and m.num_gt_pairs > 0
+    )
+    pooled_dir = (
+        sum(
+            m.direction_scored * m.num_gt_pairs
+            for m in real
+            if math.isfinite(m.direction_scored) and m.num_gt_pairs > 0
+        )
+        / total_gt_pairs
+        if total_gt_pairs > 0
+        else float("nan")
+    )
 
     summary = {
         "__avg__": Metrics(
@@ -1310,12 +1385,16 @@ def aggregate_scene_metrics(
             num_components=int(round(sum_num_components / n)),
             largest_component=int(round(sum_largest_component / n)),
             position_accuracy_gt=min_pos_acc,
+            direction_scored=avg_dir,
+            num_gt_pairs=int(round(total_gt_pairs / n))
+            if total_gt_pairs > 0
+            else 0,
         ),
     }
     if pooled_errors.size:
         summary["__all__"] = Metrics(
             aucs=compute_auc(
-                pooled_errors, error_thresholds, min_error=min_pos_acc
+                pooled_errors, error_thresholds, min_error=auc_min_error
             ),
             recalls=compute_recall(pooled_errors, error_thresholds),
             error_thresholds=error_thresholds,
@@ -1326,6 +1405,8 @@ def aggregate_scene_metrics(
             largest_component=sum_largest_component,
             errors=pooled_errors,
             position_accuracy_gt=min_pos_acc,
+            direction_scored=pooled_dir,
+            num_gt_pairs=total_gt_pairs,
         )
     return summary
 
@@ -1348,6 +1429,107 @@ def get_scores(error_type: str, metrics: Metrics) -> npt.NDArray[np.floating]:
         raise ValueError(f"Invalid error type: {error_type}")
 
 
+def compute_scene_depth(
+    sparse_gt: pycolmap.Reconstruction,
+) -> float | None:
+    """Compute scene depth d_scene from GT 3D point observations.
+
+    Returns the median across GT images of each image's median positive
+    camera-frame depth (in GT pose units), or None when sparse_gt has no
+    triangulated 3D points.
+    """
+    if sparse_gt.num_points3D() == 0:
+        return None
+    points3d = sparse_gt.points3D
+    per_image_medians: list[float] = []
+    for image in sparse_gt.images.values():
+        if not image.has_pose:
+            continue
+        cam_from_world = image.cam_from_world()
+        rot = cam_from_world.rotation.matrix()
+        trans_z = float(cam_from_world.translation[2])
+        rot_z = rot[2]
+        xyzs = [
+            points3d[p2d.point3D_id].xyz
+            for p2d in image.points2D
+            if p2d.has_point3D() and p2d.point3D_id in points3d
+        ]
+        if not xyzs:
+            continue
+        depths = np.asarray(xyzs, dtype=np.float64) @ rot_z + trans_z
+        valid = depths[np.isfinite(depths) & (depths > 0.0)]
+        if valid.size:
+            per_image_medians.append(float(np.median(valid)))
+    if not per_image_medians:
+        return None
+    return float(np.median(per_image_medians))
+
+
+def compute_min_baseline(
+    position_accuracy_gt: float,
+    scene_depth: float | None,
+    min_parallax_deg: float,
+) -> float:
+    """Minimum GT baseline below which translation direction is skipped.
+
+    Combines the physical GT position-accuracy floor with the scale-free
+    parallax guard ``d_scene * tan(min_parallax_deg)``.
+    """
+    min_baseline = max(0.0, float(position_accuracy_gt))
+    if (
+        scene_depth is not None
+        and math.isfinite(scene_depth)
+        and scene_depth > 0.0
+        and min_parallax_deg > 0.0
+    ):
+        parallax_guard = scene_depth * math.tan(math.radians(min_parallax_deg))
+        min_baseline = max(min_baseline, parallax_guard)
+    return min_baseline
+
+
+def compute_direction_scored_ratio(
+    sparse_gt: pycolmap.Reconstruction,
+    image_name_to_component: dict[str, int],
+    min_proj_center_dist: float,
+) -> tuple[float, int]:
+    """Fraction of ordered GT pairs with baseline >= min_proj_center_dist."""
+    gt_centers = {
+        image.name: image.projection_center()
+        for image in sparse_gt.images.values()
+        if image.has_pose
+    }
+    names_by_component: dict[int, list[str]] = collections.defaultdict(list)
+    for name, component in image_name_to_component.items():
+        if component == OUTLIER_COMPONENT_ID or name not in gt_centers:
+            continue
+        names_by_component[component].append(name)
+
+    total_pairs = 0
+    scored_pairs = 0
+    threshold_sq = min_proj_center_dist * min_proj_center_dist
+    for group_names in names_by_component.values():
+        m = len(group_names)
+        if m < 2:
+            continue
+        centers = np.asarray(
+            [gt_centers[name] for name in group_names], dtype=np.float64
+        )
+        diff = centers[:, np.newaxis, :] - centers[np.newaxis, :, :]
+        dist_sq = np.einsum("ijk,ijk->ij", diff, diff)
+        iu, ju = np.triu_indices(m, k=1)
+        pair_dist_sq = dist_sq[iu, ju]
+        n_unordered = len(pair_dist_sq)
+        total_pairs += 2 * n_unordered
+        if min_proj_center_dist <= 0.0:
+            scored_pairs += 2 * int(np.sum(pair_dist_sq > 0.0))
+        else:
+            scored_pairs += 2 * int(np.sum(pair_dist_sq >= threshold_sq))
+
+    if total_pairs == 0:
+        return float("nan"), 0
+    return scored_pairs / total_pairs, total_pairs
+
+
 def compute_rel_pose_error(
     tgt_from_src_est: pycolmap.Rigid3d,
     tgt_from_src_gt: pycolmap.Rigid3d,
@@ -1358,15 +1540,23 @@ def compute_rel_pose_error(
     dR is the geodesic rotation error and dt is the angular distance between
     the relative translation directions. If the GT baseline is shorter than
     min_proj_center_dist, the translation direction is unstable and dt is set
-    to zero, so only the rotation error is measured.
+    to zero (when the estimated translation is finite), so only rotation error
+    is measured.
     """
     estimated_from_gt = tgt_from_src_est.inverse() * tgt_from_src_gt
 
-    if np.linalg.norm(tgt_from_src_gt.translation) < min_proj_center_dist:
-        # If the cameras almost coincide, then the angular direction distance
-        # is unstable, because a small position change can cause a large
-        # rotational error. In this case, we only measure rotational error.
-        dt = 0.0
+    gt_baseline = float(np.linalg.norm(tgt_from_src_gt.translation))
+    if gt_baseline == 0.0 or gt_baseline < min_proj_center_dist:
+        # If the cameras almost coincide (or fall below the parallax guard),
+        # the angular direction distance is unstable, because a small position
+        # change can cause a large directional error. In this case, we only
+        # measure rotational error as long as the estimated translation is
+        # finite.
+        dt = (
+            0.0
+            if bool(np.all(np.isfinite(tgt_from_src_est.translation)))
+            else 180.0
+        )
     else:
         dt = vec_angular_dist_deg(
             tgt_from_src_est.translation, tgt_from_src_gt.translation
@@ -1396,11 +1586,21 @@ def compute_scene_errors(
         image.name: 0 for image in sparse_gt.images.values()
     }
     if args.error_type.startswith("relative"):
+        scene_depth = (
+            scene_info.scene_depth
+            if scene_info.scene_depth is not None
+            else compute_scene_depth(sparse_gt)
+        )
+        min_baseline = compute_min_baseline(
+            position_accuracy_gt=position_accuracy_gt,
+            scene_depth=scene_depth,
+            min_parallax_deg=getattr(args, "min_parallax_deg", 0.5),
+        )
         return compute_grouped_rel_errors(
             sparse_gt=sparse_gt,
             sub_models=sub_models,
             image_name_to_component=image_name_to_component,
-            min_proj_center_dist=position_accuracy_gt,
+            min_proj_center_dist=min_baseline,
         )
     elif args.error_type.startswith("absolute"):
         return compute_grouped_abs_errors(
@@ -1800,17 +2000,34 @@ def create_result_table(
             for s in c
         ),
     )
+    show_dir = is_relative and any(
+        math.isfinite(m.direction_scored)
+        for d in dataset_metrics.values()
+        for c in d.values()
+        for m in c.values()
+    )
     size_aucs = max(len(label) + 2, len(thresholds) * 7 - 1)
     size_imgs = 12
     size_comps = 12
-    size_sep = size_scenes + size_aucs + size_imgs + size_comps + 3
+    size_dir = 6
+    size_sep = (
+        size_scenes
+        + size_aucs
+        + size_imgs
+        + size_comps
+        + 3
+        + (size_dir + 1 if show_dir else 0)
+    )
     header = (
         f"{column:=^{size_scenes}} {label:=^{size_aucs}} "
         f"{'images':=^{size_imgs}} {'components':=^{size_comps}}"
+        + (f" {'dir%':=^{size_dir}}" if show_dir else "")
     )
     header += "\n" + " " * (size_scenes + 1)
     header += " ".join(f"{str(t).rstrip('.'):^6}" for t in thresholds)
-    header += "    reg   all  num largest"
+    header += "    reg   all  num largest" + (
+        f" {'scored':>{size_dir}}" if show_dir else ""
+    )
     text = [header]
 
     def render_block(
@@ -1847,6 +2064,11 @@ def create_result_table(
             row += f"{metrics.num_images:6d}"
             row += f" {metrics.num_components:4d}"
             row += f"{metrics.largest_component:8d}"
+            if show_dir:
+                if math.isfinite(metrics.direction_scored):
+                    row += f" {100.0 * metrics.direction_scored:6.1f}"
+                else:
+                    row += f" {'n/a':>{size_dir}}"
             text.append(row)
 
     overall_scene_metrics: list[tuple[str, Metrics]] = []
