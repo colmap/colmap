@@ -110,7 +110,10 @@ void ExtractionWidget::RunExtraction() {
   auto extractor = CreateFeatureExtractorController(
       *options_->database_path, reader_options, *options_->feature_extraction);
   thread_control_widget_->StartThread(
-      "Extracting...", true, std::move(extractor));
+      "Extracting...",
+      true,
+      std::move(extractor),
+      tr("Feature extraction finished. Check COLMAP for results."));
 }
 
 SIFTExtractionWidget::SIFTExtractionWidget(QWidget* parent,

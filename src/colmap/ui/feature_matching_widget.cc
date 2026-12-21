@@ -216,7 +216,11 @@ void FeatureMatchingTab::WriteOptions() {
 }
 
 void FeatureMatchingTab::RunMatcher(std::unique_ptr<Thread> matcher) {
-  thread_control_widget_->StartThread("Matching...", true, std::move(matcher));
+  thread_control_widget_->StartThread(
+      "Matching...",
+      true,
+      std::move(matcher),
+      tr("Feature matching finished. Check COLMAP for results."));
 }
 
 // An empty path is valid: the matcher then resolves the default vocabulary

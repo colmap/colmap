@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/ui/bundle_adjustment_widget.h"
+#include "colmap/ui/notification.h"
 
 namespace colmap {
 
@@ -11,14 +12,19 @@ ThreadControlWidget::ThreadControlWidget(QWidget* parent)
       thread_(nullptr) {
   connect(destructor_, &QAction::triggered, this, [this]() {
     if (thread_) {
+      bool completed = thread_->IsFinished() && !thread_->IsStopped();
       thread_->Stop();
       try {
         thread_->Wait();
       } catch (const std::exception& e) {
+        completed = false;
         // Exceptions thrown by the thread are rethrown by Wait.
         QMessageBox::critical(this, "", QString::fromStdString(e.what()));
       }
       thread_.reset();
+      if (completed && !notification_message_.isEmpty()) {
+        NotifyTaskFinished(notification_message_);
+      }
     }
     if (progress_bar_ != nullptr) {
       progress_bar_->hide();
@@ -28,11 +34,13 @@ ThreadControlWidget::ThreadControlWidget(QWidget* parent)
 
 void ThreadControlWidget::StartThread(const QString& progress_text,
                                       const bool stoppable,
-                                      std::unique_ptr<Thread> thread) {
+                                      std::unique_ptr<Thread> thread,
+                                      const QString& notification_message) {
   THROW_CHECK(!thread_);
   THROW_CHECK_NOTNULL(thread);
 
   thread_ = std::move(thread);
+  notification_message_ = notification_message;
 
   if (progress_bar_ == nullptr) {
     progress_bar_ = new QProgressDialog(this);

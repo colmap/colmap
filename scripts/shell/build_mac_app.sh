@@ -14,7 +14,6 @@ BINARY_PATH=$1
 BASE_PATH=$(dirname "$BINARY_PATH")
 APP_PATH="$BASE_PATH/COLMAP.app"
 APP_BINARY="$APP_PATH/Contents/MacOS/colmap"
-APP_LAUNCHER="$APP_PATH/Contents/MacOS/colmap_gui.sh"
 ARCHIVE_PATH="$BASE_PATH/COLMAP-mac.zip"
 
 rm -rf "$APP_PATH" "$ARCHIVE_PATH"
@@ -51,15 +50,6 @@ EOM
 
 echo "Linking dynamic libraries"
 "$(brew --prefix qt)/bin/macdeployqt" "$APP_PATH" -no-codesign
-
-echo "Wrapping binary"
-cat <<'EOM' >"$APP_LAUNCHER"
-#!/bin/bash
-script_path="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec "$script_path/colmap" gui
-EOM
-chmod +x "$APP_LAUNCHER"
-sed -i '' 's#<string>colmap</string>#<string>colmap_gui.sh</string>#g' "$APP_PATH/Contents/Info.plist"
 
 echo "Signing application binaries"
 BREW_PREFIX=$(brew --prefix)
