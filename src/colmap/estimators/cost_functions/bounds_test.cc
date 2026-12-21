@@ -112,7 +112,7 @@ TEST(CameraParamBoundsBufferCostFunction,
   constexpr double kBuf =
       CameraParamBoundsBufferCostFunction::kBufferFrac * (kHi - kLo);
   constexpr double kSlope = CameraParamBoundsBufferCostFunction::kWeight / kBuf;
-  problem.AddResidualBlock(CameraParamBoundsBufferCostFunction(
+  problem.AddResidualBlock(CameraParamBoundsBufferCostFunction::Create(
                                2,
                                {{0, kLo + kBuf, kHi - kBuf, kSlope},
                                 {1, kLo + kBuf, kHi - kBuf, kSlope}}),
