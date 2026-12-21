@@ -352,7 +352,7 @@ struct LocalRefImage {
     // first row and then consecutively reads in the next row.
 
     const int thread_id = threadIdx.x;
-    const int thread_block_first_id = blockDim.x * blockIdx.x;
+    const int thread_block_first_id = kBlockWidth * blockIdx.x;
 
     const int local_col_start = thread_id;
     const int global_col_start =
@@ -1382,25 +1382,30 @@ template <int kWindowSize,
           bool kGeomConsistencyTerm = false,
           bool kFilterPhotoConsistency = false,
           bool kFilterGeomConsistency = false>
-__global__ void SweepFromTopToBottomCooperative(
-    const RefCamera ref_camera,
-    GpuMatView<float> global_workspace,
-    GpuMatView<curandState> rand_state_map,
-    GpuMatView<float> cost_map,
-    GpuMatView<float> depth_map,
-    GpuMatView<float> normal_map,
-    GpuMatView<uint8_t> consistency_mask,
-    GpuMatView<float> sel_prob_map,
-    const GpuMatView<float> prev_sel_prob_map,
-    const cudaTextureObject_t ref_image_texture,
-    const GpuMatView<float> ref_sum_image,
-    const GpuMatView<float> ref_squared_sum_image,
-    const cudaTextureObject_t src_images_texture,
-    const cudaTextureObject_t src_depth_maps_texture,
-    const cudaTextureObject_t poses_texture,
-    const SweepOptions options) {
+__global__
+#ifdef COLMAP_HIP_ENABLED
+__launch_bounds__(kCooperativeBlockWidth* kCooperativeSampleBatchSize)
+#endif
+    void SweepFromTopToBottomCooperative(
+        const RefCamera ref_camera,
+        GpuMatView<float> global_workspace,
+        GpuMatView<curandState> rand_state_map,
+        GpuMatView<float> cost_map,
+        GpuMatView<float> depth_map,
+        GpuMatView<float> normal_map,
+        GpuMatView<uint8_t> consistency_mask,
+        GpuMatView<float> sel_prob_map,
+        const GpuMatView<float> prev_sel_prob_map,
+        const cudaTextureObject_t ref_image_texture,
+        const GpuMatView<float> ref_sum_image,
+        const GpuMatView<float> ref_squared_sum_image,
+        const cudaTextureObject_t src_images_texture,
+        const cudaTextureObject_t src_depth_maps_texture,
+        const cudaTextureObject_t poses_texture,
+        const SweepOptions options) {
+  static_assert(kCooperativeBlockWidth >= kWindowSize / 2);
   const int lane = threadIdx.x;
-  const int col = blockDim.x * blockIdx.x + lane;
+  const int col = kCooperativeBlockWidth * blockIdx.x + lane;
   const bool valid = col < cost_map.GetWidth();
   const bool owner = threadIdx.y == 0;
   constexpr float kUniformProb = 0.5f;
@@ -1417,7 +1422,7 @@ __global__ void SweepFromTopToBottomCooperative(
                                        global_workspace.GetHeight() +
                                    col * global_workspace.GetHeight()];
     for (int source = threadIdx.y; source < cost_map.GetDepth();
-         source += blockDim.y) {
+         source += kCooperativeSampleBatchSize) {
       float beta = kUniformProb;
       for (int row = cost_map.GetHeight() - 1; row >= 0; --row) {
         beta = likelihood_computer.ComputeBackwardMessage(
@@ -1490,7 +1495,7 @@ __global__ void SweepFromTopToBottomCooperative(
       float point[3];
       ComputePointAtDepth(ref_camera, row, col, current.depth, point);
       for (int source = threadIdx.y; source < cost_map.GetDepth();
-           source += blockDim.y) {
+           source += kCooperativeSampleBatchSize) {
         const float cost = cost_map.Get(row, col, source);
         const float alpha = likelihood_computer.ComputeForwardMessage(
             cost, forward_message[source]);
@@ -1577,7 +1582,7 @@ __global__ void SweepFromTopToBottomCooperative(
       pcc_computer.depth = best.depth;
       pcc_computer.normal = best.normal;
       for (int source = threadIdx.y; source < cost_map.GetDepth();
-           source += blockDim.y) {
+           source += kCooperativeSampleBatchSize) {
         float cost;
         if (data.winner[lane] == 0) {
           cost = cost_map.Get(row, col, source);
@@ -1756,10 +1761,72 @@ std::vector<int> PatchMatchCuda::GetConsistentImageIdxs() const {
   return consistent_image_idxs;
 }
 
+#ifdef COLMAP_HIP_ENABLED
+namespace {
+
 template <int kWindowSize, int kWindowStep>
+bool CanRunCooperativeSweep(const PatchMatchOptions& options, size_t max_dim) {
+  constexpr int kThreads = kCooperativeBlockWidth * kCooperativeSampleBatchSize;
+  int device;
+  cudaDeviceProp props{};
+  CUDA_SAFE_CALL(cudaGetDevice(&device));
+  CUDA_SAFE_CALL(cudaGetDeviceProperties(&props, device));
+  if ((props.warpSize != 32 && props.warpSize != 64) ||
+      props.maxThreadsDim[0] < kCooperativeBlockWidth ||
+      props.maxThreadsDim[1] < kCooperativeSampleBatchSize ||
+      props.maxThreadsPerBlock < kThreads || props.maxGridSize[0] <= 0 ||
+      max_dim == 0 ||
+      (max_dim - 1) / kCooperativeBlockWidth >=
+          static_cast<size_t>(props.maxGridSize[0])) {
+    return false;
+  }
+
+  // Check compiled resources, including compiler-promoted shared storage.
+  // Query both sweep variants before mutating any sweep state.
+  const auto fits = [&](auto kernel) {
+    cudaFuncAttributes attr{};
+    CUDA_SAFE_CALL(
+        cudaFuncGetAttributes(&attr, reinterpret_cast<const void*>(kernel)));
+    return attr.maxThreadsPerBlock >= kThreads &&
+           attr.sharedSizeBytes <= props.sharedMemPerBlock;
+  };
+  if (options.geom_consistency) {
+    return fits(SweepFromTopToBottomCooperative<kWindowSize,
+                                                kWindowStep,
+                                                true>) &&
+           (!options.filter || fits(SweepFromTopToBottomCooperative<kWindowSize,
+                                                                    kWindowStep,
+                                                                    true,
+                                                                    true,
+                                                                    true>));
+  }
+  return fits(SweepFromTopToBottomCooperative<kWindowSize, kWindowStep>) &&
+         (!options.filter || fits(SweepFromTopToBottomCooperative<kWindowSize,
+                                                                  kWindowStep,
+                                                                  false,
+                                                                  true>));
+}
+
+}  // namespace
+#endif
+
+template <int kWindowSize, int kWindowStep, bool kCooperative>
 void PatchMatchCuda::RunWithWindowSizeAndStep() {
+#ifdef COLMAP_HIP_ENABLED
+  if constexpr (kCooperative) {
+    CUDA_CHECK();
+  }
+#endif
   // Wait for all initializations to finish.
   CUDA_SYNC_AND_CHECK();
+#ifdef COLMAP_HIP_ENABLED
+  if constexpr (kCooperative) {
+    if (!CanRunCooperativeSweep<kWindowSize, kWindowStep>(
+            options_, std::max(ref_width_, ref_height_))) {
+      return RunWithWindowSizeAndStep<kWindowSize, kWindowStep, false>();
+    }
+  }
+#endif
 
   CudaTimer total_timer;
   CudaTimer init_timer;
@@ -1803,12 +1870,6 @@ void PatchMatchCuda::RunWithWindowSizeAndStep() {
   sweep_options.filter_min_num_consistent = options_.filter_min_num_consistent;
   sweep_options.filter_geom_consistency_max_cost =
       options_.filter_geom_consistency_max_cost;
-
-#ifdef COLMAP_HIP_ENABLED
-  constexpr bool kCooperative = false;
-#else
-  constexpr bool kCooperative = kWindowSize == 11 && kWindowStep == 1;
-#endif
 
   for (int iter = 0; iter < options_.num_iterations; ++iter) {
     CudaTimer iter_timer;
@@ -1906,6 +1967,11 @@ void PatchMatchCuda::RunWithWindowSizeAndStep() {
 #undef CALL_SWEEP_FUNC
 #undef CALL_SWEEP_FUNC_IMPL
 
+#ifdef COLMAP_HIP_ENABLED
+      if constexpr (kCooperative) {
+        CUDA_CHECK();
+      }
+#endif
       CUDA_SYNC_AND_CHECK();
 
       Rotate();
