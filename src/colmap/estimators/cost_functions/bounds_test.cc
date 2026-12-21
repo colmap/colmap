@@ -117,14 +117,13 @@ TEST(CameraParamBoundsBufferCostFunction,
   constexpr double kHi = 1.0;
   constexpr double kBuf =
       CameraParamBoundsBufferCostFunction::kBufferFrac * (kHi - kLo);
-  constexpr double kSlope =
-      CameraParamBoundsBufferCostFunction::kWeight / kBuf;
-  problem.AddResidualBlock(
-      CameraParamBoundsBufferCostFunction::Create(
-          2, {{0, kLo + kBuf, kHi - kBuf, kSlope},
-              {1, kLo + kBuf, kHi - kBuf, kSlope}}),
-      nullptr,
-      x.data());
+  constexpr double kSlope = CameraParamBoundsBufferCostFunction::kWeight / kBuf;
+  problem.AddResidualBlock(CameraParamBoundsBufferCostFunction::Create(
+                               2,
+                               {{0, kLo + kBuf, kHi - kBuf, kSlope},
+                                {1, kLo + kBuf, kHi - kBuf, kSlope}}),
+                           nullptr,
+                           x.data());
   for (int i = 0; i < 2; ++i) {
     problem.SetParameterLowerBound(x.data(), i, kLo);
     problem.SetParameterUpperBound(x.data(), i, kHi);
@@ -140,10 +139,10 @@ TEST(CameraParamBoundsBufferCostFunction,
   EXPECT_TRUE(summary.IsSolutionUsable());
   EXPECT_NEAR(x[0], 0.2, 1e-9);
   // Closed-form optimum inside the upper buffer:
-  // (kDataWeight^2 * target[1] + kSlope^2 * (kHi - kBuf)) / (kDataWeight^2 + kSlope^2)
+  // (kDataWeight^2 * target[1] + kSlope^2 * (kHi - kBuf)) / (kDataWeight^2 +
+  // kSlope^2)
   const double expected_x1 =
-      (kDataWeight * kDataWeight * target[1] +
-       kSlope * kSlope * (kHi - kBuf)) /
+      (kDataWeight * kDataWeight * target[1] + kSlope * kSlope * (kHi - kBuf)) /
       (kDataWeight * kDataWeight + kSlope * kSlope);
   EXPECT_GT(x[1], kHi - kBuf);
   EXPECT_LT(x[1], kHi);
