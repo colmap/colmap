@@ -1526,6 +1526,59 @@ TEST(Bitmap, ReadFailureKeepsBitmap) {
   }
 }
 
+TEST(Bitmap, ReadMetaData) {
+  const auto dir = CreateTestDir();
+  const auto jpg_path = dir / "exif.jpg";
+
+  Bitmap src(20, 10, /*as_rgb=*/true);
+  src.Fill(BitmapColor<uint8_t>(42, 84, 126));
+  src.SetMetaData("Make", "Canon");
+  src.SetMetaData("Model", "EOS 5D");
+  const int focal_35mm = 50;
+  src.SetMetaData("Exif:FocalLengthIn35mmFilm", "int", &focal_35mm);
+  ASSERT_TRUE(src.Write(jpg_path));
+
+  Bitmap meta_bitmap(4, 4, /*as_rgb=*/true);
+  ASSERT_TRUE(meta_bitmap.ReadMetaData(jpg_path));
+  EXPECT_TRUE(meta_bitmap.IsEmpty());
+  EXPECT_EQ(meta_bitmap.Channels(), 0);
+  EXPECT_EQ(meta_bitmap.Width(), 20);
+  EXPECT_EQ(meta_bitmap.Height(), 10);
+  EXPECT_EQ(meta_bitmap.ExifCameraModel(), "Canon-EOS 5D-50.000000-20x10");
+
+  // Copying a metadata-only bitmap must preserve its metadata.
+  Bitmap copied_ctor(meta_bitmap);
+  EXPECT_TRUE(copied_ctor.IsEmpty());
+  EXPECT_EQ(copied_ctor.ExifCameraModel(), "Canon-EOS 5D-50.000000-20x10");
+  Bitmap copied_assign;
+  copied_assign = meta_bitmap;
+  EXPECT_TRUE(copied_assign.IsEmpty());
+  EXPECT_EQ(copied_assign.ExifCameraModel(), "Canon-EOS 5D-50.000000-20x10");
+
+  // Pixel-consuming operations must fail loudly on a metadata-only bitmap.
+  EXPECT_THROW(meta_bitmap.Write(dir / "out.png"), std::invalid_argument);
+  EXPECT_THROW(meta_bitmap.CloneAsGrey(), std::invalid_argument);
+  EXPECT_THROW(meta_bitmap.CloneAsRGB(), std::invalid_argument);
+  EXPECT_THROW(meta_bitmap.Rescale(10, 5), std::invalid_argument);
+  EXPECT_THROW(meta_bitmap.Crop(0, 0, 10, 5), std::invalid_argument);
+  EXPECT_THROW(meta_bitmap.Thumbnail(100), std::invalid_argument);
+  EXPECT_THROW(meta_bitmap.Fill(BitmapColor<uint8_t>(0)),
+               std::invalid_argument);
+  EXPECT_THROW(meta_bitmap.Rot90(1), std::invalid_argument);
+
+  // Missing and invalid files fail without mutating the bitmap or leaking
+  // pending OIIO errors.
+  const auto invalid_path = dir / "invalid.jpg";
+  std::ofstream(invalid_path) << "not an image";
+  for (const auto& bad_path : {dir / "missing.jpg", invalid_path}) {
+    EXPECT_FALSE(meta_bitmap.ReadMetaData(bad_path));
+    EXPECT_EQ(meta_bitmap.Width(), 20);
+    EXPECT_EQ(meta_bitmap.Height(), 10);
+    EXPECT_EQ(meta_bitmap.ExifCameraModel(), "Canon-EOS 5D-50.000000-20x10");
+    EXPECT_TRUE(OIIO::geterror().empty());
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(
     BitmapFormatTests,
     ParameterizedBitmapFormatTests,
