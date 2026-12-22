@@ -86,6 +86,10 @@ class _DatasetIMC(Dataset):
         return 0.02
 
     @property
+    def rotation_accuracy_gt(self) -> float:
+        return 0.2
+
+    @property
     def supports_covisibility_filtering(self) -> bool:
         # IMC2023/2024 ship per-scene COLMAP reconstructions with real
         # intrinsics and 3D points, so covisibility filtering is supported.

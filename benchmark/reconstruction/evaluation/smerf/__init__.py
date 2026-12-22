@@ -142,6 +142,10 @@ class _DatasetSMERF(Dataset):
         return 0.02
 
     @property
+    def rotation_accuracy_gt(self) -> float:
+        return 0.1
+
+    @property
     def supports_covisibility_filtering(self) -> bool:
         return True
 
