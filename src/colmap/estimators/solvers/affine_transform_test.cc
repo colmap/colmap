@@ -88,7 +88,6 @@ TEST(Affine2d, EstimateNonMinimalDegenerate) {
 
 TEST(Affine2d, NonMinimalNumericalRankCutoff) {
   const Eigen::Matrix2x3d initial = Eigen::Matrix2x3d::Constant(-7);
-  const Eigen::Matrix2x3d identity = Eigen::Matrix2x3d::Identity();
   for (const double height : {1e-15, 2e-15}) {
     const std::vector<Eigen::Vector2d> src = {
         {-1, -height}, {-1, height}, {1, -height}, {1, height}};
@@ -96,7 +95,12 @@ TEST(Affine2d, NonMinimalNumericalRankCutoff) {
     const bool success = EstimateAffine2d(src, src, tgt_from_src);
     EXPECT_EQ(success, height > 1.5e-15);
     if (success) {
-      EXPECT_THAT(tgt_from_src, EigenMatrixNear(identity, 1e-12));
+      // Near the rank cutoff the coefficients are ill-conditioned.
+      // Check the fitted points in the original coordinate system.
+      for (const auto& point : src) {
+        const Eigen::Vector2d fitted = tgt_from_src * point.homogeneous();
+        EXPECT_THAT(fitted, EigenMatrixNear(point, 1e-12));
+      }
     } else {
       EXPECT_THAT(tgt_from_src, EigenMatrixEq(initial));
     }
