@@ -130,31 +130,29 @@ def covisibility_is_current(path: Path, image_names: list[str]) -> bool:
         return False
 
 
-def compute_depth_scene_depth(
+def compute_depth_image_depths(
     depth_paths: list[Path],
+    image_names: list[str],
     depth_scale: float,
     *,
-    max_depth: float = 200.0,
-    max_frames: int = 32,
-) -> float | None:
-    """Median across sampled frames of each frame's median valid depth."""
+    max_depth: float = MAX_DEPTH,
+) -> dict[str, float]:
+    """Per-image median positive depth (<= max_depth) from uint16 depth PNGs."""
     from PIL import Image
 
-    if not depth_paths or depth_scale <= 0:
-        return None
-    indices = np.linspace(
-        0, len(depth_paths) - 1, min(max_frames, len(depth_paths)), dtype=int
-    )
-    frame_medians: list[float] = []
-    for idx in sorted(set(indices.tolist())):
-        raw = np.asarray(Image.open(depth_paths[idx]), dtype=np.uint16)
+    if len(depth_paths) != len(image_names):
+        raise ValueError("depth_paths and image_names must have equal length")
+    if depth_scale <= 0:
+        raise ValueError("depth_scale must be positive")
+
+    image_depths: dict[str, float] = {}
+    for depth_path, image_name in zip(depth_paths, image_names, strict=True):
+        raw = np.asarray(Image.open(depth_path), dtype=np.uint16)
         depths = raw.astype(np.float64) / depth_scale
-        valid = depths[(depths > 0.0) & (depths < max_depth)]
+        valid = depths[(depths > 0.0) & (depths <= max_depth)]
         if valid.size:
-            frame_medians.append(float(np.median(valid)))
-    if not frame_medians:
-        return None
-    return float(np.median(frame_medians))
+            image_depths[image_name] = float(np.median(valid))
+    return image_depths
 
 
 def write_covisibility(

@@ -8,7 +8,7 @@ import pycolmap
 
 from ..utils import Dataset, SceneInfo
 from .depth_covisibility import (
-    compute_depth_scene_depth,
+    compute_depth_image_depths,
     covisibility_is_current,
     write_covisibility,
 )
@@ -84,21 +84,6 @@ class DatasetTartanAir(Dataset):
                     if self.render_type == "perspective_overlapping"
                     else "sparse"
                 )
-                scene_depth = metadata.get("scene_depth")
-                if scene_depth is None:
-                    depth_dir = scene_path / "depth"
-                    depth_scale = float(
-                        metadata.get("depth_processing", {}).get("scale", 8.0)
-                    )
-                    depth_paths = [
-                        depth_dir / frame["depth_name"]
-                        for frame in metadata["frames"]
-                        if "depth_name" in frame
-                        and (depth_dir / frame["depth_name"]).is_file()
-                    ]
-                    scene_depth = compute_depth_scene_depth(
-                        depth_paths, depth_scale
-                    )
                 scene_infos.append(
                     SceneInfo(
                         dataset=self.dataset_name,
@@ -114,7 +99,7 @@ class DatasetTartanAir(Dataset):
                         reconstruction_subdir=reconstruction_subdir,
                         covisibility_path=scene_path / "covisibility.npz",
                         covisibility_min_shared_points=1,
-                        scene_depth=scene_depth,
+                        scene_depth=metadata.get("scene_depth"),
                     )
                 )
         return scene_infos
@@ -124,6 +109,19 @@ class DatasetTartanAir(Dataset):
         metadata = json.loads((scene_path / "scene.json").read_text())
         image_names = [frame["image_name"] for frame in metadata["frames"]]
         depth_path = scene_path / "depth"
+        if not scene_info.image_depths and depth_path.exists():
+            depth_pairs = [
+                (depth_path / frame["depth_name"], frame["image_name"])
+                for frame in metadata["frames"]
+                if "depth_name" in frame
+                and (depth_path / frame["depth_name"]).is_file()
+            ]
+            if depth_pairs:
+                scene_info.image_depths = compute_depth_image_depths(
+                    [pair[0] for pair in depth_pairs],
+                    [pair[1] for pair in depth_pairs],
+                    float(metadata["depth_scale"]),
+                )
         covisibility_path = scene_info.covisibility_path
         if covisibility_path is None or not depth_path.exists():
             needs_covisibility = False
