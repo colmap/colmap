@@ -17,6 +17,7 @@ class DatasetBlendedMVS(Dataset):
 
     @property
     def rotation_accuracy_gt(self) -> float:
+        # Heuristic floor for SfM/MVS-rendered ground truth.
         return 0.1
 
     @property

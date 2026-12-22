@@ -87,6 +87,7 @@ class _DatasetIMC(Dataset):
 
     @property
     def rotation_accuracy_gt(self) -> float:
+        # Heuristic floor for multi-camera internet-photo SfM pseudo-GT.
         return 0.2
 
     @property

@@ -43,6 +43,7 @@ class DatasetTartanAir(Dataset):
 
     @property
     def rotation_accuracy_gt(self) -> float:
+        # Exact synthetic ground truth from simulation.
         return 0.0
 
     @property
