@@ -19,7 +19,7 @@ import subprocess
 import sys
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -127,9 +127,11 @@ class SceneInfo:
     image_name_to_component: dict[str, int] = dataclasses.field(
         default_factory=dict
     )
-    # Optional GT scene depth d_scene in GT pose units for the scale-free
-    # parallax guard (baseline < d_scene * tan(min_parallax_deg)). When None,
-    # compute_scene_depth() derives it from sparse_gt's triangulated 3D points.
+    # Optional per-image GT depths (image name -> median positive depth in GT
+    # pose units) for the scale-free parallax guard. When empty,
+    # compute_image_depths() derives them from sparse_gt's triangulated 3D
+    # points; scene_depth serves as an optional scalar fallback.
+    image_depths: dict[str, float] = dataclasses.field(default_factory=dict)
     scene_depth: float | None = None
 
 
@@ -585,8 +587,10 @@ def parse_args(description: str | None = None) -> argparse.Namespace:
         "disable the parallax guard and use only dataset.position_accuracy_gt.",
     )
     args = parser.parse_args()
-    if args.min_parallax_deg < 0:
-        parser.error("--min_parallax_deg must be non-negative")
+    if not math.isfinite(args.min_parallax_deg) or not (
+        0.0 <= args.min_parallax_deg < 90.0
+    ):
+        parser.error("--min_parallax_deg must be finite and in [0, 90)")
     args.colmap_path = Path(args.colmap_path).resolve()
     # Child processes run inside each scene's workspace, not the caller's cwd.
     args.data_path = args.data_path.resolve()
@@ -1128,6 +1132,21 @@ def process_scene(
         }
     )
 
+    # Resolve per-image GT depths once so compute_scene_errors and
+    # compute_direction_scored_ratio share the exact same parallax thresholds
+    # without scanning sparse_gt twice.
+    image_name_to_component = scene_info.image_name_to_component or {
+        image.name: 0 for image in sparse_gt.images.values()
+    }
+    image_depths: dict[str, float] = {}
+    min_parallax_deg = getattr(args, "min_parallax_deg", 0.5)
+    if args.error_type.startswith("relative") and min_parallax_deg > 0.0:
+        image_depths = _resolve_image_depths(
+            scene_info=scene_info,
+            sparse_gt=sparse_gt,
+            image_name_to_component=image_name_to_component,
+        )
+
     # The dataset turns the estimated sub-models into a flat error array. The
     # default implementation uses the set-based grouped metrics; datasets (e.g.
     # IMC2025) can customize the grouping or override the computation entirely.
@@ -1137,28 +1156,18 @@ def process_scene(
         sub_models=sub_models,
         sparse_gt=sparse_gt,
         position_accuracy_gt=position_accuracy_gt,
+        image_depths=image_depths,
     )
 
     direction_scored = float("nan")
     num_gt_pairs = 0
     if args.error_type.startswith("relative"):
-        image_name_to_component = scene_info.image_name_to_component or {
-            image.name: 0 for image in sparse_gt.images.values()
-        }
-        scene_depth = (
-            scene_info.scene_depth
-            if scene_info.scene_depth is not None
-            else compute_scene_depth(sparse_gt)
-        )
-        min_baseline = compute_min_baseline(
-            position_accuracy_gt=position_accuracy_gt,
-            scene_depth=scene_depth,
-            min_parallax_deg=getattr(args, "min_parallax_deg", 0.5),
-        )
         direction_scored, num_gt_pairs = compute_direction_scored_ratio(
             sparse_gt=sparse_gt,
             image_name_to_component=image_name_to_component,
-            min_proj_center_dist=min_baseline,
+            min_proj_center_dist=position_accuracy_gt,
+            image_depths=image_depths,
+            min_parallax_deg=min_parallax_deg,
         )
 
     tracker.set("finished")
@@ -1429,19 +1438,19 @@ def get_scores(error_type: str, metrics: Metrics) -> npt.NDArray[np.floating]:
         raise ValueError(f"Invalid error type: {error_type}")
 
 
-def compute_scene_depth(
+def compute_image_depths(
     sparse_gt: pycolmap.Reconstruction,
-) -> float | None:
-    """Compute scene depth d_scene from GT 3D point observations.
+) -> dict[str, float]:
+    """Compute per-image median positive depth from GT 3D point observations.
 
-    Returns the median across GT images of each image's median positive
-    camera-frame depth (in GT pose units), or None when sparse_gt has no
-    triangulated 3D points.
+    Returns ``{image.name: median_depth}`` in GT pose units for every posed GT
+    image with at least one positive-depth 3D observation, or an empty dict
+    when sparse_gt has no triangulated 3D points.
     """
     if sparse_gt.num_points3D() == 0:
-        return None
+        return {}
     points3d = sparse_gt.points3D
-    per_image_medians: list[float] = []
+    image_depths: dict[str, float] = {}
     for image in sparse_gt.images.values():
         if not image.has_pose:
             continue
@@ -1459,31 +1468,104 @@ def compute_scene_depth(
         depths = np.asarray(xyzs, dtype=np.float64) @ rot_z + trans_z
         valid = depths[np.isfinite(depths) & (depths > 0.0)]
         if valid.size:
-            per_image_medians.append(float(np.median(valid)))
-    if not per_image_medians:
-        return None
-    return float(np.median(per_image_medians))
+            image_depths[image.name] = float(np.median(valid))
+    return image_depths
+
+
+def _resolve_image_depths(
+    scene_info: SceneInfo,
+    sparse_gt: pycolmap.Reconstruction,
+    image_name_to_component: Mapping[str, int],
+) -> dict[str, float]:
+    """Resolve per-image depths for every GT image, keeping components separate.
+
+    Uses ``scene_info.image_depths`` when provided, else computes them from
+    ``sparse_gt``. Missing images fall back to their GT component's median
+    depth, and finally to ``scene_info.scene_depth`` if provided.
+    """
+    raw = (
+        dict(scene_info.image_depths)
+        if scene_info.image_depths
+        else compute_image_depths(sparse_gt)
+    )
+    resolved: dict[str, float] = {
+        name: float(d)
+        for name, d in raw.items()
+        if math.isfinite(d) and d > 0.0
+    }
+
+    component_values: dict[int, list[float]] = collections.defaultdict(list)
+    for name, depth in resolved.items():
+        comp = image_name_to_component.get(name, OUTLIER_COMPONENT_ID)
+        if comp != OUTLIER_COMPONENT_ID:
+            component_values[comp].append(depth)
+    component_medians = {
+        comp: float(np.median(vals)) for comp, vals in component_values.items()
+    }
+
+    fallback = (
+        float(scene_info.scene_depth)
+        if scene_info.scene_depth is not None
+        and math.isfinite(scene_info.scene_depth)
+        and scene_info.scene_depth > 0.0
+        else None
+    )
+
+    for image in sparse_gt.images.values():
+        if image.name in resolved:
+            continue
+        comp = image_name_to_component.get(image.name, OUTLIER_COMPONENT_ID)
+        if comp in component_medians:
+            resolved[image.name] = component_medians[comp]
+        elif fallback is not None:
+            resolved[image.name] = fallback
+    return resolved
 
 
 def compute_min_baseline(
     position_accuracy_gt: float,
-    scene_depth: float | None,
+    depth: float | None,
     min_parallax_deg: float,
 ) -> float:
     """Minimum GT baseline below which translation direction is skipped.
 
     Combines the physical GT position-accuracy floor with the scale-free
-    parallax guard ``d_scene * tan(min_parallax_deg)``.
+    parallax guard ``depth * tan(min_parallax_deg)``.
     """
     min_baseline = max(0.0, float(position_accuracy_gt))
     if (
-        scene_depth is not None
-        and math.isfinite(scene_depth)
-        and scene_depth > 0.0
-        and min_parallax_deg > 0.0
+        depth is not None
+        and math.isfinite(depth)
+        and depth > 0.0
+        and math.isfinite(min_parallax_deg)
+        and 0.0 < min_parallax_deg < 90.0
     ):
-        parallax_guard = scene_depth * math.tan(math.radians(min_parallax_deg))
+        parallax_guard = depth * math.tan(math.radians(min_parallax_deg))
         min_baseline = max(min_baseline, parallax_guard)
+    return min_baseline
+
+
+def _pair_min_baseline(
+    src_name: str,
+    tgt_name: str,
+    min_proj_center_dist: float,
+    image_depths: Mapping[str, float] | None,
+    tan_parallax: float,
+) -> float:
+    """Per-pair GT baseline guard using min(d_src, d_tgt) * tan(parallax)."""
+    min_baseline = max(0.0, float(min_proj_center_dist))
+    if image_depths and tan_parallax > 0.0:
+        d_src = image_depths.get(src_name)
+        d_tgt = image_depths.get(tgt_name)
+        if (
+            d_src is not None
+            and d_tgt is not None
+            and math.isfinite(d_src)
+            and math.isfinite(d_tgt)
+        ):
+            pair_depth = min(d_src, d_tgt)
+            if pair_depth > 0.0:
+                min_baseline = max(min_baseline, pair_depth * tan_parallax)
     return min_baseline
 
 
@@ -1491,8 +1573,11 @@ def compute_direction_scored_ratio(
     sparse_gt: pycolmap.Reconstruction,
     image_name_to_component: dict[str, int],
     min_proj_center_dist: float,
+    *,
+    image_depths: Mapping[str, float] | None = None,
+    min_parallax_deg: float = 0.0,
 ) -> tuple[float, int]:
-    """Fraction of ordered GT pairs with baseline >= min_proj_center_dist."""
+    """Fraction of ordered GT pairs whose translation direction is scored."""
     gt_centers = {
         image.name: image.projection_center()
         for image in sparse_gt.images.values()
@@ -1504,9 +1589,15 @@ def compute_direction_scored_ratio(
             continue
         names_by_component[component].append(name)
 
+    tan_parallax = (
+        math.tan(math.radians(min_parallax_deg))
+        if math.isfinite(min_parallax_deg) and 0.0 < min_parallax_deg < 90.0
+        else 0.0
+    )
+    floor_dist = max(0.0, float(min_proj_center_dist))
+
     total_pairs = 0
     scored_pairs = 0
-    threshold_sq = min_proj_center_dist * min_proj_center_dist
     for group_names in names_by_component.values():
         m = len(group_names)
         if m < 2:
@@ -1515,15 +1606,25 @@ def compute_direction_scored_ratio(
             [gt_centers[name] for name in group_names], dtype=np.float64
         )
         diff = centers[:, np.newaxis, :] - centers[np.newaxis, :, :]
-        dist_sq = np.einsum("ijk,ijk->ij", diff, diff)
+        dist = np.linalg.norm(diff, axis=2)
         iu, ju = np.triu_indices(m, k=1)
-        pair_dist_sq = dist_sq[iu, ju]
-        n_unordered = len(pair_dist_sq)
-        total_pairs += 2 * n_unordered
-        if min_proj_center_dist <= 0.0:
-            scored_pairs += 2 * int(np.sum(pair_dist_sq > 0.0))
-        else:
-            scored_pairs += 2 * int(np.sum(pair_dist_sq >= threshold_sq))
+        pair_dist = dist[iu, ju]
+        total_pairs += 2 * len(pair_dist)
+
+        thresholds = np.full(len(pair_dist), floor_dist, dtype=np.float64)
+        if image_depths and tan_parallax > 0.0:
+            d_vec = np.asarray(
+                [image_depths.get(name, np.nan) for name in group_names],
+                dtype=np.float64,
+            )
+            d_pair = np.minimum(d_vec[iu], d_vec[ju])
+            valid = np.isfinite(d_pair) & (d_pair > 0.0)
+            thresholds = np.where(
+                valid, np.maximum(thresholds, d_pair * tan_parallax), thresholds
+            )
+
+        scored = (pair_dist > 0.0) & (pair_dist >= thresholds)
+        scored_pairs += 2 * int(np.sum(scored))
 
     if total_pairs == 0:
         return float("nan"), 0
@@ -1572,6 +1673,7 @@ def compute_scene_errors(
     sub_models: list[pycolmap.Reconstruction],
     sparse_gt: pycolmap.Reconstruction,
     position_accuracy_gt: float,
+    image_depths: Mapping[str, float] | None = None,
 ) -> npt.NDArray[np.floating]:
     """Compute the flat error array for a reconstructed scene.
 
@@ -1586,21 +1688,21 @@ def compute_scene_errors(
         image.name: 0 for image in sparse_gt.images.values()
     }
     if args.error_type.startswith("relative"):
-        scene_depth = (
-            scene_info.scene_depth
-            if scene_info.scene_depth is not None
-            else compute_scene_depth(sparse_gt)
-        )
-        min_baseline = compute_min_baseline(
-            position_accuracy_gt=position_accuracy_gt,
-            scene_depth=scene_depth,
-            min_parallax_deg=getattr(args, "min_parallax_deg", 0.5),
-        )
+        min_parallax_deg = getattr(args, "min_parallax_deg", 0.5)
+        resolved_depths: Mapping[str, float] | None = image_depths
+        if resolved_depths is None and min_parallax_deg > 0.0:
+            resolved_depths = _resolve_image_depths(
+                scene_info=scene_info,
+                sparse_gt=sparse_gt,
+                image_name_to_component=image_name_to_component,
+            )
         return compute_grouped_rel_errors(
             sparse_gt=sparse_gt,
             sub_models=sub_models,
             image_name_to_component=image_name_to_component,
-            min_proj_center_dist=min_baseline,
+            min_proj_center_dist=position_accuracy_gt,
+            image_depths=resolved_depths,
+            min_parallax_deg=min_parallax_deg,
         )
     elif args.error_type.startswith("absolute"):
         return compute_grouped_abs_errors(
@@ -1617,6 +1719,9 @@ def compute_grouped_rel_errors(
     sub_models: list[pycolmap.Reconstruction],
     image_name_to_component: dict[str, int],
     min_proj_center_dist: float,
+    *,
+    image_depths: Mapping[str, float] | None = None,
+    min_parallax_deg: float = 0.0,
 ) -> npt.NDArray[np.floating]:
     """Set-based relative pose errors over the graph of image pairs.
 
@@ -1668,6 +1773,12 @@ def compute_grouped_rel_errors(
     for group_names in names_by_component.values():
         gt_edges.update(itertools.permutations(group_names, 2))
 
+    tan_parallax = (
+        math.tan(math.radians(min_parallax_deg))
+        if math.isfinite(min_parallax_deg) and 0.0 < min_parallax_deg < 90.0
+        else 0.0
+    )
+
     errors: list[float] = []
     # Score edges in sorted order: set iteration order depends on the
     # per-process hash seed, so an unsorted union would permute the error
@@ -1680,13 +1791,20 @@ def compute_grouped_rel_errors(
                 gt_cam_from_world[tgt_name]
                 * gt_cam_from_world[src_name].inverse()
             )
+            pair_min_dist = _pair_min_baseline(
+                src_name,
+                tgt_name,
+                min_proj_center_dist,
+                image_depths,
+                tan_parallax,
+            )
             if not tgt_from_src_ests:
                 # Edge in B - A: failed / fragmented registration.
                 errors.append(180.0)
             for tgt_from_src_est in tgt_from_src_ests:
                 # Edge in A n B: measure the relative pose error.
                 dt, dR = compute_rel_pose_error(
-                    tgt_from_src_est, tgt_from_src_gt, min_proj_center_dist
+                    tgt_from_src_est, tgt_from_src_gt, pair_min_dist
                 )
                 errors.append(max(dt, dR))
         else:

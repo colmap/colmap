@@ -25,10 +25,10 @@ from .utils import (
     compute_direction_scored_ratio,
     compute_grouped_abs_errors,
     compute_grouped_rel_errors,
+    compute_image_depths,
     compute_min_baseline,
     compute_recall,
     compute_rel_pose_error,
-    compute_scene_depth,
     compute_scene_errors,
     create_result_table,
     diff_metrics,
@@ -1531,15 +1531,16 @@ class TestComputeGroupedAbsErrors:
 
 
 class TestParallaxGuard:
-    def test_compute_scene_depth_is_scale_equivariant(self) -> None:
+    def test_compute_image_depths_is_scale_equivariant(self) -> None:
         options = pycolmap.SyntheticDatasetOptions()
         options.num_rigs = 1
         options.num_cameras_per_rig = 1
         options.num_frames_per_rig = 5
         options.num_points3D = 50
         gt = pycolmap.synthesize_dataset(options)
-        depth_1 = compute_scene_depth(gt)
-        assert depth_1 is not None and depth_1 > 0.0
+        depths_1 = compute_image_depths(gt)
+        assert len(depths_1) == 5
+        assert all(d > 0.0 for d in depths_1.values())
 
         scaled = copy.deepcopy(gt)
         scale = 3.5
@@ -1550,12 +1551,13 @@ class TestParallaxGuard:
                 np.array([0.0, 0.0, 0.0]),
             )
         )
-        depth_s = compute_scene_depth(scaled)
-        assert depth_s is not None
-        np.testing.assert_allclose(depth_s, depth_1 * scale, rtol=1e-6)
+        depths_s = compute_image_depths(scaled)
+        assert set(depths_s.keys()) == set(depths_1.keys())
+        for name, d1 in depths_1.items():
+            np.testing.assert_allclose(depths_s[name], d1 * scale, rtol=1e-6)
 
-        # Pose-only reconstruction (no 3D points) returns None.
-        assert compute_scene_depth(create_test_reconstruction()) is None
+        # Pose-only reconstruction (no 3D points) returns empty dict.
+        assert compute_image_depths(create_test_reconstruction()) == {}
 
     def test_compute_min_baseline_combines_accuracy_and_parallax(self) -> None:
         # Parallax guard larger than position_accuracy_gt:
@@ -1565,8 +1567,10 @@ class TestParallaxGuard:
         )
         # Position accuracy larger than parallax guard:
         assert compute_min_baseline(0.5, 2.0, 0.5) == 0.5
-        # Disabled parallax guard (0 deg) or missing depth:
+        # Disabled / invalid parallax guard or missing depth:
         assert compute_min_baseline(0.02, 10.0, 0.0) == 0.02
+        assert compute_min_baseline(0.02, 10.0, 90.0) == 0.02
+        assert compute_min_baseline(0.02, 10.0, float("nan")) == 0.02
         assert compute_min_baseline(0.02, None, 0.5) == 0.02
 
     def test_compute_rel_pose_error_finiteness_guard(self) -> None:
@@ -1586,10 +1590,9 @@ class TestParallaxGuard:
         dt_nan, _ = compute_rel_pose_error(est_nan, gt, 0.01)
         assert dt_nan == 180.0
 
-    def test_compute_scene_errors_parallax_guard_is_scale_invariant(
+    def test_per_image_depth_guard_respects_local_parallax(
         self, tmp_path: Path
     ) -> None:
-        gt = pycolmap.Reconstruction()
         cam = pycolmap.Camera(
             camera_id=1,
             model="PINHOLE",
@@ -1597,66 +1600,105 @@ class TestParallaxGuard:
             height=480,
             params=[500.0, 500.0, 320.0, 240.0],
         )
+        # Component 0: close-up pair (depth 1m, baseline 0.15m -> 8.5 deg).
+        # Component 1: far pair (depth 20m, baseline 0.15m -> 0.43 deg).
+        gt = pycolmap.Reconstruction()
         gt.add_camera_with_trivial_rig(cam)
-        # Two cameras 0.05 units apart, depth 10 units -> ~0.29 deg parallax.
-        gt.add_image_with_trivial_frame(
-            pycolmap.Image(name="a.png", camera_id=1, image_id=1),
+        for img_id, (name, tx) in enumerate(
+            [
+                ("near_a.png", 0.0),
+                ("near_b.png", -0.15),
+                ("far_a.png", 0.0),
+                ("far_b.png", -0.15),
+            ],
+            start=1,
+        ):
+            gt.add_image_with_trivial_frame(
+                pycolmap.Image(name=name, camera_id=1, image_id=img_id),
+                pycolmap.Rigid3d(
+                    pycolmap.Rotation3d(), np.array([tx, 0.0, 0.0])
+                ),
+            )
+
+        # Estimate has exact rotation but reversed translations (180 deg dt).
+        est_near = pycolmap.Reconstruction()
+        est_near.add_camera_with_trivial_rig(cam)
+        est_near.add_image_with_trivial_frame(
+            pycolmap.Image(name="near_a.png", camera_id=1, image_id=1),
             pycolmap.Rigid3d(),
         )
-        gt.add_image_with_trivial_frame(
-            pycolmap.Image(name="b.png", camera_id=1, image_id=2),
-            pycolmap.Rigid3d(
-                pycolmap.Rotation3d(), np.array([-0.05, 0.0, 0.0])
-            ),
+        est_near.add_image_with_trivial_frame(
+            pycolmap.Image(name="near_b.png", camera_id=1, image_id=2),
+            pycolmap.Rigid3d(pycolmap.Rotation3d(), np.array([0.15, 0.0, 0.0])),
         )
-        # Estimate has exact rotation but reversed translation (180 deg dt).
-        est = pycolmap.Reconstruction()
-        est.add_camera_with_trivial_rig(cam)
-        est.add_image_with_trivial_frame(
-            pycolmap.Image(name="a.png", camera_id=1, image_id=1),
+        est_far = pycolmap.Reconstruction()
+        est_far.add_camera_with_trivial_rig(cam)
+        est_far.add_image_with_trivial_frame(
+            pycolmap.Image(name="far_a.png", camera_id=1, image_id=3),
             pycolmap.Rigid3d(),
         )
-        est.add_image_with_trivial_frame(
-            pycolmap.Image(name="b.png", camera_id=1, image_id=2),
-            pycolmap.Rigid3d(pycolmap.Rotation3d(), np.array([0.05, 0.0, 0.0])),
+        est_far.add_image_with_trivial_frame(
+            pycolmap.Image(name="far_b.png", camera_id=1, image_id=4),
+            pycolmap.Rigid3d(pycolmap.Rotation3d(), np.array([0.15, 0.0, 0.0])),
         )
 
+        comp_map = {
+            "near_a.png": 0,
+            "near_b.png": 0,
+            "far_a.png": 1,
+            "far_b.png": 1,
+        }
         info = SceneInfo(
             dataset="d",
             category="c",
             scene="s",
-            num_images=2,
+            num_images=4,
             workspace_path=tmp_path,
             image_path=tmp_path,
             sparse_gt_path=tmp_path,
             has_camera_priors=False,
             colmap_extra_args=[],
-            scene_depth=10.0,
+            image_name_to_component=comp_map,
+            # Omit near_b / far_b to verify per-component median fallback.
+            image_depths={"near_a.png": 1.0, "far_a.png": 20.0},
         )
-        # With min_parallax_deg=0.5 (guard=0.087 > 0.05), pair is rotation-only.
         args_guarded = argparse.Namespace(
             error_type="relative_auc", min_parallax_deg=0.5
         )
-        errs_guarded = compute_scene_errors(
-            args_guarded, info, [est], gt, position_accuracy_gt=0.0
+        errs = compute_scene_errors(
+            args_guarded,
+            info,
+            [est_near, est_far],
+            gt,
+            position_accuracy_gt=0.0,
         )
-        np.testing.assert_allclose(errs_guarded, [0.0, 0.0], atol=1e-9)
+        # Near pair (8.5 deg > 0.5 deg) scores 180; far pair (0.43 deg) -> 0.
+        np.testing.assert_allclose(sorted(errs), [0.0, 0.0, 180.0, 180.0])
 
-        # With min_parallax_deg=0.0, reversed translation scores 180 deg.
+        # With min_parallax_deg=0, all 4 ordered pairs score 180 deg.
         args_raw = argparse.Namespace(
             error_type="relative_auc", min_parallax_deg=0.0
         )
         errs_raw = compute_scene_errors(
-            args_raw, info, [est], gt, position_accuracy_gt=0.0
+            args_raw, info, [est_near, est_far], gt, position_accuracy_gt=0.0
         )
-        np.testing.assert_allclose(errs_raw, [180.0, 180.0], atol=1e-6)
+        np.testing.assert_allclose(errs_raw, [180.0, 180.0, 180.0, 180.0])
 
-        # direction_scored reflects guarded vs unguarded pairs cleanly.
-        ratio_guarded, n_pairs = compute_direction_scored_ratio(
-            gt, {"a.png": 0, "b.png": 0}, compute_min_baseline(0.0, 10.0, 0.5)
+        # direction_scored reports 2/4 = 0.5 (only the near pair is scored).
+        ratio, n_pairs = compute_direction_scored_ratio(
+            gt,
+            comp_map,
+            0.0,
+            image_depths={
+                "near_a.png": 1.0,
+                "near_b.png": 1.0,
+                "far_a.png": 20.0,
+                "far_b.png": 20.0,
+            },
+            min_parallax_deg=0.5,
         )
-        assert n_pairs == 2
-        assert ratio_guarded == 0.0
+        assert n_pairs == 4
+        assert ratio == 0.5
 
     def test_aggregate_and_table_include_direction_scored(self) -> None:
         thresholds = np.array([1.0, 5.0])
