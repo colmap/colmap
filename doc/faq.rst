@@ -229,14 +229,14 @@ is during feature extraction using the ``ImageReader`` options::
     colmap feature_extractor \
         --database_path $PROJECT_PATH/database.db \
         --image_path $PROJECT_PATH/images \
-        --ImageReader.single_camera 1 \
+        --ImageReader.camera_mode SINGLE \
         --ImageReader.camera_model OPENCV \
         --ImageReader.camera_params "fx,fy,cx,cy,k1,k2,p1,p2"
 
 The parameters must be provided as a comma-separated list in the order defined
 by the chosen camera model (see :doc:`cameras`). In the GUI, the equivalent
 settings can be found under ``Processing > Feature extraction > Custom
-parameters``. Use ``--ImageReader.single_camera 1`` if all images were captured
+parameters``. Use ``--ImageReader.camera_mode SINGLE`` if all images were captured
 by the same physical camera with identical settings, so that they share one
 camera in the database (see `Share intrinsics`_).
 

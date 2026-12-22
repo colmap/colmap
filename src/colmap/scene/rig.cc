@@ -345,7 +345,7 @@ void ApplyRigConfig(const std::vector<RigConfig>& configs,
             THROW_CHECK_EQ(*camera_id, image.CameraId())
                 << "Inconsistent cameras for images with prefix: "
                 << config_camera.image_prefix
-                << ". Consider setting --ImageReader.single_camera_per_folder "
+                << ". Consider setting --ImageReader.camera_mode PER_FOLDER "
                    "during feature extraction or manually assign consistent "
                    "camera_id's.";
           } else {
@@ -383,7 +383,7 @@ void ApplyRigConfig(const std::vector<RigConfig>& configs,
           << "Images with prefixes " << config.cameras[it->second].image_prefix
           << " and " << config_camera.image_prefix << " share camera "
           << *camera_id
-          << ". Consider setting --ImageReader.single_camera_per_folder "
+          << ". Consider setting --ImageReader.camera_mode PER_FOLDER "
              "during feature extraction or manually assign distinct "
              "camera_id's.";
       if (config_camera.ref_sensor) {

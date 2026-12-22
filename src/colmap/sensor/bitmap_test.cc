@@ -6,6 +6,7 @@
 
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -937,6 +938,46 @@ TEST(Bitmap, ExifCameraModelNoFocalLength) {
   EXPECT_FALSE(bitmap.ExifCameraModel().has_value());
 }
 
+TEST(Bitmap, GetExifCameraInfo) {
+  Bitmap bitmap(100, 80, /*as_rgb=*/true);
+  const Bitmap::ExifCameraInfo empty_info = bitmap.GetExifCameraInfo();
+  EXPECT_FALSE(empty_info.make.has_value());
+  EXPECT_FALSE(empty_info.model.has_value());
+  EXPECT_FALSE(empty_info.focal_length_in_35mm.has_value());
+  EXPECT_FALSE(empty_info.focal_length.has_value());
+
+  bitmap.SetMetaData("Make", "Canon");
+  const float zero = 0.f;
+  const float neg = -5.f;
+  bitmap.SetMetaData("Exif:FocalLengthIn35mmFilm", "float", &zero);
+  bitmap.SetMetaData("Exif:FocalLength", "float", &neg);
+  const Bitmap::ExifCameraInfo partial_info = bitmap.GetExifCameraInfo();
+  EXPECT_EQ(partial_info.make, "Canon");
+  EXPECT_FALSE(partial_info.model.has_value());
+  EXPECT_FALSE(partial_info.focal_length_in_35mm.has_value());
+  EXPECT_FALSE(partial_info.focal_length.has_value());
+
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  bitmap.SetMetaData("Exif:FocalLengthIn35mmFilm", "float", &inf);
+  bitmap.SetMetaData("Exif:FocalLength", "float", &nan);
+  const Bitmap::ExifCameraInfo non_finite_info = bitmap.GetExifCameraInfo();
+  EXPECT_FALSE(non_finite_info.focal_length_in_35mm.has_value());
+  EXPECT_FALSE(non_finite_info.focal_length.has_value());
+
+  bitmap.SetMetaData("Model", "EOS 5D");
+  const float f35 = 50.f;
+  const float fmm = 35.f;
+  bitmap.SetMetaData("Exif:FocalLengthIn35mmFilm", "float", &f35);
+  bitmap.SetMetaData("Exif:FocalLength", "float", &fmm);
+  const Bitmap::ExifCameraInfo full_info = bitmap.GetExifCameraInfo();
+  EXPECT_EQ(full_info.make, "Canon");
+  EXPECT_EQ(full_info.model, "EOS 5D");
+  EXPECT_EQ(full_info.focal_length_in_35mm, 50.f);
+  EXPECT_EQ(full_info.focal_length, 35.f);
+  EXPECT_NE(full_info, partial_info);
+}
+
 TEST(Bitmap, ExifFocalLengthIn35mm) {
   Bitmap bitmap(100, 80, /*as_rgb=*/true);
 
@@ -1523,6 +1564,59 @@ TEST(Bitmap, ReadFailureKeepsBitmap) {
     EXPECT_EQ(bitmap.Width(), 3);
     EXPECT_EQ(bitmap.Height(), 4);
     EXPECT_EQ(bitmap.Channels(), 3);
+  }
+}
+
+TEST(Bitmap, ReadMetaData) {
+  const auto dir = CreateTestDir();
+  const auto jpg_path = dir / "exif.jpg";
+
+  Bitmap src(20, 10, /*as_rgb=*/true);
+  src.Fill(BitmapColor<uint8_t>(42, 84, 126));
+  src.SetMetaData("Make", "Canon");
+  src.SetMetaData("Model", "EOS 5D");
+  const int focal_35mm = 50;
+  src.SetMetaData("Exif:FocalLengthIn35mmFilm", "int", &focal_35mm);
+  ASSERT_TRUE(src.Write(jpg_path));
+
+  Bitmap meta_bitmap(4, 4, /*as_rgb=*/true);
+  ASSERT_TRUE(meta_bitmap.ReadMetaData(jpg_path));
+  EXPECT_TRUE(meta_bitmap.IsEmpty());
+  EXPECT_EQ(meta_bitmap.Channels(), 0);
+  EXPECT_EQ(meta_bitmap.Width(), 20);
+  EXPECT_EQ(meta_bitmap.Height(), 10);
+  EXPECT_EQ(meta_bitmap.ExifCameraModel(), "Canon-EOS 5D-50.000000-20x10");
+
+  // Copying a metadata-only bitmap must preserve its metadata.
+  Bitmap copied_ctor(meta_bitmap);
+  EXPECT_TRUE(copied_ctor.IsEmpty());
+  EXPECT_EQ(copied_ctor.ExifCameraModel(), "Canon-EOS 5D-50.000000-20x10");
+  Bitmap copied_assign;
+  copied_assign = meta_bitmap;
+  EXPECT_TRUE(copied_assign.IsEmpty());
+  EXPECT_EQ(copied_assign.ExifCameraModel(), "Canon-EOS 5D-50.000000-20x10");
+
+  // Pixel-consuming operations must fail loudly on a metadata-only bitmap.
+  EXPECT_THROW(meta_bitmap.Write(dir / "out.png"), std::invalid_argument);
+  EXPECT_THROW(meta_bitmap.CloneAsGrey(), std::invalid_argument);
+  EXPECT_THROW(meta_bitmap.CloneAsRGB(), std::invalid_argument);
+  EXPECT_THROW(meta_bitmap.Rescale(10, 5), std::invalid_argument);
+  EXPECT_THROW(meta_bitmap.Crop(0, 0, 10, 5), std::invalid_argument);
+  EXPECT_THROW(meta_bitmap.Thumbnail(100), std::invalid_argument);
+  EXPECT_THROW(meta_bitmap.Fill(BitmapColor<uint8_t>(0)),
+               std::invalid_argument);
+  EXPECT_THROW(meta_bitmap.Rot90(1), std::invalid_argument);
+
+  // Missing and invalid files fail without mutating the bitmap or leaking
+  // pending OIIO errors.
+  const auto invalid_path = dir / "invalid.jpg";
+  std::ofstream(invalid_path) << "not an image";
+  for (const auto& bad_path : {dir / "missing.jpg", invalid_path}) {
+    EXPECT_FALSE(meta_bitmap.ReadMetaData(bad_path));
+    EXPECT_EQ(meta_bitmap.Width(), 20);
+    EXPECT_EQ(meta_bitmap.Height(), 10);
+    EXPECT_EQ(meta_bitmap.ExifCameraModel(), "Canon-EOS 5D-50.000000-20x10");
+    EXPECT_TRUE(OIIO::geterror().empty());
   }
 }
 

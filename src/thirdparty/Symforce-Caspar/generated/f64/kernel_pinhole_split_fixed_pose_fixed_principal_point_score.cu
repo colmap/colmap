@@ -1,3 +1,6 @@
+#include <stdexcept>
+#include <string>
+
 #include <cooperative_groups.h>
 #include <cooperative_groups/details/partitioning.h>
 #include <cooperative_groups/memcpy_async.h>
@@ -11,78 +14,70 @@ namespace cg = cooperative_groups;
 
 namespace caspar {
 
-__global__ void __launch_bounds__(1024, 1)
-    PinholeSplitFixedPoseFixedPrincipalPointScoreKernel(
-        double *sensor_from_rig, unsigned int sensor_from_rig_num_alloc,
-        double *focal, unsigned int focal_num_alloc, SharedIndex *focal_indices,
-        double *point, unsigned int point_num_alloc, SharedIndex *point_indices,
-        double *pixel, unsigned int pixel_num_alloc, double *pose,
-        unsigned int pose_num_alloc, double *principal_point,
-        unsigned int principal_point_num_alloc, double *const out_rTr,
-        size_t problem_size) {
+__global__ void __launch_bounds__(1024, 1) PinholeSplitFixedPoseFixedPrincipalPointScoreKernel(
+    double* sensor_from_rig, unsigned int sensor_from_rig_num_alloc, double* focal,
+    unsigned int focal_num_alloc, SharedIndex* focal_indices, double* point,
+    unsigned int point_num_alloc, SharedIndex* point_indices, double* pixel,
+    unsigned int pixel_num_alloc, double* pose, unsigned int pose_num_alloc,
+    double* principal_point, unsigned int principal_point_num_alloc, double* const out_rTr,
+    size_t problem_size) {
   const int global_thread_idx = blockIdx.x * blockDim.x + threadIdx.x;
-  __shared__ uint8_t inout_shared[16384];
+  // Scratch data, then the shared indices of each shared accessor; dynamic, so that it may exceed
+  // the 48 KB static shared memory limit (see the launch below).
+  extern __shared__ __align__(16) uint8_t inout_shared[];
+  constexpr unsigned int focal_indices_shared_offset = 16384;
+  constexpr unsigned int point_indices_shared_offset = 24576;
 
-  __shared__ SharedIndex focal_indices_loc[1024];
+  SharedIndex* const focal_indices_loc =
+      reinterpret_cast<SharedIndex*>(inout_shared + focal_indices_shared_offset);
   focal_indices_loc[threadIdx.x] =
-      (global_thread_idx < problem_size
-           ? focal_indices[global_thread_idx]
-           : SharedIndex{0xffffffff, 0xffff, 0xffff});
-  __shared__ SharedIndex point_indices_loc[1024];
+      (global_thread_idx < problem_size ? focal_indices[global_thread_idx]
+                                        : SharedIndex{0xffffffff, 0xffff, 0xffff});
+  SharedIndex* const point_indices_loc =
+      reinterpret_cast<SharedIndex*>(inout_shared + point_indices_shared_offset);
   point_indices_loc[threadIdx.x] =
-      (global_thread_idx < problem_size
-           ? point_indices[global_thread_idx]
-           : SharedIndex{0xffffffff, 0xffff, 0xffff});
+      (global_thread_idx < problem_size ? point_indices[global_thread_idx]
+                                        : SharedIndex{0xffffffff, 0xffff, 0xffff});
 
   __shared__ double out_rTr_local[1];
 
-  double r0 = 0, r1 = 0, r2 = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, r8 = 0,
-         r9 = 0, r10 = 0, r11 = 0, r12 = 0, r13 = 0, r14 = 0, r15 = 0, r16 = 0,
-         r17 = 0, r18 = 0, r19 = 0, r20 = 0, r21 = 0, r22 = 0, r23 = 0, r24 = 0,
-         r25 = 0, r26 = 0, r27 = 0, r28 = 0, r29 = 0, r30 = 0, r31 = 0, r32 = 0,
-         r33 = 0, r34 = 0, r35 = 0, r36 = 0, r37 = 0, r38 = 0, r39 = 0, r40 = 0,
+  double r0 = 0, r1 = 0, r2 = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, r8 = 0, r9 = 0, r10 = 0,
+         r11 = 0, r12 = 0, r13 = 0, r14 = 0, r15 = 0, r16 = 0, r17 = 0, r18 = 0, r19 = 0, r20 = 0,
+         r21 = 0, r22 = 0, r23 = 0, r24 = 0, r25 = 0, r26 = 0, r27 = 0, r28 = 0, r29 = 0, r30 = 0,
+         r31 = 0, r32 = 0, r33 = 0, r34 = 0, r35 = 0, r36 = 0, r37 = 0, r38 = 0, r39 = 0, r40 = 0,
          r41 = 0, r42 = 0, r43 = 0, r44 = 0;
 
   if (global_thread_idx < problem_size) {
-    ReadIdx2<1024, double, double, double2>(principal_point,
-                                            0 * principal_point_num_alloc,
+    ReadIdx2<1024, double, double, double2>(principal_point, 0 * principal_point_num_alloc,
                                             global_thread_idx, r0, r1);
-    ReadIdx2<1024, double, double, double2>(pixel, 0 * pixel_num_alloc,
-                                            global_thread_idx, r2, r3);
+    ReadIdx2<1024, double, double, double2>(pixel, 0 * pixel_num_alloc, global_thread_idx, r2, r3);
     r4 = -1.00000000000000000e+00;
     r2 = fma(r2, r4, r0);
   };
   LoadShared<2, double, double>(focal, 0 * focal_num_alloc, focal_indices_loc,
-                                (double *)inout_shared);
+                                (double*)inout_shared);
   if (global_thread_idx < problem_size) {
-    ReadShared2<double>((double *)inout_shared,
-                        focal_indices_loc[threadIdx.x].target, r0, r5);
+    ReadShared2<double>((double*)inout_shared, focal_indices_loc[threadIdx.x].target, r0, r5);
   };
   __syncthreads();
   if (global_thread_idx < problem_size) {
-    ReadIdx2<1024, double, double, double2>(sensor_from_rig,
-                                            4 * sensor_from_rig_num_alloc,
+    ReadIdx2<1024, double, double, double2>(sensor_from_rig, 4 * sensor_from_rig_num_alloc,
                                             global_thread_idx, r6, r7);
   };
   LoadShared<2, double, double>(point, 0 * point_num_alloc, point_indices_loc,
-                                (double *)inout_shared);
+                                (double*)inout_shared);
   if (global_thread_idx < problem_size) {
-    ReadShared2<double>((double *)inout_shared,
-                        point_indices_loc[threadIdx.x].target, r8, r9);
+    ReadShared2<double>((double*)inout_shared, point_indices_loc[threadIdx.x].target, r8, r9);
   };
   __syncthreads();
   if (global_thread_idx < problem_size) {
     r10 = -2.00000000000000000e+00;
-    ReadIdx2<1024, double, double, double2>(sensor_from_rig,
-                                            2 * sensor_from_rig_num_alloc,
+    ReadIdx2<1024, double, double, double2>(sensor_from_rig, 2 * sensor_from_rig_num_alloc,
                                             global_thread_idx, r11, r12);
-    ReadIdx2<1024, double, double, double2>(pose, 2 * pose_num_alloc,
-                                            global_thread_idx, r13, r14);
-    ReadIdx2<1024, double, double, double2>(sensor_from_rig,
-                                            0 * sensor_from_rig_num_alloc,
+    ReadIdx2<1024, double, double, double2>(pose, 2 * pose_num_alloc, global_thread_idx, r13, r14);
+    ReadIdx2<1024, double, double, double2>(sensor_from_rig, 0 * sensor_from_rig_num_alloc,
                                             global_thread_idx, r15, r16);
-    ReadIdx2<1024, double, double, double2>(pose, 0 * pose_num_alloc,
-                                            global_thread_idx, r17, r18);
+    ReadIdx2<1024, double, double, double2>(pose, 0 * pose_num_alloc, global_thread_idx, r17, r18);
     r19 = fma(r15, r18, r12 * r13);
     r20 = r16 * r17;
     r19 = fma(r4, r20, r19);
@@ -112,24 +107,21 @@ __global__ void __launch_bounds__(1024, 1)
     r29 = fma(r19, r14, r27);
   };
   LoadShared<1, double, double>(point, 2 * point_num_alloc, point_indices_loc,
-                                (double *)inout_shared);
+                                (double*)inout_shared);
   if (global_thread_idx < problem_size) {
-    ReadShared1<double>((double *)inout_shared,
-                        point_indices_loc[threadIdx.x].target, r30);
+    ReadShared1<double>((double*)inout_shared, point_indices_loc[threadIdx.x].target, r30);
   };
   __syncthreads();
   if (global_thread_idx < problem_size) {
     r31 = r6 * r22;
     r32 = r19 * r26;
     r31 = fma(r28, r31, r32);
-    ReadIdx1<1024, double, double, double>(pose, 6 * pose_num_alloc,
-                                           global_thread_idx, r33);
+    ReadIdx1<1024, double, double, double>(pose, 6 * pose_num_alloc, global_thread_idx, r33);
     r34 = r15 * r11;
     r34 = r34 * r6;
     r35 = r16 * r12;
     r36 = fma(r6, r35, r34);
-    ReadIdx2<1024, double, double, double2>(pose, 4 * pose_num_alloc,
-                                            global_thread_idx, r37, r38);
+    ReadIdx2<1024, double, double, double2>(pose, 4 * pose_num_alloc, global_thread_idx, r37, r38);
     r39 = r11 * r12;
     r40 = r15 * r16;
     r40 = r40 * r6;
@@ -147,8 +139,8 @@ __global__ void __launch_bounds__(1024, 1)
     r24 = fma(r37, r42, r24);
     r42 = r0 * r24;
     r39 = 1.00000000000000008e-15;
-    ReadIdx1<1024, double, double, double>(
-        sensor_from_rig, 6 * sensor_from_rig_num_alloc, global_thread_idx, r36);
+    ReadIdx1<1024, double, double, double>(sensor_from_rig, 6 * sensor_from_rig_num_alloc,
+                                           global_thread_idx, r36);
     r32 = fma(r22, r14, r32);
     r32 = fma(r8, r32, r36);
     r35 = fma(r10, r35, r34);
@@ -197,30 +189,42 @@ __global__ void __launch_bounds__(1024, 1)
     r4 = fma(r23, r20, r4);
     r4 = fma(r4, r4, r2 * r2);
   };
-  SumStore<double>(out_rTr_local, (double *)inout_shared, 0,
-                   global_thread_idx < problem_size, r4);
+  SumStore<double>(out_rTr_local, (double*)inout_shared, 0, global_thread_idx < problem_size, r4);
   SumFlushFinal<double>(out_rTr_local, out_rTr, 1);
 }
 
 void PinholeSplitFixedPoseFixedPrincipalPointScore(
-    double *sensor_from_rig, unsigned int sensor_from_rig_num_alloc,
-    double *focal, unsigned int focal_num_alloc, SharedIndex *focal_indices,
-    double *point, unsigned int point_num_alloc, SharedIndex *point_indices,
-    double *pixel, unsigned int pixel_num_alloc, double *pose,
-    unsigned int pose_num_alloc, double *principal_point,
-    unsigned int principal_point_num_alloc, double *const out_rTr,
+    double* sensor_from_rig, unsigned int sensor_from_rig_num_alloc, double* focal,
+    unsigned int focal_num_alloc, SharedIndex* focal_indices, double* point,
+    unsigned int point_num_alloc, SharedIndex* point_indices, double* pixel,
+    unsigned int pixel_num_alloc, double* pose, unsigned int pose_num_alloc,
+    double* principal_point, unsigned int principal_point_num_alloc, double* const out_rTr,
     size_t problem_size) {
-
   if (problem_size == 0) {
     return;
   }
 
   const int n_blocks = (problem_size + 1024 - 1) / 1024;
-  PinholeSplitFixedPoseFixedPrincipalPointScoreKernel<<<n_blocks, 1024>>>(
-      sensor_from_rig, sensor_from_rig_num_alloc, focal, focal_num_alloc,
-      focal_indices, point, point_num_alloc, point_indices, pixel,
-      pixel_num_alloc, pose, pose_num_alloc, principal_point,
+  // Kernels using more than 48 KB of shared memory per block must opt in.
+  static const cudaError_t attribute_error =
+      cudaFuncSetAttribute(PinholeSplitFixedPoseFixedPrincipalPointScoreKernel,
+                           cudaFuncAttributeMaxDynamicSharedMemorySize, 32768);
+  if (attribute_error != cudaSuccess) {
+    throw std::runtime_error(std::string("PinholeSplitFixedPoseFixedPrincipalPointScoreKernel: ") +
+                             cudaGetErrorString(attribute_error));
+  }
+  PinholeSplitFixedPoseFixedPrincipalPointScoreKernel<<<n_blocks, 1024, 32768>>>(
+      sensor_from_rig, sensor_from_rig_num_alloc, focal, focal_num_alloc, focal_indices, point,
+      point_num_alloc, point_indices, pixel, pixel_num_alloc, pose, pose_num_alloc, principal_point,
       principal_point_num_alloc, out_rTr, problem_size);
+  // A launch that fails (e.g. from exceeding shared memory or register limits) otherwise leaves its
+  // outputs untouched without any error.
+  const cudaError_t launch_error = cudaGetLastError();
+  if (launch_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("PinholeSplitFixedPoseFixedPrincipalPointScoreKernel launch failed: ") +
+        cudaGetErrorString(launch_error));
+  }
 }
 
-} // namespace caspar
+}  // namespace caspar

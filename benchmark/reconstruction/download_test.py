@@ -3,6 +3,7 @@
 import importlib
 import json
 import shutil
+import tarfile
 import zipfile
 from pathlib import Path
 from types import ModuleType
@@ -304,3 +305,98 @@ def test_download_rejects_old_eth3d_folder(
     )
     with pytest.raises(RuntimeError, match="rmdir eth3d"):
         download.main()
+
+
+@pytest.fixture
+def smerf_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, download: ModuleType
+) -> tuple[ModuleType, Path, str]:
+    """Patches download.py to fetch one SMERF archive from a local release."""
+    release_path = tmp_path / "release"
+    release_path.mkdir()
+    filename = "smerf-v1-nyc.tar"
+    archive_file = release_path / filename
+    with tarfile.open(archive_file, mode="w") as archive:
+        for rel, content in [
+            ("nyc/images/img0.JPG", b"image"),
+            ("nyc/sparse/0/cameras.bin", b"cams"),
+        ]:
+            tmp_src = tmp_path / rel
+            tmp_src.parent.mkdir(parents=True, exist_ok=True)
+            tmp_src.write_bytes(content)
+            archive.add(tmp_src, arcname=rel)
+
+    checksums_path = tmp_path / "smerf_checksums.json"
+    checksums_path.write_text(
+        json.dumps({filename: download.sha256(archive_file)})
+    )
+    monkeypatch.setattr(
+        download.smerf_dataset, "CHECKSUMS_PATH", checksums_path
+    )
+    monkeypatch.setattr(
+        download.smerf_dataset,
+        "load_manifest",
+        lambda: {
+            "version": 1,
+            "release": {
+                "repository": "colmap/colmap",
+                "tag": "datasets-smerf-v1",
+                "archive_prefix": "smerf-v1",
+            },
+            "source": {"captures": ["nyc"]},
+        },
+    )
+
+    def fake_download_file(
+        url: str, folder: Path, name: str | None = None
+    ) -> str:
+        name = name or url.split("/")[-1]
+        shutil.copy(release_path / url.split("/")[-1], folder / name)
+        return name
+
+    monkeypatch.setattr(download, "download_file", fake_download_file)
+    return download, release_path, filename
+
+
+def test_smerf_downloads_extracts_and_deletes_archive(
+    tmp_path: Path, smerf_release: tuple[ModuleType, Path, str]
+) -> None:
+    download, _, _ = smerf_release
+    data_path = tmp_path / "smerf"
+    download.download_smerf(data_path)
+    assert (data_path / "nyc/images/img0.JPG").read_bytes() == b"image"
+    assert (data_path / "nyc/sparse/0/cameras.bin").read_bytes() == b"cams"
+    assert sorted(p.name for p in data_path.iterdir()) == ["nyc"]
+
+
+def test_smerf_skips_extracted_and_reuses_valid_archive(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    smerf_release: tuple[ModuleType, Path, str],
+) -> None:
+    download, release_path, filename = smerf_release
+    data_path = tmp_path / "smerf"
+    data_path.mkdir()
+    shutil.copy(release_path / filename, data_path / filename)
+
+    def fail(*args: object) -> None:
+        raise AssertionError("Unexpected download")
+
+    monkeypatch.setattr(download, "download_file", fail)
+    download.download_smerf(data_path)
+    assert (data_path / "nyc/images/img0.JPG").read_bytes() == b"image"
+    # Rerunning skips the extracted capture, whose archive was deleted.
+    download.download_smerf(data_path)
+    assert sorted(p.name for p in data_path.iterdir()) == ["nyc"]
+
+
+def test_smerf_rejects_corrupt_archive(
+    tmp_path: Path, smerf_release: tuple[ModuleType, Path, str]
+) -> None:
+    download, release_path, filename = smerf_release
+    data_path = tmp_path / "smerf"
+    (release_path / filename).write_bytes(b"corrupt")
+    with pytest.raises(RuntimeError, match="Checksum mismatch"):
+        download.download_smerf(data_path)
+    assert not (data_path / f"{filename}.part").exists()
+    assert not (data_path / "nyc").exists()
