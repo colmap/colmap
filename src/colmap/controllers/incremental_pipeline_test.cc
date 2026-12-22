@@ -8,7 +8,10 @@
 #include "colmap/scene/database.h"
 #include "colmap/scene/reconstruction_matchers.h"
 #include "colmap/scene/synthetic.h"
+#include "colmap/util/logging.h"
 #include "colmap/util/testing.h"
+
+#include <string_view>
 
 #include <gtest/gtest.h>
 
@@ -946,6 +949,159 @@ TEST(IncrementalPipelineOptions, EffBaMaxNumIterations) {
   options.ba_global_max_num_iterations = 13;
   EXPECT_EQ(options.EffBaLocalMaxNumIterations(), 7);
   EXPECT_EQ(options.EffBaGlobalMaxNumIterations(), 13);
+}
+
+class GlobalRefinementLogCounter : public google::LogSink {
+ public:
+  GlobalRefinementLogCounter() { google::AddLogSink(this); }
+  ~GlobalRefinementLogCounter() override { google::RemoveLogSink(this); }
+
+  void send(google::LogSeverity severity,
+            const char*,
+            const char*,
+            int,
+            const struct ::tm*,
+            const char* message,
+            size_t message_len) override {
+    if (severity == google::GLOG_INFO) {
+      const std::string_view text(message, message_len);
+      if (text.find("Retriangulation and Global bundle adjustment") !=
+          std::string_view::npos) {
+        ++count_;
+      }
+    }
+  }
+
+  size_t Count() const { return count_; }
+
+ private:
+  size_t count_ = 0;
+};
+
+TEST(IncrementalPipeline, NoDuplicateFinalGlobalRefinement) {
+  const auto test_dir = CreateTestDir();
+
+  // Case 1: All frames register without hitting a growth Global BA threshold.
+  // IterativeGlobalRefinement must run once at the end, not twice.
+  {
+    auto database = Database::Open(test_dir / "database_case1.db");
+    Reconstruction gt_reconstruction;
+    SyntheticDatasetOptions synthetic_options;
+    synthetic_options.num_rigs = 1;
+    synthetic_options.num_cameras_per_rig = 1;
+    synthetic_options.num_frames_per_rig = 5;
+    synthetic_options.num_points3D = 50;
+    SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+
+    auto options = std::make_shared<IncrementalPipelineOptions>();
+    options->ba_global_frames_ratio = 100.0;
+    options->ba_global_points_ratio = 100.0;
+    options->ba_global_frames_freq = 1000;
+    options->ba_global_points_freq = 1000000;
+
+    GlobalRefinementLogCounter counter;
+    auto reconstruction_manager = std::make_shared<ReconstructionManager>();
+    IncrementalPipeline mapper(options, database, reconstruction_manager);
+    mapper.Run();
+
+    ASSERT_EQ(reconstruction_manager->Size(), 1);
+    EXPECT_EQ(reconstruction_manager->Get(0)->NumRegFrames(), 5);
+    EXPECT_EQ(counter.Count(), 1);
+  }
+
+  // Case 2: All frames register and the final registered frame already
+  // triggers a growth Global BA. Neither stagnation nor post-loop final Global
+  // BA should re-run on the same unchanged state.
+  {
+    auto database = Database::Open(test_dir / "database_case2.db");
+    Reconstruction gt_reconstruction;
+    SyntheticDatasetOptions synthetic_options;
+    synthetic_options.num_rigs = 1;
+    synthetic_options.num_cameras_per_rig = 1;
+    synthetic_options.num_frames_per_rig = 5;
+    synthetic_options.num_points3D = 50;
+    SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+
+    auto options = std::make_shared<IncrementalPipelineOptions>();
+    options->ba_global_frames_ratio = 100.0;
+    options->ba_global_points_ratio = 100.0;
+    options->ba_global_frames_freq = 3;
+    options->ba_global_points_freq = 1000000;
+
+    GlobalRefinementLogCounter counter;
+    auto reconstruction_manager = std::make_shared<ReconstructionManager>();
+    IncrementalPipeline mapper(options, database, reconstruction_manager);
+    mapper.Run();
+
+    ASSERT_EQ(reconstruction_manager->Size(), 1);
+    EXPECT_EQ(reconstruction_manager->Get(0)->NumRegFrames(), 5);
+    EXPECT_EQ(counter.Count(), 1);
+  }
+
+  // Case 3: Unregistrable frames remain when sub-model growth stagnates
+  // without a recent growth Global BA. Stagnation Global BA runs once and
+  // updates ba_prev_*, so post-loop final Global BA does not re-run when the
+  // retry registers zero additional frames.
+  {
+    auto database = Database::Open(test_dir / "database_case3.db");
+    Reconstruction gt_reconstruction1;
+    Reconstruction gt_reconstruction2;
+    SyntheticDatasetOptions synthetic_options;
+    synthetic_options.num_rigs = 1;
+    synthetic_options.num_cameras_per_rig = 1;
+    synthetic_options.num_frames_per_rig = 4;
+    synthetic_options.num_points3D = 50;
+    SynthesizeDataset(synthetic_options, &gt_reconstruction1, database.get());
+    SynthesizeDataset(synthetic_options, &gt_reconstruction2, database.get());
+
+    auto options = std::make_shared<IncrementalPipelineOptions>();
+    options->multiple_models = false;
+    options->ba_global_frames_ratio = 100.0;
+    options->ba_global_points_ratio = 100.0;
+    options->ba_global_frames_freq = 1000;
+    options->ba_global_points_freq = 1000000;
+
+    GlobalRefinementLogCounter counter;
+    auto reconstruction_manager = std::make_shared<ReconstructionManager>();
+    IncrementalPipeline mapper(options, database, reconstruction_manager);
+    mapper.Run();
+
+    ASSERT_EQ(reconstruction_manager->Size(), 1);
+    EXPECT_EQ(reconstruction_manager->Get(0)->NumRegFrames(), 4);
+    EXPECT_EQ(counter.Count(), 1);
+  }
+
+  // Case 4: Unregistrable frames remain, and the last registered frame already
+  // triggered a growth Global BA. Stagnation should not repeat an identical
+  // Global BA on the unchanged reconstruction.
+  {
+    auto database = Database::Open(test_dir / "database_case4.db");
+    Reconstruction gt_reconstruction1;
+    Reconstruction gt_reconstruction2;
+    SyntheticDatasetOptions synthetic_options;
+    synthetic_options.num_rigs = 1;
+    synthetic_options.num_cameras_per_rig = 1;
+    synthetic_options.num_frames_per_rig = 5;
+    synthetic_options.num_points3D = 50;
+    SynthesizeDataset(synthetic_options, &gt_reconstruction1, database.get());
+    SynthesizeDataset(synthetic_options, &gt_reconstruction2, database.get());
+
+    auto options = std::make_shared<IncrementalPipelineOptions>();
+    options->multiple_models = false;
+    options->ba_global_frames_ratio = 100.0;
+    options->ba_global_points_ratio = 100.0;
+    options->ba_global_frames_freq = 3;
+    options->ba_global_points_freq = 1000000;
+
+    GlobalRefinementLogCounter counter;
+    auto reconstruction_manager = std::make_shared<ReconstructionManager>();
+    IncrementalPipeline mapper(options, database, reconstruction_manager);
+    mapper.Run();
+
+    ASSERT_EQ(reconstruction_manager->Size(), 1);
+    EXPECT_EQ(reconstruction_manager->Get(0)->NumRegFrames(), 5);
+    EXPECT_EQ(counter.Count(), 1);
+  }
 }
 
 }  // namespace

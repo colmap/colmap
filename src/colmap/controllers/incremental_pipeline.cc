@@ -580,6 +580,7 @@ IncrementalPipeline::Status IncrementalPipeline::ReconstructSubModel(
   size_t snapshot_prev_num_reg_frames = reconstruction->NumRegFrames();
   size_t ba_prev_num_reg_frames = reconstruction->NumRegFrames();
   size_t ba_prev_num_points = reconstruction->NumPoints3D();
+  bool has_run_global_refinement = false;
 
   std::vector<bool> structure_less_flags;
   if (options_->structure_less_registration_only) {
@@ -685,6 +686,7 @@ IncrementalPipeline::Status IncrementalPipeline::ReconstructSubModel(
         }
         ba_prev_num_points = reconstruction->NumPoints3D();
         ba_prev_num_reg_frames = reconstruction->NumRegFrames();
+        has_run_global_refinement = true;
       }
 
       if (options_->extract_colors) {
@@ -709,13 +711,28 @@ IncrementalPipeline::Status IncrementalPipeline::ReconstructSubModel(
       break;
     }
 
+    if (reconstruction->NumRegFrames() >= reconstruction->NumFrames()) {
+      break;
+    }
+
     // If no image could be registered, try a single final global iterative
     // bundle adjustment and try again to register one image. If this fails
     // once, then exit the incremental mapping.
     if (!reg_next_success && prev_reg_next_success) {
+      if (has_run_global_refinement &&
+          reconstruction->NumRegFrames() == ba_prev_num_reg_frames &&
+          reconstruction->NumPoints3D() == ba_prev_num_points) {
+        break;
+      }
       IterativeGlobalRefinement(*options_, mapper_options, mapper, [this]() {
         return CheckIfStopped();
       });
+      if (CheckIfStopped() || CheckReachedMaxRuntime()) {
+        break;
+      }
+      ba_prev_num_points = reconstruction->NumPoints3D();
+      ba_prev_num_reg_frames = reconstruction->NumRegFrames();
+      has_run_global_refinement = true;
     }
   } while (reg_next_success || prev_reg_next_success);
 
@@ -725,8 +742,8 @@ IncrementalPipeline::Status IncrementalPipeline::ReconstructSubModel(
 
   // Only run final global BA, if last incremental BA was not global.
   if (reconstruction->NumRegFrames() > 0 &&
-      reconstruction->NumRegFrames() != ba_prev_num_reg_frames &&
-      reconstruction->NumPoints3D() != ba_prev_num_points) {
+      (reconstruction->NumRegFrames() != ba_prev_num_reg_frames ||
+       reconstruction->NumPoints3D() != ba_prev_num_points)) {
     IterativeGlobalRefinement(*options_, mapper_options, mapper, [this]() {
       return CheckIfStopped();
     });
