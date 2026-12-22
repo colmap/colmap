@@ -172,6 +172,7 @@ void StereoFusion::Run() {
   }
 
   if (CheckIfStopped()) {
+    workspace_.reset();
     run_timer.PrintMinutes();
     return;
   }
@@ -314,6 +315,9 @@ void StereoFusion::Run() {
         " in %.3fs (%d points)", timer.ElapsedSeconds(), total_fused_points);
   }
 
+  // Row tasks have joined and the gather only reads worker outputs.
+  workspace_.reset();
+
   fused_points_.reserve(total_fused_points);
   fused_points_visibility_.reserve(total_fused_points);
   for (size_t thread_id = 0; thread_id < task_fused_points_.size();
@@ -321,7 +325,7 @@ void StereoFusion::Run() {
     fused_points_.insert(fused_points_.end(),
                          task_fused_points_[thread_id].begin(),
                          task_fused_points_[thread_id].end());
-    task_fused_points_[thread_id].clear();
+    std::vector<PlyPoint>().swap(task_fused_points_[thread_id]);
 
     fused_points_visibility_.insert(
         fused_points_visibility_.end(),
@@ -329,7 +333,8 @@ void StereoFusion::Run() {
             task_fused_points_visibility_[thread_id].begin()),
         std::make_move_iterator(
             task_fused_points_visibility_[thread_id].end()));
-    task_fused_points_visibility_[thread_id].clear();
+    std::vector<std::vector<int>>().swap(
+        task_fused_points_visibility_[thread_id]);
   }
 
   if (fused_points_.empty()) {
