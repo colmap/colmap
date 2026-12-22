@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import csv
+import math
 import tempfile
 from collections import defaultdict
 from pathlib import Path
@@ -13,6 +14,7 @@ import pycolmap
 from .utils import Dataset, SceneInfo
 
 _POINTS3D_FILENAME = "points3D.txt"
+_SCALE_FACTOR_FILENAME = "scale_factor.txt"
 _TRAIN_LABELS_FILENAME = "train_labels.csv"
 # Scene label used by IMC2025 to mark images that do not belong to any scene.
 _OUTLIER_SCENE = "outliers"
@@ -83,6 +85,9 @@ class _DatasetIMC(Dataset):
 
     @property
     def position_accuracy_gt(self) -> float:
+        # Approximate floor in GT pose units. IMC2023/2024 sfm/ models are
+        # metric only where sfm/scale_factor.txt is shipped (applied in
+        # prepare_scene); remaining scenes stay in normalized SfM units.
         return 0.02
 
     @property
@@ -216,6 +221,19 @@ class _DatasetIMC(Dataset):
         )
         for point3D_id, point3D in points3D.items():
             sparse_gt.add_point3D_with_id(point3D_id, point3D)
+
+        scale_factor_path = sfm_path / _SCALE_FACTOR_FILENAME
+        if scale_factor_path.is_file():
+            scale = float(scale_factor_path.read_text(encoding="ascii").strip())
+            if not math.isfinite(scale) or scale <= 0.0:
+                raise ValueError(
+                    f"Invalid scale factor {scale!r} in {scale_factor_path}"
+                )
+            sparse_gt.transform(
+                pycolmap.Sim3d(
+                    scale, pycolmap.Rotation3d(), np.zeros(3, dtype=np.float64)
+                )
+            )
 
         scene_info.sparse_gt_path.mkdir(exist_ok=True)
         sparse_gt.write(scene_info.sparse_gt_path)
