@@ -40,7 +40,11 @@ class CasparBundleAdjuster : public BundleAdjuster {
              "The option will be ignored and eligible rig rotations will be "
              "refined.";
     }
-    if (options_.camera_bounds.mode != CameraParamBoundsMode::OFF) {
+    const bool refine_intrinsics = options_.refine_focal_length ||
+                                   options_.refine_principal_point ||
+                                   options_.refine_extra_params;
+    if (refine_intrinsics &&
+        options_.camera_bounds.mode != CameraParamBoundsMode::OFF) {
       for (const image_t image_id : config_.Images()) {
         if (!reconstruction_.ExistsImage(image_id)) {
           continue;
@@ -50,9 +54,8 @@ class CasparBundleAdjuster : public BundleAdjuster {
             ShouldBoundCameraParams(options_.camera_bounds.mode,
                                     camera.model_id)) {
           LOG_FIRST_N(WARNING, 1)
-              << "Caspar does not support camera_bounds. Bounds will be "
-                 "ignored for camera "
-              << camera.camera_id << ".";
+              << "Caspar does not support camera_bounds. Camera parameter "
+                 "bounds will be ignored.";
           break;
         }
       }

@@ -158,5 +158,111 @@ TEST(CameraParamBoundsBufferCostFunction,
   EXPECT_NEAR(x[1], expected_x1, 1e-7);
 }
 
+TEST(CameraParamBoundsBufferCostFunction,
+     CameraModelFactoryNeutralAndCustomFocalRanges) {
+  constexpr size_t kWidth = 1000;
+  constexpr size_t kHeight = 800;
+
+  // EUCM: neutral default has alpha = 0 (on lower bound) and beta = 1.
+  // Verify alpha=0 stays strictly in the zero-residual interior while upper
+  // alpha and focal walls remain active.
+  {
+    const CameraParamBounds bounds = CameraModelParamsBounds(
+        EUCMCameraModel::model_id, kWidth, kHeight, 0.1, 10.0, 100.0);
+    const std::vector<bool> is_const(bounds.lower.size(), false);
+    std::unique_ptr<ceres::CostFunction> cost(
+        CameraParamBoundsBufferCostFunction::Create(
+            EUCMCameraModel::model_id, kWidth, kHeight, bounds, is_const));
+    ASSERT_NE(cost, nullptr);
+    ASSERT_EQ(cost->num_residuals(), 6);
+
+    const std::vector<double> defaults = CameraModelInitializeParams(
+        EUCMCameraModel::model_id, 1200.0, kWidth, kHeight);
+    std::vector<double> r(cost->num_residuals());
+    const double* params[1] = {defaults.data()};
+    ASSERT_TRUE(cost->Evaluate(params, r.data(), nullptr));
+    for (double ri : r) {
+      EXPECT_DOUBLE_EQ(ri, 0.0);
+    }
+
+    // Just below upper bound of alpha (idx 4, upper = 1.0) triggers residual,
+    // while alpha = 0.0 (lower bound) stays strictly zero.
+    std::vector<double> near_hi = defaults;
+    near_hi[4] = bounds.upper[4] - 1e-6;
+    params[0] = near_hi.data();
+    ASSERT_TRUE(cost->Evaluate(params, r.data(), nullptr));
+    EXPECT_GT(r[4], 0.0);
+  }
+
+  // Custom telephoto [2.0, 5.0], wide-angle [0.1, 0.8], and boundary-adjacent
+  // [1.19, 5.0] focal ranges must produce active, well-conditioned two-sided
+  // focal buffer walls (not anchored to heuristic 1.2 * max_size).
+  for (const auto& [min_ratio, max_ratio] :
+       std::vector<std::pair<double, double>>{
+           {2.0, 5.0}, {0.1, 0.8}, {1.19, 5.0}}) {
+    const CameraParamBounds bounds =
+        CameraModelParamsBounds(CameraModelId::kSimplePinhole,
+                                kWidth,
+                                kHeight,
+                                min_ratio,
+                                max_ratio,
+                                100.0);
+    // Refine only focal length (idx 0); principal point constant.
+    const std::vector<bool> is_const = {false, true, true};
+    std::unique_ptr<ceres::CostFunction> cost(
+        CameraParamBoundsBufferCostFunction::Create(
+            CameraModelId::kSimplePinhole, kWidth, kHeight, bounds, is_const));
+    ASSERT_NE(cost, nullptr);
+    ASSERT_EQ(cost->num_residuals(), 1);
+
+    const double lo = bounds.lower[0];
+    const double hi = bounds.upper[0];
+    const double mid = 0.5 * (lo + hi);
+    double r = 0.0;
+    double J[3] = {0.0, 0.0, 0.0};
+    double* jacs[1] = {J};
+
+    std::vector<double> x = {mid, 500.0, 400.0};
+    const double* params[1] = {x.data()};
+    ASSERT_TRUE(cost->Evaluate(params, &r, jacs));
+    EXPECT_DOUBLE_EQ(r, 0.0);
+    EXPECT_DOUBLE_EQ(J[0], 0.0);
+
+    // Near lower bound: active negative residual and finite positive slope.
+    x[0] = lo + 1e-6;
+    ASSERT_TRUE(cost->Evaluate(params, &r, jacs));
+    EXPECT_LT(r, 0.0);
+    EXPECT_GT(J[0], 0.0);
+    const double expected_b_lo = std::min(
+        CameraParamBoundsBufferCostFunction::kBufferFrac * (hi - lo), 0.1 * lo);
+    EXPECT_NEAR(J[0],
+                CameraParamBoundsBufferCostFunction::kWeight / expected_b_lo,
+                1e-9);
+
+    // Near upper bound: active positive residual and finite positive slope.
+    x[0] = hi - 1e-6;
+    ASSERT_TRUE(cost->Evaluate(params, &r, jacs));
+    EXPECT_GT(r, 0.0);
+    const double expected_b_hi =
+        CameraParamBoundsBufferCostFunction::kBufferFrac * (hi - lo);
+    EXPECT_NEAR(J[0],
+                CameraParamBoundsBufferCostFunction::kWeight / expected_b_hi,
+                1e-9);
+  }
+
+  // All-constant camera returns nullptr.
+  {
+    const CameraParamBounds bounds = CameraModelParamsBounds(
+        CameraModelId::kSimplePinhole, kWidth, kHeight, 0.1, 10.0, 100.0);
+    EXPECT_EQ(CameraParamBoundsBufferCostFunction::Create(
+                  CameraModelId::kSimplePinhole,
+                  kWidth,
+                  kHeight,
+                  bounds,
+                  {true, true, true}),
+              nullptr);
+  }
+}
+
 }  // namespace
 }  // namespace colmap

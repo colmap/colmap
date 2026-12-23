@@ -7,6 +7,8 @@
 #include <QtCore>
 #include <QtWidgets>
 #include <filesystem>
+#include <functional>
+#include <string_view>
 
 namespace colmap {
 
@@ -44,6 +46,28 @@ class OptionsWidget : public QWidget {
                                      double step = 0.01,
                                      int decimals = 2);
   QCheckBox* AddOptionBool(bool* option, const std::string& label_text);
+  template <typename EnumType, typename StringsContainer>
+  QComboBox* AddOptionEnum(EnumType* option,
+                           const std::string& label_text,
+                           const StringsContainer& names) {
+    QComboBox* combo = new QComboBox(this);
+    for (const std::string_view name : names) {
+      combo->addItem(QString::fromUtf8(name.data(), name.size()));
+    }
+    combo->setCurrentIndex(static_cast<int>(*option));
+    connect(combo,
+            QOverload<int>::of(&QComboBox::currentIndexChanged),
+            [option](int idx) { *option = static_cast<EnumType>(idx); });
+    AddOptionRow(label_text, combo, option);
+    options_enum_.emplace_back(
+        [combo, option]() {
+          combo->setCurrentIndex(static_cast<int>(*option));
+        },
+        [combo, option]() {
+          *option = static_cast<EnumType>(combo->currentIndex());
+        });
+    return combo;
+  }
   QLineEdit* AddOptionText(std::string* option, const std::string& label_text);
   QLineEdit* AddOptionFilePath(std::filesystem::path* option,
                                const std::string& label_text);
@@ -81,6 +105,8 @@ class OptionsWidget : public QWidget {
   std::vector<std::pair<QDoubleSpinBox*, double*>> options_double_;
   std::vector<std::pair<QDoubleSpinBox*, double*>> options_double_log_;
   std::vector<std::pair<QCheckBox*, bool*>> options_bool_;
+  std::vector<std::pair<std::function<void()>, std::function<void()>>>
+      options_enum_;
   std::vector<std::pair<QLineEdit*, std::string*>> options_text_;
   std::vector<std::pair<QLineEdit*, std::filesystem::path*>> options_path_;
 
