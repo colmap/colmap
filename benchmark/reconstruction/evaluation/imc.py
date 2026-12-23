@@ -194,16 +194,11 @@ class _DatasetIMC(Dataset):
                 return
             marker_path = scene_info.sparse_gt_path / _APPLIED_SCALE_MARKER
             if marker_path.is_file():
-                try:
-                    applied = float(
-                        marker_path.read_text(encoding="ascii").strip()
-                    )
-                    if math.isclose(
-                        applied, expected_scale, rel_tol=1e-9, abs_tol=0.0
-                    ):
-                        return
-                except ValueError:
-                    pass
+                applied = float(marker_path.read_text(encoding="ascii").strip())
+                if math.isclose(
+                    applied, expected_scale, rel_tol=1e-9, abs_tol=0.0
+                ):
+                    return
 
         sparse_sfm = _read_sparse_sfm_without_points3D(sfm_path)
         sparse_gt = pycolmap.Reconstruction()
