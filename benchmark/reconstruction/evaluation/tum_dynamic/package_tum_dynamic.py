@@ -16,10 +16,8 @@ Example (from benchmark/reconstruction):
 """
 
 import argparse
-import bisect
 import hashlib
 import json
-import math
 import tarfile
 import tempfile
 from pathlib import Path
@@ -29,6 +27,11 @@ import numpy as np
 import requests
 
 from ..tartanair.package_tartanair_v2 import add_bytes
+from ..tum_format import (
+    interpolate_pose,
+    parse_groundtruth_poses,
+    parse_rgb_list,
+)
 from ..utils import sha256
 from . import CHECKSUMS_PATH, MANIFEST_PATH, archive_name, load_manifest
 
@@ -49,87 +52,6 @@ def download_cc_by_4_license() -> bytes:
     if digest != CC_BY_4_0_LICENSE_SHA256:
         raise RuntimeError(f"Unexpected CC BY 4.0 license SHA-256: {digest}")
     return license_data
-
-
-def parse_rgb_list(text: str) -> list[tuple[float, str]]:
-    """Parse TUM rgb.txt into sorted (timestamp, relative_path) pairs."""
-    entries: list[tuple[float, str]] = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        ts_str, rel_path = stripped.split(maxsplit=1)
-        entries.append((float(ts_str), rel_path.strip()))
-    entries.sort(key=lambda item: item[0])
-    return entries
-
-
-def parse_groundtruth_poses(
-    text: str,
-) -> list[tuple[float, np.ndarray, np.ndarray]]:
-    """Parse TUM groundtruth.txt into sorted (timestamp, t_xyz, q_xyzw)."""
-    poses: list[tuple[float, np.ndarray, np.ndarray]] = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        parts = stripped.split()
-        ts = float(parts[0])
-        trans = np.array([float(x) for x in parts[1:4]], dtype=np.float64)
-        quat = np.array([float(x) for x in parts[4:8]], dtype=np.float64)
-        norm = float(np.linalg.norm(quat))
-        if norm <= 0.0:
-            continue
-        quat /= norm
-        poses.append((ts, trans, quat))
-    poses.sort(key=lambda item: item[0])
-    return poses
-
-
-def slerp_xyzw(q0: np.ndarray, q1: np.ndarray, alpha: float) -> np.ndarray:
-    """Shortest-arc spherical linear interpolation for xyzw unit quaternions."""
-    dot = float(np.dot(q0, q1))
-    q1_adj = -q1 if dot < 0.0 else q1
-    dot = abs(dot)
-    if dot >= 0.999999:
-        out = (1.0 - alpha) * q0 + alpha * q1_adj
-    else:
-        theta = math.acos(min(dot, 1.0))
-        sin_theta = math.sin(theta)
-        w0 = math.sin((1.0 - alpha) * theta) / sin_theta
-        w1 = math.sin(alpha * theta) / sin_theta
-        out = w0 * q0 + w1 * q1_adj
-    out /= float(np.linalg.norm(out))
-    return out
-
-
-def interpolate_pose(
-    timestamp: float,
-    gt_timestamps: list[float],
-    gt_poses: list[tuple[float, np.ndarray, np.ndarray]],
-    max_gap_s: float,
-) -> tuple[np.ndarray, np.ndarray] | None:
-    """Interpolate (t_xyz, q_xyzw) at timestamp within max_gap_s."""
-    if not gt_timestamps:
-        return None
-    if timestamp < gt_timestamps[0] or timestamp > gt_timestamps[-1]:
-        return None
-
-    idx = bisect.bisect_left(gt_timestamps, timestamp)
-    if idx < len(gt_timestamps) and gt_timestamps[idx] == timestamp:
-        _, trans, quat = gt_poses[idx]
-        return trans.copy(), quat.copy()
-
-    t0, trans0, quat0 = gt_poses[idx - 1]
-    t1, trans1, quat1 = gt_poses[idx]
-    gap = t1 - t0
-    if gap <= 0.0 or gap > max_gap_s:
-        return None
-
-    alpha = (timestamp - t0) / gap
-    trans = (1.0 - alpha) * trans0 + alpha * trans1
-    quat = slerp_xyzw(quat0, quat1, alpha)
-    return trans, quat
 
 
 def _download_archive(url: str, target: Path) -> None:

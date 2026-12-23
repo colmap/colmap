@@ -28,6 +28,22 @@ official TUM RGB-D Freiburg 3 archives (`rgbd_dataset_freiburg3_*.tgz`):
 - Store the official undistorted Freiburg 3 RGB `PINHOLE` calibration
   (`640x480`, `fx=535.4, fy=539.2, cx=320.1, cy=247.6`) in `scene.json`.
 
+## Ground-Truth Accuracy Notes
+
+Per Sturm et al. (IROS 2012, Sec. VI-C), the motion-capture ground truth has
+`< 10 mm` absolute position error (`< 1 mm` frame-to-frame) and `~0.34°–0.49°`
+(`< 0.5°`) rotational noise (measured on the `fr1`/`fr2` setups and indicative
+for `fr3`). Consequently:
+
+- `position_accuracy_gt` is set to `0.01` m (`10 mm`).
+- Fine relative pose thresholds (`AUC@0.5°`, and to a lesser extent `AUC@1.0°`)
+  sit within the MoCap/rolling-shutter GT rotation noise floor; prefer
+  `AUC@5.0°` / `AUC@10.0°` and `--error_type absolute_auc` when comparing
+  high-accuracy SfM methods.
+- Short-baseline sequences (`*_static`, `*_rpy`) amplify cm-level position noise
+  in pairwise translation direction (`dt`), motivating the parallax guard in
+  #5429 and rotation accuracy floor in #5432.
+
 ## License & Citation
 
 The TUM RGB-D dataset is licensed under **Creative Commons Attribution 4.0

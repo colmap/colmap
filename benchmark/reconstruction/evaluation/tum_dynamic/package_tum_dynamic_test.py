@@ -5,18 +5,12 @@
 import inspect
 import io
 import json
-import math
 import tarfile
 from pathlib import Path
 
-import numpy as np
-
-from . import build_gt_reconstruction, load_manifest
-from .package_tum_dynamic import (
-    build_scene_archive,
-    interpolate_pose,
-    slerp_xyzw,
-)
+from ..tum_format import build_gt_reconstruction
+from . import load_manifest
+from .package_tum_dynamic import build_scene_archive
 
 
 def _add_tar_bytes(tar: tarfile.TarFile, name: str, data: bytes) -> None:
@@ -41,9 +35,7 @@ def _make_source_tgz(archive_path: Path, seq_name: str) -> None:
         _add_tar_bytes(tar, f"{root}/depth/10.030000.png", b"depth")
         for idx in range(40):
             ts = 10.02 + idx * 0.01
-            gt_lines.append(
-                f"{ts:.6f} {ts - 10.0:.6f} 0.0 0.0 0.0 0.0 0.0 1.0"
-            )
+            gt_lines.append(f"{ts:.6f} {ts - 10.0:.6f} 0.0 0.0 0.0 0.0 0.0 1.0")
         _add_tar_bytes(
             tar,
             f"{root}/rgb.txt",
@@ -54,34 +46,6 @@ def _make_source_tgz(archive_path: Path, seq_name: str) -> None:
             f"{root}/groundtruth.txt",
             ("\n".join(gt_lines) + "\n").encode("ascii"),
         )
-
-
-def test_slerp_and_interpolate_pose() -> None:
-    q0 = np.array([0.0, 0.0, 0.0, 1.0])
-    # 90 deg around Z, stored with negated sign to test shortest-arc SLERP.
-    q1 = -np.array([0.0, 0.0, math.sin(math.pi / 4), math.cos(math.pi / 4)])
-    q_mid = slerp_xyzw(q0, q1, 0.5)
-    expected = np.array(
-        [0.0, 0.0, math.sin(math.pi / 8), math.cos(math.pi / 8)]
-    )
-    np.testing.assert_allclose(q_mid, expected, atol=1e-7)
-
-    gt = [
-        (1.0, np.array([0.0, 0.0, 0.0]), q0),
-        (1.04, np.array([0.4, 0.0, 0.0]), q1),
-        (1.50, np.array([5.0, 0.0, 0.0]), q0),
-    ]
-    ts = [item[0] for item in gt]
-    assert interpolate_pose(0.99, ts, gt, 0.1) is None
-    assert interpolate_pose(1.51, ts, gt, 0.1) is None
-    # Gap between 1.04 and 1.50 exceeds max_gap_s=0.1.
-    assert interpolate_pose(1.20, ts, gt, 0.1) is None
-
-    res = interpolate_pose(1.02, ts, gt, 0.1)
-    assert res is not None
-    trans, quat = res
-    np.testing.assert_allclose(trans, [0.2, 0.0, 0.0], atol=1e-7)
-    np.testing.assert_allclose(quat, expected, atol=1e-7)
 
 
 def test_build_scene_archive_from_local_tgz(tmp_path: Path) -> None:
