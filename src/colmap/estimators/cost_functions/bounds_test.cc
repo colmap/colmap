@@ -14,11 +14,23 @@
 namespace colmap {
 namespace {
 
-TEST(CameraParamBoundsBufferCostFunction, InteriorZeroAndBufferJacobians) {
-  // Parameter block of size 4; only indices 0 and 3 have buffer walls.
+constexpr double kInf = std::numeric_limits<double>::infinity();
+
+TEST(CameraParamBoundsBufferCostFunction, InteriorZeroAndAsymmetricJacobians) {
+  // Parameter block of size 4:
+  // - idx 0: asymmetric two-sided buffer (lo_slope=40, hi_slope=25)
+  // - idx 3: upper-only buffer (lo_buf = -inf, e.g. EUCM alpha = 0)
   const std::vector<CameraParamBoundsBufferCostFunction::Coord> coords = {
-      {/*idx=*/0, /*lo_buf=*/1.0, /*hi_buf=*/9.0, /*slope=*/25.0},
-      {/*idx=*/3, /*lo_buf=*/-0.98, /*hi_buf=*/0.98, /*slope=*/50.0},
+      {/*idx=*/0,
+       /*lo_buf=*/1.0,
+       /*lo_slope=*/40.0,
+       /*hi_buf=*/9.0,
+       /*hi_slope=*/25.0},
+      {/*idx=*/3,
+       /*lo_buf=*/-kInf,
+       /*lo_slope=*/0.0,
+       /*hi_buf=*/0.99,
+       /*hi_slope=*/50.0},
   };
   std::unique_ptr<ceres::CostFunction> cost(
       CameraParamBoundsBufferCostFunction::Create(/*num_params=*/4, coords));
@@ -37,22 +49,21 @@ TEST(CameraParamBoundsBufferCostFunction, InteriorZeroAndBufferJacobians) {
   Eigen::Vector2d r;
   Eigen::Matrix<double, 2, 4, Eigen::RowMajor> J;
 
-  // Strictly inside [lo_buf, hi_buf] and on the exact buffer edges: zero
-  // residual and zero Jacobian.
+  // Interior, exact buffer edges, and omitted lower side (x[3] = 0.0) are zero.
   for (const Eigen::Vector4d& x : {Eigen::Vector4d(5.0, 42.0, -7.0, 0.0),
-                                   Eigen::Vector4d(1.0, 0.0, 0.0, -0.98),
-                                   Eigen::Vector4d(9.0, 0.0, 0.0, 0.98)}) {
+                                   Eigen::Vector4d(1.0, 0.0, 0.0, -10.0),
+                                   Eigen::Vector4d(9.0, 0.0, 0.0, 0.99)}) {
     eval(x, r, J);
     EXPECT_DOUBLE_EQ(r[0], 0.0);
     EXPECT_DOUBLE_EQ(r[1], 0.0);
     EXPECT_EQ(J.norm(), 0.0);
   }
 
-  // Lower buffer on idx 0 (0.5 < 1.0) and upper buffer on idx 3 (0.995 > 0.98).
+  // Lower buffer on idx 0 (0.5 < 1.0) and upper buffer on idx 3 (0.995 > 0.99).
   const Eigen::Vector4d x_buf(0.5, 123.0, -456.0, 0.995);
   eval(x_buf, r, J);
-  EXPECT_NEAR(r[0], 25.0 * (0.5 - 1.0), 1e-12);
-  EXPECT_NEAR(r[1], 50.0 * (0.995 - 0.98), 1e-12);
+  EXPECT_NEAR(r[0], 40.0 * (0.5 - 1.0), 1e-12);
+  EXPECT_NEAR(r[1], 50.0 * (0.995 - 0.99), 1e-12);
 
   // Verify analytical Jacobian against central finite differences.
   constexpr double kEps = 1e-7;
@@ -70,26 +81,33 @@ TEST(CameraParamBoundsBufferCostFunction, InteriorZeroAndBufferJacobians) {
     const Eigen::Vector2d fd = (rp - rm) / (2.0 * kEps);
     EXPECT_TRUE(J.col(col).isApprox(fd, 1e-6)) << "col " << col;
   }
-  // Unlisted coordinates have zero Jacobian columns.
   EXPECT_EQ(J.col(1).norm(), 0.0);
   EXPECT_EQ(J.col(2).norm(), 0.0);
 }
 
 TEST(CameraParamBoundsBufferCostFunction, ValidationThrowsOnInvalidInputs) {
-  EXPECT_THROW(CameraParamBoundsBufferCostFunction(0, {{0, 0.0, 1.0, 1.0}}),
-               std::exception);
+  EXPECT_THROW(
+      CameraParamBoundsBufferCostFunction(0, {{0, 0.0, 1.0, 1.0, 1.0}}),
+      std::exception);
   EXPECT_THROW(CameraParamBoundsBufferCostFunction(2, {}), std::exception);
-  EXPECT_THROW(CameraParamBoundsBufferCostFunction(2, {{-1, 0.0, 1.0, 1.0}}),
-               std::exception);
-  EXPECT_THROW(CameraParamBoundsBufferCostFunction(2, {{2, 0.0, 1.0, 1.0}}),
-               std::exception);
-  EXPECT_THROW(CameraParamBoundsBufferCostFunction(2, {{0, 2.0, 1.0, 1.0}}),
-               std::exception);
-  EXPECT_THROW(CameraParamBoundsBufferCostFunction(2, {{0, 0.0, 1.0, 0.0}}),
-               std::exception);
-  EXPECT_THROW(CameraParamBoundsBufferCostFunction(
-                   2, {{0, 0.0, 1.0, std::numeric_limits<double>::infinity()}}),
-               std::exception);
+  EXPECT_THROW(
+      CameraParamBoundsBufferCostFunction(2, {{-1, 0.0, 1.0, 1.0, 1.0}}),
+      std::exception);
+  EXPECT_THROW(
+      CameraParamBoundsBufferCostFunction(2, {{2, 0.0, 1.0, 1.0, 1.0}}),
+      std::exception);
+  EXPECT_THROW(
+      CameraParamBoundsBufferCostFunction(2, {{0, -kInf, 0.0, kInf, 0.0}}),
+      std::exception);
+  EXPECT_THROW(
+      CameraParamBoundsBufferCostFunction(2, {{0, 2.0, 1.0, 1.0, 1.0}}),
+      std::exception);
+  EXPECT_THROW(
+      CameraParamBoundsBufferCostFunction(2, {{0, 0.0, 0.0, 1.0, 1.0}}),
+      std::exception);
+  EXPECT_THROW(
+      CameraParamBoundsBufferCostFunction(2, {{0, 0.0, 1.0, 1.0, kInf}}),
+      std::exception);
 }
 
 TEST(CameraParamBoundsBufferCostFunction,
@@ -114,8 +132,8 @@ TEST(CameraParamBoundsBufferCostFunction,
   constexpr double kSlope = CameraParamBoundsBufferCostFunction::kWeight / kBuf;
   problem.AddResidualBlock(CameraParamBoundsBufferCostFunction::Create(
                                2,
-                               {{0, kLo + kBuf, kHi - kBuf, kSlope},
-                                {1, kLo + kBuf, kHi - kBuf, kSlope}}),
+                               {{0, kLo + kBuf, kSlope, kHi - kBuf, kSlope},
+                                {1, kLo + kBuf, kSlope, kHi - kBuf, kSlope}}),
                            nullptr,
                            x.data());
   for (int i = 0; i < 2; ++i) {
@@ -132,9 +150,6 @@ TEST(CameraParamBoundsBufferCostFunction,
 
   EXPECT_TRUE(summary.IsSolutionUsable());
   EXPECT_NEAR(x[0], 0.2, 1e-9);
-  // Closed-form optimum inside the upper buffer:
-  // (kDataWeight^2 * target[1] + kSlope^2 * (kHi - kBuf)) / (kDataWeight^2 +
-  // kSlope^2)
   const double expected_x1 =
       (kDataWeight * kDataWeight * target[1] + kSlope * kSlope * (kHi - kBuf)) /
       (kDataWeight * kDataWeight + kSlope * kSlope);

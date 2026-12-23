@@ -62,15 +62,15 @@ BundleAdjustmentWidget::BundleAdjustmentWidget(MainWindow* main_window,
         QString::fromUtf8(name.data(), name.size()));
   }
   bound_camera_params_combo_->setCurrentIndex(
-      static_cast<int>(options->bundle_adjustment->bound_camera_params));
+      static_cast<int>(options->bundle_adjustment->camera_bounds.mode));
   connect(bound_camera_params_combo_,
           QOverload<int>::of(&QComboBox::currentIndexChanged),
           [options](int idx) {
-            options->bundle_adjustment->bound_camera_params =
+            options->bundle_adjustment->camera_bounds.mode =
                 static_cast<CameraParamBoundsMode>(idx);
           });
   AddWidgetRow("bound_camera_params", bound_camera_params_combo_);
-  AddOptionDouble(&options->bundle_adjustment->extra_params_prior_weight,
+  AddOptionDouble(&options->bundle_adjustment->camera_prior.extra_params_weight,
                   "extra_params_prior_weight",
                   0.0);
   AddOptionBool(&options->bundle_adjustment->refine_rig_from_world,
@@ -170,7 +170,7 @@ void BundleAdjustmentWidget::Show(
     std::shared_ptr<Reconstruction> reconstruction) {
   reconstruction_ = std::move(reconstruction);
   bound_camera_params_combo_->setCurrentIndex(
-      static_cast<int>(options_->bundle_adjustment->bound_camera_params));
+      static_cast<int>(options_->bundle_adjustment->camera_bounds.mode));
   prior_position_loss_combo_->setCurrentIndex(static_cast<int>(
       options_->bundle_adjustment->ceres->prior_position_loss_function_type));
   show();

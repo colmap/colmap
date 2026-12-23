@@ -666,18 +666,18 @@ void OptionManager::AddBundleAdjustmentOptions() {
       "BundleAdjustment.overwrite_prior_position_covariance",
       &bundle_adjustment->pose_prior.overwrite_position_covariance);
   AddDefaultOption("BundleAdjustment.extra_params_prior_weight",
-                   &bundle_adjustment->extra_params_prior_weight);
+                   &bundle_adjustment->camera_prior.extra_params_weight);
   AddDefaultEnumOption("BundleAdjustment.bound_camera_params",
-                       &bundle_adjustment->bound_camera_params,
+                       &bundle_adjustment->camera_bounds.mode,
                        CameraParamBoundsModeToString,
                        CameraParamBoundsModeFromString,
                        EnumHelpText(CameraParamBoundsModeStrings()));
   AddDefaultOption("BundleAdjustment.min_focal_length_ratio",
-                   &bundle_adjustment->min_focal_length_ratio);
+                   &bundle_adjustment->camera_bounds.min_focal_length_ratio);
   AddDefaultOption("BundleAdjustment.max_focal_length_ratio",
-                   &bundle_adjustment->max_focal_length_ratio);
+                   &bundle_adjustment->camera_bounds.max_focal_length_ratio);
   AddDefaultOption("BundleAdjustment.max_extra_param",
-                   &bundle_adjustment->max_extra_param);
+                   &bundle_adjustment->camera_bounds.max_extra_param);
   AddDefaultEnumOption("BundleAdjustment.backend",
                        &bundle_adjustment->backend,
                        BundleAdjustmentBackendToString,
@@ -1017,23 +1017,24 @@ void OptionManager::AddGlobalMapperOptions() {
                    &global_mapper->mapper.bundle_adjustment.refine_points3D);
   AddDefaultOption("GlobalMapper.ba_min_track_length",
                    &global_mapper->mapper.bundle_adjustment.min_track_length);
-  AddDefaultOption(
-      "GlobalMapper.ba_extra_params_prior_weight",
-      &global_mapper->mapper.bundle_adjustment.extra_params_prior_weight);
+  AddDefaultOption("GlobalMapper.ba_extra_params_prior_weight",
+                   &global_mapper->mapper.bundle_adjustment.camera_prior
+                        .extra_params_weight);
   AddDefaultEnumOption(
       "GlobalMapper.ba_bound_camera_params",
-      &global_mapper->mapper.bundle_adjustment.bound_camera_params,
+      &global_mapper->mapper.bundle_adjustment.camera_bounds.mode,
       CameraParamBoundsModeToString,
       CameraParamBoundsModeFromString,
       EnumHelpText(CameraParamBoundsModeStrings()));
+  AddDefaultOption("GlobalMapper.ba_min_focal_length_ratio",
+                   &global_mapper->mapper.bundle_adjustment.camera_bounds
+                        .min_focal_length_ratio);
+  AddDefaultOption("GlobalMapper.ba_max_focal_length_ratio",
+                   &global_mapper->mapper.bundle_adjustment.camera_bounds
+                        .max_focal_length_ratio);
   AddDefaultOption(
-      "GlobalMapper.ba_min_focal_length_ratio",
-      &global_mapper->mapper.bundle_adjustment.min_focal_length_ratio);
-  AddDefaultOption(
-      "GlobalMapper.ba_max_focal_length_ratio",
-      &global_mapper->mapper.bundle_adjustment.max_focal_length_ratio);
-  AddDefaultOption("GlobalMapper.ba_max_extra_param",
-                   &global_mapper->mapper.bundle_adjustment.max_extra_param);
+      "GlobalMapper.ba_max_extra_param",
+      &global_mapper->mapper.bundle_adjustment.camera_bounds.max_extra_param);
   AddDefaultEnumOption("GlobalMapper.ba_backend",
                        &global_mapper->mapper.bundle_adjustment.backend,
                        BundleAdjustmentBackendToString,

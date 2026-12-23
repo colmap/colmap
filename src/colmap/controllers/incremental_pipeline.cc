@@ -161,11 +161,11 @@ BundleAdjustmentOptions IncrementalPipelineOptions::LocalBundleAdjustment()
   options.refine_principal_point = ba_refine_principal_point;
   options.refine_extra_params = ba_refine_extra_params;
   options.refine_sensor_from_rig = ba_refine_sensor_from_rig;
-  options.extra_params_prior_weight = ba_extra_params_prior_weight;
-  options.bound_camera_params = ba_bound_camera_params;
-  options.min_focal_length_ratio = min_focal_length_ratio;
-  options.max_focal_length_ratio = max_focal_length_ratio;
-  options.max_extra_param = max_extra_param;
+  options.camera_prior.extra_params_weight = ba_extra_params_prior_weight;
+  options.camera_bounds.mode = ba_bound_camera_params;
+  options.camera_bounds.min_focal_length_ratio = min_focal_length_ratio;
+  options.camera_bounds.max_focal_length_ratio = max_focal_length_ratio;
+  options.camera_bounds.max_extra_param = max_extra_param;
   if (options.ceres) {
     options.ceres->solver_options.function_tolerance =
         ba_local_function_tolerance;
@@ -218,11 +218,11 @@ BundleAdjustmentOptions IncrementalPipelineOptions::GlobalBundleAdjustment()
   options.refine_principal_point = ba_refine_principal_point;
   options.refine_extra_params = ba_refine_extra_params;
   options.refine_sensor_from_rig = ba_refine_sensor_from_rig;
-  options.extra_params_prior_weight = ba_extra_params_prior_weight;
-  options.bound_camera_params = ba_bound_camera_params;
-  options.min_focal_length_ratio = min_focal_length_ratio;
-  options.max_focal_length_ratio = max_focal_length_ratio;
-  options.max_extra_param = max_extra_param;
+  options.camera_prior.extra_params_weight = ba_extra_params_prior_weight;
+  options.camera_bounds.mode = ba_bound_camera_params;
+  options.camera_bounds.min_focal_length_ratio = min_focal_length_ratio;
+  options.camera_bounds.max_focal_length_ratio = max_focal_length_ratio;
+  options.camera_bounds.max_extra_param = max_extra_param;
   options.pose_prior.use_position = use_prior_position;
   options.pose_prior.position_stddev = prior_position_stddev;
   options.pose_prior.overwrite_position_covariance =

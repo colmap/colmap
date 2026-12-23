@@ -347,6 +347,40 @@ void BindBundleAdjuster(py::module& m) {
   MakeDataclass(PyBundleAdjustmentPosePriorOptions);
 
   // Solver-agnostic bundle adjustment options
+  using BACameraPriorOpts = BundleAdjustmentCameraPriorOptions;
+  auto PyBACameraPriorOpts =
+      py::classh<BACameraPriorOpts>(m, "BundleAdjustmentCameraPriorOptions")
+          .def(py::init<>())
+          .def_readwrite(
+              "extra_params_weight",
+              &BACameraPriorOpts::extra_params_weight,
+              "Inverse standard deviation of the soft Gaussian (L2) prior "
+              "pulling refined extra camera parameters toward the camera "
+              "model's default initialization (0 disables the prior).")
+          .def("check", &BACameraPriorOpts::Check);
+  MakeDataclass(PyBACameraPriorOpts);
+
+  using BACameraBoundsOpts = BundleAdjustmentCameraBoundsOptions;
+  auto PyBACameraBoundsOpts =
+      py::classh<BACameraBoundsOpts>(m, "BundleAdjustmentCameraBoundsOptions")
+          .def(py::init<>())
+          .def_readwrite("mode",
+                         &BACameraBoundsOpts::mode,
+                         "Camera parameter bounds mode (OFF, ON, AUTO).")
+          .def_readwrite("min_focal_length_ratio",
+                         &BACameraBoundsOpts::min_focal_length_ratio,
+                         "Minimum ratio of focal length to maximum image "
+                         "dimension.")
+          .def_readwrite("max_focal_length_ratio",
+                         &BACameraBoundsOpts::max_focal_length_ratio,
+                         "Maximum ratio of focal length to maximum image "
+                         "dimension.")
+          .def_readwrite("max_extra_param",
+                         &BACameraBoundsOpts::max_extra_param,
+                         "Maximum magnitude of the extra parameters.")
+          .def("check", &BACameraBoundsOpts::Check);
+  MakeDataclass(PyBACameraBoundsOpts);
+
   using BAOpts = BundleAdjustmentOptions;
   auto PyBundleAdjustmentOptions =
       py::classh<BAOpts>(m, "BundleAdjustmentOptions")
@@ -386,30 +420,12 @@ void BindBundleAdjuster(py::module& m) {
           .def_readwrite("print_summary",
                          &BAOpts::print_summary,
                          "Whether to print a final summary.")
-          .def_readwrite(
-              "extra_params_prior_weight",
-              &BAOpts::extra_params_prior_weight,
-              "Inverse standard deviation of the soft Gaussian (L2) prior "
-              "pulling refined extra camera parameters toward the camera "
-              "model's default initialization (dimensionless; skew in "
-              "SkewedPinhole is normalized by |mean_focal_length|). Zero "
-              "disables the prior.")
-          .def_readwrite("bound_camera_params",
-                         &BAOpts::bound_camera_params,
-                         "Whether to constrain the camera parameters to bounds "
-                         "consistent with Camera.has_bogus_params.")
-          .def_readwrite("min_focal_length_ratio",
-                         &BAOpts::min_focal_length_ratio,
-                         "Minimum ratio of focal length to maximum image "
-                         "dimension, if bound_camera_params is enabled.")
-          .def_readwrite("max_focal_length_ratio",
-                         &BAOpts::max_focal_length_ratio,
-                         "Maximum ratio of focal length to maximum image "
-                         "dimension, if bound_camera_params is enabled.")
-          .def_readwrite("max_extra_param",
-                         &BAOpts::max_extra_param,
-                         "Maximum magnitude of the extra parameters, if "
-                         "bound_camera_params is enabled.")
+          .def_readwrite("camera_prior",
+                         &BAOpts::camera_prior,
+                         "Camera parameter prior options.")
+          .def_readwrite("camera_bounds",
+                         &BAOpts::camera_bounds,
+                         "Camera parameter bounds options.")
           .def_readwrite("backend",
                          &BAOpts::backend,
                          "Solver backend to use for bundle adjustment.")

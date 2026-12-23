@@ -292,19 +292,28 @@ bool BundleAdjustmentPosePriorOptions::Check() const {
   return true;
 }
 
-bool BundleAdjustmentOptions::Check() const {
-  CHECK_OPTION(pose_prior.Check());
-  CHECK_OPTION(!pose_prior.use_position ||
-               backend != BundleAdjustmentBackend::CASPAR);
-  CHECK_OPTION(bound_camera_params != CameraParamBoundsMode::ON ||
-               backend != BundleAdjustmentBackend::CASPAR);
-  CHECK_OPTION(std::isfinite(extra_params_prior_weight) &&
-               extra_params_prior_weight >= 0);
+bool BundleAdjustmentCameraPriorOptions::Check() const {
+  CHECK_OPTION(std::isfinite(extra_params_weight) && extra_params_weight >= 0);
+  return true;
+}
+
+bool BundleAdjustmentCameraBoundsOptions::Check() const {
   CHECK_OPTION(std::isfinite(min_focal_length_ratio) &&
                min_focal_length_ratio > 0);
   CHECK_OPTION(std::isfinite(max_focal_length_ratio) &&
                max_focal_length_ratio >= min_focal_length_ratio);
   CHECK_OPTION(std::isfinite(max_extra_param) && max_extra_param >= 0);
+  return true;
+}
+
+bool BundleAdjustmentOptions::Check() const {
+  CHECK_OPTION(pose_prior.Check());
+  CHECK_OPTION(camera_prior.Check());
+  CHECK_OPTION(camera_bounds.Check());
+  CHECK_OPTION(!pose_prior.use_position ||
+               backend != BundleAdjustmentBackend::CASPAR);
+  CHECK_OPTION(camera_bounds.mode != CameraParamBoundsMode::ON ||
+               backend != BundleAdjustmentBackend::CASPAR);
   return THROW_CHECK_NOTNULL(ceres)->Check();
 }
 

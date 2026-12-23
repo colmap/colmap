@@ -268,7 +268,8 @@ ceres::ResidualBlockId AddCameraExtraParamsPrior(
     const std::vector<bool>& is_const,
     const CameraParamBounds* bounds,
     ceres::Problem& problem) {
-  if (!options.refine_extra_params || options.extra_params_prior_weight <= 0 ||
+  if (!options.refine_extra_params ||
+      options.camera_prior.extra_params_weight <= 0 ||
       !camera.IsPerspective()) {
     return nullptr;
   }
@@ -301,9 +302,9 @@ ceres::ResidualBlockId AddCameraExtraParamsPrior(
       if (abs_mean_f <= 0) {
         continue;
       }
-      stddevs[idx] = abs_mean_f / options.extra_params_prior_weight;
+      stddevs[idx] = abs_mean_f / options.camera_prior.extra_params_weight;
     } else {
-      stddevs[idx] = 1.0 / options.extra_params_prior_weight;
+      stddevs[idx] = 1.0 / options.camera_prior.extra_params_weight;
     }
     double target = default_params[idx];
     if (bounds != nullptr) {
@@ -371,15 +372,14 @@ void ParameterizeCameras(
       continue;
     }
     const Camera& camera = reconstruction.Camera(camera_id);
-    if (!ShouldBoundCameraParams(options.bound_camera_params,
-                                 camera.model_id)) {
+    if (!ShouldBoundCameraParams(options.camera_bounds.mode, camera.model_id)) {
       continue;
     }
     const std::vector<bool> is_const = BuildCameraConstMask(options, camera);
     CameraParamBounds bounds =
-        camera.ParamsBounds(options.min_focal_length_ratio,
-                            options.max_focal_length_ratio,
-                            options.max_extra_param);
+        camera.ParamsBounds(options.camera_bounds.min_focal_length_ratio,
+                            options.camera_bounds.max_focal_length_ratio,
+                            options.camera_bounds.max_extra_param);
     for (size_t idx = 0; idx < camera.params.size(); ++idx) {
       if (is_const[idx]) {
         continue;
@@ -429,6 +429,15 @@ void ParameterizeCameras(
     }
 
     if (bounds != nullptr) {
+      const double default_focal =
+          1.2 * static_cast<double>(std::max(camera.width, camera.height));
+      const std::vector<double> default_params = CameraModelInitializeParams(
+          camera.model_id, default_focal, camera.width, camera.height);
+      std::vector<bool> is_focal(camera.params.size(), false);
+      for (const size_t f_idx : camera.FocalLengthIdxs()) {
+        is_focal[f_idx] = true;
+      }
+
       std::vector<CameraParamBoundsBufferCostFunction::Coord> buffer_coords;
       for (size_t idx = 0; idx < camera.params.size(); ++idx) {
         if (is_const[idx]) {
@@ -447,13 +456,44 @@ void ParameterizeCameras(
         const double span = hi - lo;
         if (std::isfinite(lo) && std::isfinite(hi) && std::isfinite(span) &&
             span > 0.0) {
-          const double b =
-              CameraParamBoundsBufferCostFunction::kBufferFrac * span;
-          buffer_coords.push_back(
-              {static_cast<int>(idx),
-               lo + b,
-               hi - b,
-               CameraParamBoundsBufferCostFunction::kWeight / b});
+          // Size each side's buffer relative to the distance from the neutral
+          // default so neutral defaults (e.g. EUCM alpha = 0, beta = 1) and
+          // wide-angle focal lengths remain strictly in the zero-residual
+          // interior.
+          const double def = std::clamp(default_params[idx], lo, hi);
+          const double d_lo = def - lo;
+          const double d_hi = hi - def;
+          constexpr double kMaxDefaultMarginFrac = 0.05;
+          constexpr double kMaxFocalLowerFrac = 0.1;
+
+          CameraParamBoundsBufferCostFunction::Coord coord{
+              static_cast<int>(idx)};
+          if (d_lo > 0.0) {
+            double b_lo = std::min(
+                CameraParamBoundsBufferCostFunction::kBufferFrac * span,
+                kMaxDefaultMarginFrac * d_lo);
+            if (is_focal[idx] && lo > 0.0) {
+              b_lo = std::min(b_lo, kMaxFocalLowerFrac * lo);
+            }
+            if (b_lo > 0.0) {
+              coord.lo_buf = lo + b_lo;
+              coord.lo_slope =
+                  CameraParamBoundsBufferCostFunction::kWeight / b_lo;
+            }
+          }
+          if (d_hi > 0.0) {
+            const double b_hi = std::min(
+                CameraParamBoundsBufferCostFunction::kBufferFrac * span,
+                kMaxDefaultMarginFrac * d_hi);
+            if (b_hi > 0.0) {
+              coord.hi_buf = hi - b_hi;
+              coord.hi_slope =
+                  CameraParamBoundsBufferCostFunction::kWeight / b_hi;
+            }
+          }
+          if (std::isfinite(coord.lo_buf) || std::isfinite(coord.hi_buf)) {
+            buffer_coords.push_back(coord);
+          }
         }
       }
       if (!buffer_coords.empty()) {
