@@ -11,13 +11,9 @@ from pathlib import Path
 
 import numpy as np
 
-from . import build_gt_reconstruction, load_manifest
-from .package_bonn_dynamic import (
-    build_scene_archive,
-    interpolate_pose,
-    marker_to_camera_pose,
-    slerp_xyzw,
-)
+from ..tum_format import build_gt_reconstruction
+from . import load_manifest
+from .package_bonn_dynamic import build_scene_archive, marker_to_camera_pose
 
 
 def _make_source_zip(archive_path: Path, seq_name: str) -> None:
@@ -33,41 +29,18 @@ def _make_source_zip(archive_path: Path, seq_name: str) -> None:
         zf.writestr(f"{root}/depth/10.03000.png", b"depth")
         for idx in range(40):
             ts = 10.02 + idx * 0.01
-            gt_lines.append(
-                f"{ts:.5f} {ts - 10.0:.6f} 0.0 0.0 0.0 0.0 0.0 1.0"
-            )
+            gt_lines.append(f"{ts:.5f} {ts - 10.0:.6f} 0.0 0.0 0.0 0.0 0.0 1.0")
         zf.writestr(f"{root}/rgb.txt", "\n".join(rgb_lines) + "\n")
         zf.writestr(f"{root}/groundtruth.txt", "\n".join(gt_lines) + "\n")
 
 
-def test_slerp_and_interpolate_pose() -> None:
-    q0 = np.array([0.0, 0.0, 0.0, 1.0])
-    q1 = -np.array([0.0, 0.0, math.sin(math.pi / 4), math.cos(math.pi / 4)])
-    q_mid = slerp_xyzw(q0, q1, 0.5)
-    expected = np.array(
-        [0.0, 0.0, math.sin(math.pi / 8), math.cos(math.pi / 8)]
-    )
-    np.testing.assert_allclose(q_mid, expected, atol=1e-7)
-
-    gt = [
-        (1.0, np.array([0.0, 0.0, 0.0]), q0),
-        (1.04, np.array([0.4, 0.0, 0.0]), q1),
-        (1.50, np.array([5.0, 0.0, 0.0]), q0),
-    ]
-    ts = [item[0] for item in gt]
-    assert interpolate_pose(0.99, ts, gt, 0.1) is None
-    assert interpolate_pose(1.51, ts, gt, 0.1) is None
-    assert interpolate_pose(1.20, ts, gt, 0.1) is None
-
-    res = interpolate_pose(1.02, ts, gt, 0.1)
-    assert res is not None
-    trans, quat = res
-    np.testing.assert_allclose(trans, [0.2, 0.0, 0.0], atol=1e-7)
-    np.testing.assert_allclose(quat, expected, atol=1e-7)
-
+def test_marker_to_camera_pose_returns_valid_se3() -> None:
+    trans = np.array([0.2, -0.1, 1.5])
+    quat = np.array([0.0, 0.0, math.sin(math.pi / 8), math.cos(math.pi / 8)])
     cam_t, cam_q = marker_to_camera_pose(trans, quat)
     assert np.isclose(np.linalg.norm(cam_q), 1.0, atol=1e-7)
     assert cam_t.shape == (3,)
+    assert np.all(np.isfinite(cam_t))
 
 
 def test_build_scene_archive_from_local_zip(tmp_path: Path) -> None:

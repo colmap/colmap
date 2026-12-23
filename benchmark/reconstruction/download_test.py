@@ -491,3 +491,94 @@ def test_bonn_dynamic_rejects_corrupt_archive(
         download.download_bonn_dynamic(data_path)
     assert not (data_path / f"{filename}.part").exists()
     assert not (data_path / "balloon").exists()
+
+
+@pytest.fixture
+def tum_dynamic_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, download: ModuleType
+) -> tuple[ModuleType, Path, str]:
+    """Patches download.py to fetch one TUM Dynamic archive locally."""
+    release_path = tmp_path / "release"
+    release_path.mkdir()
+    scene = "freiburg3_walking_xyz"
+    filename = f"tum-dynamic-v1-{scene}.tar"
+    archive_file = release_path / filename
+    with tarfile.open(archive_file, mode="w") as archive:
+        for rel, content in [
+            (f"walking/{scene}/images/1341846313.654184.png", b"png"),
+            (f"walking/{scene}/poses.txt", b"# poses\n"),
+            (f"walking/{scene}/scene.json", b"{}\n"),
+        ]:
+            tmp_src = tmp_path / rel
+            tmp_src.parent.mkdir(parents=True, exist_ok=True)
+            tmp_src.write_bytes(content)
+            archive.add(tmp_src, arcname=rel)
+
+    checksums_path = tmp_path / "tum_dynamic_checksums.json"
+    checksums_path.write_text(
+        json.dumps({filename: download.sha256(archive_file)})
+    )
+    monkeypatch.setattr(
+        download.tum_dynamic_dataset, "CHECKSUMS_PATH", checksums_path
+    )
+    monkeypatch.setattr(
+        download.tum_dynamic_dataset,
+        "load_manifest",
+        lambda: {
+            "version": 1,
+            "release": {
+                "repository": "colmap/colmap",
+                "tag": "datasets-tum-dynamic-v1",
+                "archive_prefix": "tum-dynamic-v1",
+            },
+            "scenes": [
+                {
+                    "category": "walking",
+                    "scene": scene,
+                    "archive": f"rgbd_dataset_{scene}.tgz",
+                }
+            ],
+        },
+    )
+
+    def fake_download_file(
+        url: str, folder: Path, name: str | None = None
+    ) -> str:
+        name = name or url.split("/")[-1]
+        shutil.copy(release_path / url.split("/")[-1], folder / name)
+        return name
+
+    monkeypatch.setattr(download, "download_file", fake_download_file)
+    return download, release_path, filename
+
+
+def test_tum_dynamic_downloads_extracts_and_skips(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tum_dynamic_release: tuple[ModuleType, Path, str],
+) -> None:
+    download, _, _ = tum_dynamic_release
+    data_path = tmp_path / "tum-dynamic"
+    download.download_tum_dynamic(data_path)
+    scene_dir = data_path / "walking/freiburg3_walking_xyz"
+    assert (scene_dir / "images/1341846313.654184.png").read_bytes() == b"png"
+    assert (scene_dir / "poses.txt").is_file()
+    assert sorted(p.name for p in data_path.iterdir()) == ["walking"]
+
+    def fail(*args: object) -> None:
+        raise AssertionError("Unexpected download")
+
+    monkeypatch.setattr(download, "download_file", fail)
+    download.download_tum_dynamic(data_path)
+
+
+def test_tum_dynamic_rejects_corrupt_archive(
+    tmp_path: Path, tum_dynamic_release: tuple[ModuleType, Path, str]
+) -> None:
+    download, release_path, filename = tum_dynamic_release
+    data_path = tmp_path / "tum-dynamic"
+    (release_path / filename).write_bytes(b"corrupt")
+    with pytest.raises(RuntimeError, match="Checksum mismatch"):
+        download.download_tum_dynamic(data_path)
+    assert not (data_path / f"{filename}.part").exists()
+    assert not (data_path / "walking").exists()

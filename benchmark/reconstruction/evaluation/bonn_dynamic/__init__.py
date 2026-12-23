@@ -8,10 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
-import pycolmap
-
+from ..tum_format import build_gt_reconstruction
 from ..utils import Dataset, SceneInfo
 
 MANIFEST_PATH = Path(__file__).with_name("bonn_dynamic_manifest.json")
@@ -25,52 +22,6 @@ def load_manifest(path: Path = MANIFEST_PATH) -> dict[str, Any]:
 def archive_name(manifest: dict[str, Any], scene: str) -> str:
     prefix = manifest["release"]["archive_prefix"]
     return f"{prefix}-{scene}.tar"
-
-
-def build_gt_reconstruction(
-    scene_path: Path,
-) -> pycolmap.Reconstruction:
-    """Build a pose-only GT reconstruction from scene.json and poses.txt."""
-    metadata = json.loads((scene_path / "scene.json").read_text("utf-8"))
-    camera_cfg = metadata["camera"]
-    camera = pycolmap.Camera(
-        camera_id=1,
-        model=camera_cfg["model"],
-        width=int(camera_cfg["width"]),
-        height=int(camera_cfg["height"]),
-        params=np.asarray(camera_cfg["params"], dtype=np.float64),
-    )
-
-    reconstruction = pycolmap.Reconstruction()
-    reconstruction.add_camera_with_trivial_rig(camera)
-
-    with open(scene_path / "poses.txt", encoding="ascii") as fid:
-        image_id = 0
-        for line in fid:
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            parts = stripped.split()
-            image_name = parts[0]
-            tx, ty, tz = (float(x) for x in parts[2:5])
-            qx, qy, qz, qw = (float(x) for x in parts[5:9])
-            quat = np.array([qx, qy, qz, qw], dtype=np.float64)
-            quat /= np.linalg.norm(quat)
-            world_from_camera = pycolmap.Rigid3d(
-                pycolmap.Rotation3d(quat),
-                np.array([tx, ty, tz], dtype=np.float64),
-            )
-            image_id += 1
-            reconstruction.add_image_with_trivial_frame(
-                pycolmap.Image(
-                    name=image_name,
-                    camera_id=camera.camera_id,
-                    image_id=image_id,
-                ),
-                world_from_camera.inverse(),
-            )
-
-    return reconstruction
 
 
 class DatasetBonnDynamic(Dataset):

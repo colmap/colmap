@@ -61,6 +61,12 @@ from evaluation.tartanair import (
     DatasetTartanAirSpherical,
 )
 from evaluation.tartanair.tartanair_v2 import load_manifest
+from evaluation.tum_dynamic import (
+    DatasetTUMDynamic,
+)
+from evaluation.tum_dynamic import (
+    load_manifest as load_tum_dynamic_manifest,
+)
 from evaluation.utils import (
     Dataset,
     MetricsByDatasetByCatByScene,
@@ -89,6 +95,7 @@ def _dataset_classes() -> dict[str, type[Dataset]]:
         "smerf-minimal": DatasetSMERFMinimal,
         "tartanair-v2-perspective": DatasetTartanAirPerspective,
         "tartanair-v2-spherical": DatasetTartanAirSpherical,
+        "tum-dynamic": DatasetTUMDynamic,
     }
 
 
@@ -154,6 +161,10 @@ def run_once(args: argparse.Namespace) -> MetricsByDatasetByCatByScene | None:
         metadata["bonn_dynamic_manifest_version"] = (
             load_bonn_dynamic_manifest()["version"]
         )
+    if "tum-dynamic" in args.datasets:
+        metadata["tum_dynamic_manifest_version"] = load_tum_dynamic_manifest()[
+            "version"
+        ]
     metadata_path.write_text(json.dumps(metadata, indent=2) + "\n")
 
     return metrics

@@ -34,6 +34,15 @@ official University of Bonn RGB-D Dynamic archives (`rgbd_bonn_*.zip`):
   `fx=542.822841, fy=542.576870, cx=315.593520, cy=237.756098`,
   `k1=0.039903, k2=-0.099343, p1=-0.000730, p2=-0.000144`) in `scene.json`.
 
+## Ground-Truth Accuracy Notes
+
+Even after applying the official `T_m` marker-to-camera hand-eye calibration,
+clean Bonn Dynamic scenes exhibit `~0.6°–0.8°` pairwise median rotation
+residuals against COLMAP (including a consistent `~0.9°` hand-eye offset).
+Consequently, fine relative pose thresholds (`AUC@0.5°`, `AUC@1.0°`) are
+noise-floor-limited; prefer `AUC@5.0°` / `AUC@10.0°` and
+`--error_type absolute_auc` when comparing high-accuracy SfM methods.
+
 ## Attribution & Citation
 
 The Bonn RGB-D Dynamic Dataset is published by the Photogrammetry & Robotics Lab
