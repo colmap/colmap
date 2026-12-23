@@ -16,6 +16,7 @@ from .utils import (
     OUTLIER_COMPONENT_ID,
     Metrics,
     SceneInfo,
+    _pair_min_baseline,
     _parse_gpu_index,
     aggregate_scene_metrics,
     colmap_reconstruction,
@@ -26,7 +27,6 @@ from .utils import (
     compute_grouped_abs_errors,
     compute_grouped_rel_errors,
     compute_image_depths,
-    compute_min_baseline,
     compute_recall,
     compute_rel_pose_error,
     compute_scene_errors,
@@ -1560,19 +1560,19 @@ class TestParallaxGuard:
         # Pose-only reconstruction (no 3D points) returns empty dict.
         assert compute_image_depths(create_test_reconstruction()) == {}
 
-    def test_compute_min_baseline_combines_accuracy_and_parallax(self) -> None:
-        # Parallax guard larger than position_accuracy_gt:
-        expected = 10.0 * np.tan(np.deg2rad(0.5))
+    def test_pair_min_baseline_combines_accuracy_and_parallax(self) -> None:
+        tan_05 = float(np.tan(np.deg2rad(0.5)))
+        depths = {"a": 10.0, "b": 20.0}
+        # Parallax guard using min(d_a, d_b)=10.0 exceeds position_accuracy_gt:
         np.testing.assert_allclose(
-            compute_min_baseline(0.005, 10.0, 0.5), expected
+            _pair_min_baseline("a", "b", 0.005, depths, tan_05), 10.0 * tan_05
         )
         # Position accuracy larger than parallax guard:
-        assert compute_min_baseline(0.5, 2.0, 0.5) == 0.5
-        # Disabled / invalid parallax guard or missing depth:
-        assert compute_min_baseline(0.02, 10.0, 0.0) == 0.02
-        assert compute_min_baseline(0.02, 10.0, 90.0) == 0.02
-        assert compute_min_baseline(0.02, 10.0, float("nan")) == 0.02
-        assert compute_min_baseline(0.02, None, 0.5) == 0.02
+        assert _pair_min_baseline("a", "b", 0.5, depths, tan_05) == 0.5
+        # Disabled parallax guard (tan=0) or missing depth:
+        assert _pair_min_baseline("a", "b", 0.02, depths, 0.0) == 0.02
+        assert _pair_min_baseline("a", "missing", 0.02, depths, tan_05) == 0.02
+        assert _pair_min_baseline("a", "b", 0.02, None, tan_05) == 0.02
 
     def test_compute_rel_pose_error_finiteness_guard(self) -> None:
         gt = pycolmap.Rigid3d(
