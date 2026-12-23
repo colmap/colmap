@@ -216,6 +216,7 @@ def test_learned_calibration_disables_gt_camera_priors(
 
     dataset: Any = argparse.Namespace(
         position_accuracy_gt=0.0,
+        rotation_accuracy_gt=0.0,
         supports_covisibility_filtering=False,
         prepare_scene=lambda _: None,
     )
@@ -1821,3 +1822,50 @@ class TestParallaxGuard:
         assert "10.00*" in abs_table
         assert "40.00 " in abs_table
         assert "noise-floor-limited" in abs_table
+
+        # Threshold strictly below min_error returns NaN and renders as "n/a".
+        aucs = compute_auc(
+            np.array([0.4, 0.8, 2.0]),
+            np.array([0.5, 1.0, 5.0]),
+            min_error=1.0,
+        )
+        assert np.isnan(aucs[0])
+        np.testing.assert_allclose(aucs[1], 100.0 * 2.0 / 3.0)
+        m_sub = Metrics(
+            aucs=aucs,
+            recalls=np.array([33.3, 66.7, 100.0]),
+            error_thresholds=np.array([0.5, 1.0, 5.0]),
+            error_type="relative_auc",
+            num_images=3,
+            num_reg_images=3,
+            num_components=1,
+            largest_component=3,
+            errors=np.array([0.4, 0.8, 2.0]),
+            rotation_accuracy_gt=1.0,
+        )
+        sub_table = create_result_table({"ds": {"cat": {"bonn": m_sub}}})
+        assert "n/a" in sub_table
+        assert "66.67*" in sub_table
+
+        # Mixed-dataset absolute summary aggregates position_accuracy_gt via
+        # max (preserving noise-floor flagging) and clamps per-scene errors.
+        m_abs_tight = Metrics(
+            aucs=np.array([100.0, 100.0, 100.0, 100.0]),
+            recalls=np.array([100.0, 100.0, 100.0, 100.0]),
+            error_thresholds=abs_thresholds,
+            error_type="absolute_auc",
+            num_images=10,
+            num_reg_images=10,
+            num_components=1,
+            largest_component=10,
+            errors=np.array([0.005, 0.005]),
+            position_accuracy_gt=0.001,
+        )
+        agg_abs = aggregate_scene_metrics(
+            [("tight", m_abs_tight), ("loose", m_abs)],
+            error_thresholds=abs_thresholds,
+            error_type="absolute_auc",
+        )
+        assert agg_abs["__avg__"].position_accuracy_gt == 0.02
+        assert agg_abs["__all__"].position_accuracy_gt == 0.02
+        assert is_threshold_noise_limited(0.02, agg_abs["__all__"])

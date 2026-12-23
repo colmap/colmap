@@ -1239,7 +1239,7 @@ def process_scenes(
     dataset: Dataset,
 ) -> MetricsByCatByScene:
     position_accuracy_gt = dataset.position_accuracy_gt
-    rotation_accuracy_gt = getattr(dataset, "rotation_accuracy_gt", 0.0)
+    rotation_accuracy_gt = dataset.rotation_accuracy_gt
     error_thresholds = get_error_thresholds(args)
 
     gpu_index = _parse_gpu_index(args)
@@ -1309,7 +1309,9 @@ def process_scenes(
             manager.shutdown()
 
     auc_min_error = (
-        0.0 if args.error_type.startswith("relative") else position_accuracy_gt
+        rotation_accuracy_gt
+        if args.error_type.startswith("relative")
+        else position_accuracy_gt
     )
     metrics: MetricsByCatByScene = collections.defaultdict(dict)
     for result in results:
@@ -1370,9 +1372,9 @@ def aggregate_scene_metrics(
     sum_num_reg_images = sum(m.num_reg_images for m in real)
     sum_num_components = sum(m.num_components for m in real)
     sum_largest_component = sum(m.largest_component for m in real)
-    min_pos_acc = min(m.position_accuracy_gt for m in real)
+    max_pos_acc = max(m.position_accuracy_gt for m in real)
     max_rot_acc = max(m.rotation_accuracy_gt for m in real)
-    auc_min_error = 0.0 if error_type.startswith("relative") else min_pos_acc
+    is_relative = error_type.startswith("relative")
     pooled_errors = np.concatenate([m.errors for m in real])
 
     finite_dirs = [
@@ -1405,7 +1407,7 @@ def aggregate_scene_metrics(
             num_reg_images=int(round(sum_num_reg_images / n)),
             num_components=int(round(sum_num_components / n)),
             largest_component=int(round(sum_largest_component / n)),
-            position_accuracy_gt=min_pos_acc,
+            position_accuracy_gt=max_pos_acc,
             rotation_accuracy_gt=max_rot_acc,
             direction_scored=avg_dir,
             num_gt_pairs=int(round(total_gt_pairs / n))
@@ -1414,10 +1416,41 @@ def aggregate_scene_metrics(
         ),
     }
     if pooled_errors.size:
+        scene_floors = [
+            m.rotation_accuracy_gt if is_relative else m.position_accuracy_gt
+            for m in real
+            if m.errors.size
+        ]
+        min_floor = min(scene_floors) if scene_floors else 0.0
+        max_floor = max(scene_floors) if scene_floors else 0.0
+        if min_floor == max_floor:
+            pooled_aucs = compute_auc(
+                pooled_errors, error_thresholds, min_error=max_floor
+            )
+        else:
+            clamped = np.concatenate(
+                [
+                    np.where(
+                        m.errors
+                        <= (
+                            m.rotation_accuracy_gt
+                            if is_relative
+                            else m.position_accuracy_gt
+                        ),
+                        0.0,
+                        m.errors,
+                    )
+                    for m in real
+                    if m.errors.size
+                ]
+            )
+            pooled_aucs = compute_auc(clamped, error_thresholds, min_error=0.0)
+            if max_floor > 0.0:
+                pooled_aucs = np.where(
+                    error_thresholds < max_floor, np.nan, pooled_aucs
+                )
         summary["__all__"] = Metrics(
-            aucs=compute_auc(
-                pooled_errors, error_thresholds, min_error=auc_min_error
-            ),
+            aucs=pooled_aucs,
             recalls=compute_recall(pooled_errors, error_thresholds),
             error_thresholds=error_thresholds,
             error_type=error_type,
@@ -1426,7 +1459,7 @@ def aggregate_scene_metrics(
             num_components=sum_num_components,
             largest_component=sum_largest_component,
             errors=pooled_errors,
-            position_accuracy_gt=min_pos_acc,
+            position_accuracy_gt=max_pos_acc,
             rotation_accuracy_gt=max_rot_acc,
             direction_scored=pooled_dir,
             num_gt_pairs=total_gt_pairs,
@@ -1982,6 +2015,9 @@ def compute_auc(
 
     aucs: npt.NDArray[np.float64] = np.zeros(len(thresholds), dtype=np.float64)
     for i, t in enumerate(thresholds):
+        if min_error > 0 and t < min_error:
+            aucs[i] = np.nan
+            continue
         last_index = np.searchsorted(errors, t, side="right")
         r = np.r_[recalls[:last_index], recalls[last_index - 1]]
         e = np.r_[errors[:last_index], t]
@@ -2197,18 +2233,20 @@ def create_result_table(
             if scene == "__all__":
                 scene = "overall"
             row += f"{scene:<{size_scenes}} "
-            if any_noise_limited:
-                row += " ".join(
-                    f"{score:>6.2f}"
-                    + (
+            cells = []
+            for score, t in zip(scores, raw_thresholds, strict=True):
+                if not math.isfinite(score):
+                    cells.append(f"{'n/a':>{col_width}}")
+                elif any_noise_limited:
+                    suffix = (
                         "*"
                         if is_threshold_noise_limited(float(t), metrics)
                         else " "
                     )
-                    for score, t in zip(scores, raw_thresholds, strict=True)
-                )
-            else:
-                row += " ".join(f"{score:>6.2f}" for score in scores)
+                    cells.append(f"{score:>6.2f}{suffix}")
+                else:
+                    cells.append(f"{score:>6.2f}")
+            row += " ".join(cells)
             row += f" {metrics.num_reg_images:6d}"
             row += f"{metrics.num_images:6d}"
             row += f" {metrics.num_components:4d}"
