@@ -40,14 +40,19 @@ class CasparBundleAdjuster : public BundleAdjuster {
              "The option will be ignored and eligible rig rotations will be "
              "refined.";
     }
-    if (options_.bound_camera_params == CameraParamBoundsMode::AUTO) {
-      for (const auto& [camera_id, camera] : reconstruction_.Cameras()) {
-        if (ShouldBoundCameraParams(options_.bound_camera_params,
+    if (options_.camera_bounds.mode != CameraParamBoundsMode::OFF) {
+      for (const image_t image_id : config_.Images()) {
+        if (!reconstruction_.ExistsImage(image_id)) {
+          continue;
+        }
+        const Camera& camera = *reconstruction_.Image(image_id).CameraPtr();
+        if (!config_.HasConstantCamIntrinsics(camera.camera_id) &&
+            ShouldBoundCameraParams(options_.camera_bounds.mode,
                                     camera.model_id)) {
-          LOG(WARNING)
-              << "Caspar does not support bound_camera_params. Bounds will be "
+          LOG_FIRST_N(WARNING, 1)
+              << "Caspar does not support camera_bounds. Bounds will be "
                  "ignored for camera "
-              << camera_id << ".";
+              << camera.camera_id << ".";
           break;
         }
       }
@@ -874,6 +879,7 @@ class CasparBundleAdjuster : public BundleAdjuster {
 
     auto summary = CasparBundleAdjustmentSummary::Create(result);
     summary->num_residuals = ComputeTotalResiduals();
+    summary->num_reprojection_observations = summary->num_residuals / 2;
     return summary;
   }
 

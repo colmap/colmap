@@ -251,11 +251,38 @@ void ClampAndFreezeCameraParamBounds(const CameraParamBounds& bounds,
   }
 }
 
-void ParameterizeCameras(const BundleAdjustmentOptions& options,
-                         const BundleAdjustmentConfig& config,
-                         const std::set<camera_t>& camera_ids,
-                         Reconstruction& reconstruction,
-                         ceres::Problem& problem) {
+// Counts active (reduced) residuals across non-reprojection residual blocks
+// (bound buffers, priors) — matching Ceres's num_residuals_reduced exclusion
+// of blocks whose parameter blocks are all constant.
+int CountActiveNonReprojectionResiduals(
+    const ceres::Problem& problem,
+    const std::vector<ceres::ResidualBlockId>& blocks) {
+  int num_active = 0;
+  std::vector<double*> param_blocks;
+  for (const ceres::ResidualBlockId block_id : blocks) {
+    param_blocks.clear();
+    problem.GetParameterBlocksForResidualBlock(block_id, &param_blocks);
+    const bool has_variable_block =
+        std::any_of(param_blocks.begin(),
+                    param_blocks.end(),
+                    [&problem](const double* param_block) {
+                      return !problem.IsParameterBlockConstant(param_block);
+                    });
+    if (has_variable_block) {
+      num_active +=
+          problem.GetCostFunctionForResidualBlock(block_id)->num_residuals();
+    }
+  }
+  return num_active;
+}
+
+void ParameterizeCameras(
+    const BundleAdjustmentOptions& options,
+    const BundleAdjustmentConfig& config,
+    const std::set<camera_t>& camera_ids,
+    Reconstruction& reconstruction,
+    ceres::Problem& problem,
+    std::vector<ceres::ResidualBlockId>& non_reprojection_residual_blocks) {
   const bool constant_camera = !options.refine_focal_length &&
                                !options.refine_principal_point &&
                                !options.refine_extra_params;
@@ -268,15 +295,14 @@ void ParameterizeCameras(const BundleAdjustmentOptions& options,
       continue;
     }
     const Camera& camera = reconstruction.Camera(camera_id);
-    if (!ShouldBoundCameraParams(options.bound_camera_params,
-                                 camera.model_id)) {
+    if (!ShouldBoundCameraParams(options.camera_bounds.mode, camera.model_id)) {
       continue;
     }
     const std::vector<bool> is_const = BuildCameraConstMask(options, camera);
     CameraParamBounds bounds =
-        camera.ParamsBounds(options.min_focal_length_ratio,
-                            options.max_focal_length_ratio,
-                            options.max_extra_param);
+        camera.ParamsBounds(options.camera_bounds.min_focal_length_ratio,
+                            options.camera_bounds.max_focal_length_ratio,
+                            options.camera_bounds.max_extra_param);
     for (size_t idx = 0; idx < camera.params.size(); ++idx) {
       if (is_const[idx]) {
         continue;
@@ -326,6 +352,15 @@ void ParameterizeCameras(const BundleAdjustmentOptions& options,
     }
 
     if (bounds != nullptr) {
+      const double default_focal =
+          1.2 * static_cast<double>(std::max(camera.width, camera.height));
+      const std::vector<double> default_params = CameraModelInitializeParams(
+          camera.model_id, default_focal, camera.width, camera.height);
+      std::vector<bool> is_focal(camera.params.size(), false);
+      for (const size_t f_idx : camera.FocalLengthIdxs()) {
+        is_focal[f_idx] = true;
+      }
+
       std::vector<CameraParamBoundsBufferCostFunction::Coord> buffer_coords;
       for (size_t idx = 0; idx < camera.params.size(); ++idx) {
         if (is_const[idx]) {
@@ -344,21 +379,53 @@ void ParameterizeCameras(const BundleAdjustmentOptions& options,
         const double span = hi - lo;
         if (std::isfinite(lo) && std::isfinite(hi) && std::isfinite(span) &&
             span > 0.0) {
-          const double b =
-              CameraParamBoundsBufferCostFunction::kBufferFrac * span;
-          buffer_coords.push_back(
-              {static_cast<int>(idx),
-               lo + b,
-               hi - b,
-               CameraParamBoundsBufferCostFunction::kWeight / b});
+          // Size each side's buffer relative to the distance from the neutral
+          // default so neutral defaults (e.g. EUCM alpha = 0, beta = 1) and
+          // wide-angle focal lengths remain strictly in the zero-residual
+          // interior.
+          const double def = std::clamp(default_params[idx], lo, hi);
+          const double d_lo = def - lo;
+          const double d_hi = hi - def;
+          constexpr double kMaxDefaultMarginFrac = 0.05;
+          constexpr double kMaxFocalLowerFrac = 0.1;
+
+          CameraParamBoundsBufferCostFunction::Coord coord{
+              static_cast<int>(idx)};
+          if (d_lo > 0.0) {
+            double b_lo = std::min(
+                CameraParamBoundsBufferCostFunction::kBufferFrac * span,
+                kMaxDefaultMarginFrac * d_lo);
+            if (is_focal[idx] && lo > 0.0) {
+              b_lo = std::min(b_lo, kMaxFocalLowerFrac * lo);
+            }
+            if (b_lo > 0.0) {
+              coord.lo_buf = lo + b_lo;
+              coord.lo_slope =
+                  CameraParamBoundsBufferCostFunction::kWeight / b_lo;
+            }
+          }
+          if (d_hi > 0.0) {
+            const double b_hi = std::min(
+                CameraParamBoundsBufferCostFunction::kBufferFrac * span,
+                kMaxDefaultMarginFrac * d_hi);
+            if (b_hi > 0.0) {
+              coord.hi_buf = hi - b_hi;
+              coord.hi_slope =
+                  CameraParamBoundsBufferCostFunction::kWeight / b_hi;
+            }
+          }
+          if (std::isfinite(coord.lo_buf) || std::isfinite(coord.hi_buf)) {
+            buffer_coords.push_back(coord);
+          }
         }
       }
       if (!buffer_coords.empty()) {
-        problem.AddResidualBlock(CameraParamBoundsBufferCostFunction::Create(
-                                     static_cast<int>(camera.params.size()),
-                                     std::move(buffer_coords)),
-                                 /*loss_function=*/nullptr,
-                                 camera.params.data());
+        non_reprojection_residual_blocks.push_back(problem.AddResidualBlock(
+            CameraParamBoundsBufferCostFunction::Create(
+                static_cast<int>(camera.params.size()),
+                std::move(buffer_coords)),
+            /*loss_function=*/nullptr,
+            camera.params.data()));
       }
     }
   }
@@ -731,7 +798,8 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
                         config_,
                         parameterized_camera_ids_,
                         reconstruction_,
-                        *problem_);
+                        *problem_,
+                        non_reprojection_residual_blocks_);
   }
 
   std::shared_ptr<BundleAdjustmentSummary> Solve() override {
@@ -752,8 +820,13 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
       PrintSolverSummary(ceres_summary, "Bundle adjustment report");
     }
 
-    return CreateSummaryAndLogFailure(std::move(ceres_summary),
-                                      "Bundle adjustment");
+    auto summary = CreateSummaryAndLogFailure(std::move(ceres_summary),
+                                              "Bundle adjustment");
+    const int num_active_non_reproj = CountActiveNonReprojectionResiduals(
+        *problem_, non_reprojection_residual_blocks_);
+    summary->num_reprojection_observations =
+        std::max(0, (summary->num_residuals - num_active_non_reproj) / 2);
+    return summary;
   }
 
   std::shared_ptr<ceres::Problem>& Problem() override { return problem_; }
@@ -1017,20 +1090,22 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
       Rigid3d& rig_from_world = frame.RigFromWorld();
 
       if (image.IsRefInFrame()) {
-        problem_->AddResidualBlock(CreatePositionPriorCostFunction<
-                                       AbsolutePosePositionPriorCostFunctor>(
-                                       pose_prior, *normalized_from_metric_),
-                                   prior_position_loss_function_.get(),
-                                   rig_from_world.params.data());
+        non_reprojection_residual_blocks_.push_back(problem_->AddResidualBlock(
+            CreatePositionPriorCostFunction<
+                AbsolutePosePositionPriorCostFunctor>(pose_prior,
+                                                      *normalized_from_metric_),
+            prior_position_loss_function_.get(),
+            rig_from_world.params.data()));
       } else {
         Rigid3d& cam_from_rig =
             frame.RigPtr()->SensorFromRig(image.CameraPtr()->SensorId());
-        problem_->AddResidualBlock(CreatePositionPriorCostFunction<
-                                       AbsoluteRigPosePositionPriorCostFunctor>(
-                                       pose_prior, *normalized_from_metric_),
-                                   prior_position_loss_function_.get(),
-                                   cam_from_rig.params.data(),
-                                   rig_from_world.params.data());
+        non_reprojection_residual_blocks_.push_back(problem_->AddResidualBlock(
+            CreatePositionPriorCostFunction<
+                AbsoluteRigPosePositionPriorCostFunctor>(
+                pose_prior, *normalized_from_metric_),
+            prior_position_loss_function_.get(),
+            cam_from_rig.params.data(),
+            rig_from_world.params.data()));
       }
       // Parameterize the poses of images without reprojection residuals.
       parameterized_image_ids_.insert(pose_prior.corr_data_id.id);
@@ -1047,6 +1122,7 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
   std::set<image_t> parameterized_image_ids_;
   FlatHashMap<point3D_t, size_t> point3D_num_observations_;
   FlatHashSet<image_t> validated_external_image_ids_;
+  std::vector<ceres::ResidualBlockId> non_reprojection_residual_blocks_;
 };
 
 }  // namespace

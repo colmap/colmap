@@ -73,10 +73,10 @@ TEST(BundleAdjustmentOptions, Copy) {
   options.refine_focal_length = false;
   options.refine_principal_point = true;
   options.min_track_length = 5;
-  options.bound_camera_params = CameraParamBoundsMode::ON;
-  options.min_focal_length_ratio = 0.2;
-  options.max_focal_length_ratio = 5.0;
-  options.max_extra_param = 0.5;
+  options.camera_bounds.mode = CameraParamBoundsMode::ON;
+  options.camera_bounds.min_focal_length_ratio = 0.2;
+  options.camera_bounds.max_focal_length_ratio = 5.0;
+  options.camera_bounds.max_extra_param = 0.5;
   options.ceres->solver_options.max_num_iterations = 42;
 
   BundleAdjustmentOptions copy = options;
@@ -85,10 +85,10 @@ TEST(BundleAdjustmentOptions, Copy) {
   EXPECT_EQ(copy.refine_focal_length, false);
   EXPECT_EQ(copy.refine_principal_point, true);
   EXPECT_EQ(copy.min_track_length, 5);
-  EXPECT_EQ(copy.bound_camera_params, CameraParamBoundsMode::ON);
-  EXPECT_EQ(copy.min_focal_length_ratio, 0.2);
-  EXPECT_EQ(copy.max_focal_length_ratio, 5.0);
-  EXPECT_EQ(copy.max_extra_param, 0.5);
+  EXPECT_EQ(copy.camera_bounds.mode, CameraParamBoundsMode::ON);
+  EXPECT_EQ(copy.camera_bounds.min_focal_length_ratio, 0.2);
+  EXPECT_EQ(copy.camera_bounds.max_focal_length_ratio, 5.0);
+  EXPECT_EQ(copy.camera_bounds.max_extra_param, 0.5);
   EXPECT_EQ(copy.ceres->solver_options.max_num_iterations, 42);
 
   // Verify deep copy of shared_ptr (different pointer instances)
@@ -865,17 +865,19 @@ TEST(BundleAdjustmentOptions, BoundsCheck) {
   BundleAdjustmentOptions options;
   EXPECT_TRUE(options.Check());
 
-  options.min_focal_length_ratio = std::numeric_limits<double>::infinity();
+  options.camera_bounds.min_focal_length_ratio =
+      std::numeric_limits<double>::infinity();
   EXPECT_FALSE(options.Check());
-  options.min_focal_length_ratio = 0.1;
+  options.camera_bounds.min_focal_length_ratio = 0.1;
 
-  options.max_focal_length_ratio = 0.05;
+  options.camera_bounds.max_focal_length_ratio = 0.05;
   EXPECT_FALSE(options.Check());
-  options.max_focal_length_ratio = 10.0;
+  options.camera_bounds.max_focal_length_ratio = 10.0;
 
-  options.max_extra_param = std::numeric_limits<double>::quiet_NaN();
+  options.camera_bounds.max_extra_param =
+      std::numeric_limits<double>::quiet_NaN();
   EXPECT_FALSE(options.Check());
-  options.max_extra_param = 1.0;
+  options.camera_bounds.max_extra_param = 1.0;
 
   // AUTO enables bounds only for EUCM; ON enables for all perspective models.
   EXPECT_FALSE(ShouldBoundCameraParams(CameraParamBoundsMode::OFF,
@@ -890,11 +892,11 @@ TEST(BundleAdjustmentOptions, BoundsCheck) {
                                        EquirectangularCameraModel::model_id));
 
   options.backend = BundleAdjustmentBackend::CASPAR;
-  options.bound_camera_params = CameraParamBoundsMode::OFF;
+  options.camera_bounds.mode = CameraParamBoundsMode::OFF;
   EXPECT_TRUE(options.Check());
-  options.bound_camera_params = CameraParamBoundsMode::AUTO;
+  options.camera_bounds.mode = CameraParamBoundsMode::AUTO;
   EXPECT_TRUE(options.Check());
-  options.bound_camera_params = CameraParamBoundsMode::ON;
+  options.camera_bounds.mode = CameraParamBoundsMode::ON;
   EXPECT_FALSE(options.Check());
 }
 

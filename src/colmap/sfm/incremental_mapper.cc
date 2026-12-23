@@ -1042,7 +1042,7 @@ IncrementalMapper::AdjustLocalBundle(
         CreateDefaultBundleAdjuster(ba_options, ba_config, *reconstruction_);
     const auto summary = bundle_adjuster->Solve();
 
-    report.num_adjusted_observations = summary->num_residuals / 2;
+    report.num_adjusted_observations = summary->num_reprojection_observations;
 
     const bool stopped =
         ba_options.check_if_stopped && ba_options.check_if_stopped();
