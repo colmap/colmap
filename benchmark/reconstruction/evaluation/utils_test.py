@@ -34,6 +34,7 @@ from .utils import (
     diff_metrics,
     filter_smallest_scenes_per_category,
     get_scores,
+    is_threshold_noise_limited,
     panorama_reconstruction,
 )
 
@@ -215,6 +216,7 @@ def test_learned_calibration_disables_gt_camera_priors(
 
     dataset: Any = argparse.Namespace(
         position_accuracy_gt=0.0,
+        rotation_accuracy_gt=0.0,
         supports_covisibility_filtering=False,
         prepare_scene=lambda _: None,
     )
@@ -1749,3 +1751,121 @@ class TestParallaxGuard:
         )
         assert "dir%" in table
         assert "87.5" in table
+        assert "*" not in table
+
+    def test_rotation_and_position_noise_floor_flagging(self) -> None:
+        rel_thresholds = np.array([0.5, 1.0, 5.0, 10.0])
+        m_clean = Metrics(
+            aucs=np.array([50.0, 70.0, 90.0, 95.0]),
+            recalls=np.array([50.0, 70.0, 90.0, 95.0]),
+            error_thresholds=rel_thresholds,
+            error_type="relative_auc",
+            num_images=10,
+            num_reg_images=10,
+            num_components=1,
+            largest_component=10,
+            errors=np.array([0.2, 0.4]),
+            rotation_accuracy_gt=0.1,
+        )
+        m_noisy = Metrics(
+            aucs=np.array([5.0, 12.0, 45.0, 60.0]),
+            recalls=np.array([5.0, 12.0, 45.0, 60.0]),
+            error_thresholds=rel_thresholds,
+            error_type="relative_auc",
+            num_images=10,
+            num_reg_images=10,
+            num_components=1,
+            largest_component=10,
+            errors=np.array([0.8, 2.0]),
+            rotation_accuracy_gt=0.5,
+        )
+        assert not is_threshold_noise_limited(0.5, m_clean)
+        assert is_threshold_noise_limited(0.5, m_noisy)
+        assert is_threshold_noise_limited(1.0, m_noisy)
+        assert not is_threshold_noise_limited(5.0, m_noisy)
+
+        agg = aggregate_scene_metrics(
+            [("clean", m_clean), ("noisy", m_noisy)],
+            error_thresholds=rel_thresholds,
+            error_type="relative_auc",
+        )
+        # Mixed summary conservatively takes max rotation accuracy.
+        assert agg["__avg__"].rotation_accuracy_gt == 0.5
+        assert agg["__all__"].rotation_accuracy_gt == 0.5
+
+        table = create_result_table(
+            {"ds": {"cat": {"clean": m_clean, "noisy": m_noisy, **agg}}}
+        )
+        assert "5.00*" in table
+        assert "12.00*" in table
+        assert "45.00 " in table
+        assert "50.00 " in table
+        assert "noise-floor-limited" in table
+
+        # Absolute metrics flag thresholds <= 2x position_accuracy_gt.
+        abs_thresholds = np.array([0.02, 0.05, 0.2, 0.5])
+        m_abs = Metrics(
+            aucs=np.array([10.0, 40.0, 80.0, 90.0]),
+            recalls=np.array([10.0, 40.0, 80.0, 90.0]),
+            error_thresholds=abs_thresholds,
+            error_type="absolute_auc",
+            num_images=10,
+            num_reg_images=10,
+            num_components=1,
+            largest_component=10,
+            errors=np.array([0.01, 0.04]),
+            position_accuracy_gt=0.02,
+        )
+        assert is_threshold_noise_limited(0.02, m_abs)
+        assert not is_threshold_noise_limited(0.05, m_abs)
+        abs_table = create_result_table({"ds": {"cat": {"s": m_abs}}})
+        assert "10.00*" in abs_table
+        assert "40.00 " in abs_table
+        assert "noise-floor-limited" in abs_table
+
+        # Threshold strictly below min_error returns NaN and renders as "n/a".
+        aucs = compute_auc(
+            np.array([0.4, 0.8, 2.0]),
+            np.array([0.5, 1.0, 5.0]),
+            min_error=1.0,
+        )
+        assert np.isnan(aucs[0])
+        np.testing.assert_allclose(aucs[1], 100.0 * 2.0 / 3.0)
+        m_sub = Metrics(
+            aucs=aucs,
+            recalls=np.array([33.3, 66.7, 100.0]),
+            error_thresholds=np.array([0.5, 1.0, 5.0]),
+            error_type="relative_auc",
+            num_images=3,
+            num_reg_images=3,
+            num_components=1,
+            largest_component=3,
+            errors=np.array([0.4, 0.8, 2.0]),
+            rotation_accuracy_gt=1.0,
+        )
+        sub_table = create_result_table({"ds": {"cat": {"bonn": m_sub}}})
+        assert "n/a" in sub_table
+        assert "66.67*" in sub_table
+
+        # Mixed-dataset absolute summary aggregates position_accuracy_gt via
+        # max (preserving noise-floor flagging) and clamps per-scene errors.
+        m_abs_tight = Metrics(
+            aucs=np.array([100.0, 100.0, 100.0, 100.0]),
+            recalls=np.array([100.0, 100.0, 100.0, 100.0]),
+            error_thresholds=abs_thresholds,
+            error_type="absolute_auc",
+            num_images=10,
+            num_reg_images=10,
+            num_components=1,
+            largest_component=10,
+            errors=np.array([0.005, 0.005]),
+            position_accuracy_gt=0.001,
+        )
+        agg_abs = aggregate_scene_metrics(
+            [("tight", m_abs_tight), ("loose", m_abs)],
+            error_thresholds=abs_thresholds,
+            error_type="absolute_auc",
+        )
+        assert agg_abs["__avg__"].position_accuracy_gt == 0.02
+        assert agg_abs["__all__"].position_accuracy_gt == 0.02
+        assert is_threshold_noise_limited(0.02, agg_abs["__all__"])
