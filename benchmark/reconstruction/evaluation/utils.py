@@ -582,7 +582,7 @@ def parse_args(description: str | None = None) -> argparse.Namespace:
         "--min_parallax_deg",
         type=float,
         default=0.5,
-        help="Minimum GT parallax angle in degrees (baseline / scene_depth) "
+        help="Minimum GT parallax angle in degrees (baseline / min(d_i, d_j)) "
         "below which a pair is scored on rotation only (dt=0). Set to 0 to "
         "disable the parallax guard and use only dataset.position_accuracy_gt.",
     )
@@ -1520,29 +1520,6 @@ def _resolve_image_depths(
         elif fallback is not None:
             resolved[image.name] = fallback
     return resolved
-
-
-def compute_min_baseline(
-    position_accuracy_gt: float,
-    depth: float | None,
-    min_parallax_deg: float,
-) -> float:
-    """Minimum GT baseline below which translation direction is skipped.
-
-    Combines the physical GT position-accuracy floor with the scale-free
-    parallax guard ``depth * tan(min_parallax_deg)``.
-    """
-    min_baseline = max(0.0, float(position_accuracy_gt))
-    if (
-        depth is not None
-        and math.isfinite(depth)
-        and depth > 0.0
-        and math.isfinite(min_parallax_deg)
-        and 0.0 < min_parallax_deg < 90.0
-    ):
-        parallax_guard = depth * math.tan(math.radians(min_parallax_deg))
-        min_baseline = max(min_baseline, parallax_guard)
-    return min_baseline
 
 
 def _pair_min_baseline(
