@@ -107,7 +107,7 @@ class IncrementalMapperBundleAdjustmentOptionsWidget : public OptionsWidget {
  public:
   IncrementalMapperBundleAdjustmentOptionsWidget(QWidget* parent,
                                                  OptionManager* options)
-      : OptionsWidget(parent), options_(options) {
+      : OptionsWidget(parent) {
     AddSection("Rig/Camera parameters");
     AddOptionBool(&options->mapper->ba_refine_focal_length,
                   "refine_focal_length");
@@ -117,21 +117,9 @@ class IncrementalMapperBundleAdjustmentOptionsWidget : public OptionsWidget {
                   "refine_extra_params");
     AddOptionBool(&options->mapper->ba_refine_sensor_from_rig,
                   "refine_sensor_from_rig");
-    {
-      bounds_combo_ = new QComboBox(this);
-      for (const std::string_view name : CameraParamBoundsModeStrings()) {
-        bounds_combo_->addItem(QString::fromUtf8(name.data(), name.size()));
-      }
-      bounds_combo_->setCurrentIndex(
-          static_cast<int>(options->mapper->ba_bound_camera_params));
-      connect(bounds_combo_,
-              QOverload<int>::of(&QComboBox::currentIndexChanged),
-              [options](int idx) {
-                options->mapper->ba_bound_camera_params =
-                    static_cast<CameraParamBoundsMode>(idx);
-              });
-      AddWidgetRow("bound_camera_params", bounds_combo_);
-    }
+    AddOptionEnum(&options->mapper->ba_bound_camera_params,
+                  "bound_camera_params",
+                  CameraParamBoundsModeStrings());
     AddOptionDouble(&options->mapper->ba_extra_params_prior_weight,
                     "extra_params_prior_weight",
                     0.0);
@@ -208,17 +196,6 @@ class IncrementalMapperBundleAdjustmentOptionsWidget : public OptionsWidget {
                     1e-6,
                     6);
   }
-
- protected:
-  void showEvent(QShowEvent* event) override {
-    OptionsWidget::showEvent(event);
-    bounds_combo_->setCurrentIndex(
-        static_cast<int>(options_->mapper->ba_bound_camera_params));
-  }
-
- private:
-  OptionManager* options_;
-  QComboBox* bounds_combo_ = nullptr;
 };
 
 class IncrementalMapperFilteringOptionsWidget : public OptionsWidget {
@@ -394,7 +371,7 @@ class GlobalMapperBundleAdjustmentOptionsWidget : public OptionsWidget {
  public:
   GlobalMapperBundleAdjustmentOptionsWidget(QWidget* parent,
                                             OptionManager* options)
-      : OptionsWidget(parent), options_(options) {
+      : OptionsWidget(parent) {
     auto& bundle_adjustment = options->global_mapper->mapper.bundle_adjustment;
     AddOptionBool(&bundle_adjustment.refine_focal_length,
                   "refine_focal_length");
@@ -402,21 +379,9 @@ class GlobalMapperBundleAdjustmentOptionsWidget : public OptionsWidget {
                   "refine_principal_point");
     AddOptionBool(&bundle_adjustment.refine_extra_params,
                   "refine_extra_params");
-    {
-      bounds_combo_ = new QComboBox(this);
-      for (const std::string_view name : CameraParamBoundsModeStrings()) {
-        bounds_combo_->addItem(QString::fromUtf8(name.data(), name.size()));
-      }
-      bounds_combo_->setCurrentIndex(
-          static_cast<int>(bundle_adjustment.camera_bounds.mode));
-      connect(bounds_combo_,
-              QOverload<int>::of(&QComboBox::currentIndexChanged),
-              [&bundle_adjustment](int idx) {
-                bundle_adjustment.camera_bounds.mode =
-                    static_cast<CameraParamBoundsMode>(idx);
-              });
-      AddWidgetRow("bound_camera_params", bounds_combo_);
-    }
+    AddOptionEnum(&bundle_adjustment.camera_bounds.mode,
+                  "bound_camera_params",
+                  CameraParamBoundsModeStrings());
     AddOptionDouble(&bundle_adjustment.camera_prior.extra_params_weight,
                     "extra_params_prior_weight",
                     0.0);
@@ -441,17 +406,6 @@ class GlobalMapperBundleAdjustmentOptionsWidget : public OptionsWidget {
                    "max_num_iterations");
     }
   }
-
- protected:
-  void showEvent(QShowEvent* event) override {
-    OptionsWidget::showEvent(event);
-    bounds_combo_->setCurrentIndex(static_cast<int>(
-        options_->global_mapper->mapper.bundle_adjustment.camera_bounds.mode));
-  }
-
- private:
-  OptionManager* options_;
-  QComboBox* bounds_combo_ = nullptr;
 };
 
 class GlobalMapperTriangulationOptionsWidget : public OptionsWidget {

@@ -2,6 +2,7 @@
 
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 
+#include "colmap/estimators/cost_functions/camera_prior.h"
 #include "colmap/estimators/cost_functions/manifold.h"
 #include "colmap/geometry/gps.h"
 #include "colmap/geometry/rigid3_matchers.h"
@@ -1881,11 +1882,8 @@ ceres::ResidualBlockId FindCameraPriorResidualBlock(ceres::Problem& problem,
   problem.GetResidualBlocksForParameterBlock(camera.params.data(), &blocks);
   ceres::ResidualBlockId prior_block = nullptr;
   for (const ceres::ResidualBlockId block : blocks) {
-    std::vector<double*> param_blocks;
-    problem.GetParameterBlocksForResidualBlock(block, &param_blocks);
-    if (param_blocks.size() == 1 && param_blocks[0] == camera.params.data() &&
-        problem.GetCostFunctionForResidualBlock(block)->num_residuals() ==
-            static_cast<int>(camera.params.size())) {
+    if (dynamic_cast<const CameraExtraParamsPriorCostFunction*>(
+            problem.GetCostFunctionForResidualBlock(block)) != nullptr) {
       EXPECT_EQ(prior_block, nullptr);
       prior_block = block;
     }
@@ -1915,16 +1913,16 @@ TEST(DefaultBundleAdjuster, ExtraParamsPriorUsesDimensionlessL2Residuals) {
   EXPECT_EQ(problem.GetLossFunctionForResidualBlock(prior_block), nullptr);
 
   // Modify in place so camera.params.data() stays unchanged.
-  // alpha: 10 * (0.25 - 0.0) = 2.5; beta: 10 * (1.15 - 1.0) = 1.5; others 0.
+  // alpha: 10 * (0.25 - 0.0) = 2.5; beta: 10 * (1.15 - 1.0) = 1.5.
   camera.params[4] = 0.25;
   camera.params[5] = 1.15;
-  std::vector<double> residuals(EUCMCameraModel::num_params);
+  std::vector<double> residuals(EUCMCameraModel::extra_params_idxs.size());
   double cost = 0;
   ASSERT_TRUE(problem.EvaluateResidualBlock(
       prior_block, false, &cost, residuals.data(), nullptr));
   EXPECT_THAT(residuals,
               testing::Pointwise(testing::DoubleNear(1e-12),
-                                 std::vector<double>({0, 0, 0, 0, 2.5, 1.5})));
+                                 std::vector<double>({2.5, 1.5})));
 }
 
 TEST(DefaultBundleAdjuster, ExtraParamsPriorNormalizesSkewedPinholeSkew) {
@@ -1949,13 +1947,14 @@ TEST(DefaultBundleAdjuster, ExtraParamsPriorNormalizesSkewedPinholeSkew) {
 
   // Mean focal length is 1000; skew of 50 px => residual = 10 * (50 / 1000).
   camera.params[4] = 50.0;
-  std::vector<double> residuals(SkewedPinholeCameraModel::num_params);
+  std::vector<double> residuals(
+      SkewedPinholeCameraModel::extra_params_idxs.size());
   double cost = 0;
   ASSERT_TRUE(problem.EvaluateResidualBlock(
       prior_block, false, &cost, residuals.data(), nullptr));
   EXPECT_THAT(residuals,
               testing::Pointwise(testing::DoubleNear(1e-12),
-                                 std::vector<double>({0, 0, 0, 0, 0.5})));
+                                 std::vector<double>({0.5})));
 }
 
 TEST(DefaultBundleAdjuster, ExtraParamsPriorSkipsFrozenOrZeroWeight) {
@@ -1978,7 +1977,7 @@ TEST(DefaultBundleAdjuster, ExtraParamsPriorSkipsFrozenOrZeroWeight) {
   }
 
   // Singleton bound max_extra_param == 0 freezes k1, so no prior block is
-  // added even when extra_params_prior_weight > 0.
+  // added even when camera_prior.extra_params_weight > 0.
   {
     BundleAdjustmentOptions options;
     options.camera_bounds.mode = CameraParamBoundsMode::ON;
@@ -2018,8 +2017,10 @@ TEST(DefaultBundleAdjuster, ExtraParamsPriorPreservesReprojectionObsCount) {
           opts_with_prior, config_with_prior, recon_with_prior)
           ->Solve();
 
-  EXPECT_EQ(sum_with_prior->num_residuals,
-            sum_no_prior->num_residuals + SimpleRadialCameraModel::num_params);
+  EXPECT_EQ(
+      sum_with_prior->num_residuals,
+      sum_no_prior->num_residuals +
+          static_cast<int>(SimpleRadialCameraModel::extra_params_idxs.size()));
   EXPECT_EQ(sum_with_prior->num_reprojection_observations,
             sum_no_prior->num_reprojection_observations);
 

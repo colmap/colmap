@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "colmap/sensor/models.h"
 #include "colmap/util/logging.h"
 
 #include <algorithm>
@@ -67,6 +68,97 @@ class CameraParamBoundsBufferCostFunction : public ceres::CostFunction {
                                      std::vector<Coord> coords) {
     return new CameraParamBoundsBufferCostFunction(num_params,
                                                    std::move(coords));
+  }
+
+  // Builds a buffer cost function for the non-constant finite-span parameters
+  // of a camera model, or returns nullptr if no coordinate qualifies.
+  //
+  // Focal-length margins are sized directly from [lo, hi] (not anchored to a
+  // heuristic default focal length, which breaks for wide-angle or telephoto
+  // custom focal ranges). Non-focal parameters cap each side's margin relative
+  // to the distance from the model's neutral default so neutral boundary
+  // defaults (such as EUCM alpha = 0) remain strictly in the zero-residual
+  // interior.
+  static ceres::CostFunction* Create(CameraModelId model_id,
+                                     size_t width,
+                                     size_t height,
+                                     const CameraParamBounds& bounds,
+                                     const std::vector<bool>& is_const) {
+    const size_t num_params = bounds.lower.size();
+    THROW_CHECK_EQ(bounds.upper.size(), num_params);
+    THROW_CHECK_EQ(is_const.size(), num_params);
+
+    const double default_focal =
+        1.2 * static_cast<double>(std::max(width, height));
+    const std::vector<double> default_params =
+        CameraModelInitializeParams(model_id, default_focal, width, height);
+    std::vector<bool> is_focal(num_params, false);
+    for (const size_t f_idx : CameraModelFocalLengthIdxs(model_id)) {
+      is_focal[f_idx] = true;
+    }
+
+    constexpr double kMaxDefaultMarginFrac = 0.05;
+    constexpr double kMaxFocalLowerFrac = 0.1;
+
+    std::vector<Coord> coords;
+    coords.reserve(num_params);
+    for (size_t idx = 0; idx < num_params; ++idx) {
+      if (is_const[idx]) {
+        continue;
+      }
+      const double lo = bounds.lower[idx];
+      const double hi = bounds.upper[idx];
+      const double span = hi - lo;
+      if (!std::isfinite(lo) || !std::isfinite(hi) || !std::isfinite(span) ||
+          span <= 0.0) {
+        continue;
+      }
+
+      Coord coord{static_cast<int>(idx)};
+      if (is_focal[idx]) {
+        double b_lo = kBufferFrac * span;
+        if (lo > 0.0) {
+          b_lo = std::min(b_lo, kMaxFocalLowerFrac * lo);
+        }
+        const double b_hi = kBufferFrac * span;
+        if (b_lo > 0.0) {
+          coord.lo_buf = lo + b_lo;
+          coord.lo_slope = kWeight / b_lo;
+        }
+        if (b_hi > 0.0) {
+          coord.hi_buf = hi - b_hi;
+          coord.hi_slope = kWeight / b_hi;
+        }
+      } else {
+        const double def = std::clamp(default_params[idx], lo, hi);
+        const double d_lo = def - lo;
+        const double d_hi = hi - def;
+        if (d_lo > 0.0) {
+          const double b_lo =
+              std::min(kBufferFrac * span, kMaxDefaultMarginFrac * d_lo);
+          if (b_lo > 0.0) {
+            coord.lo_buf = lo + b_lo;
+            coord.lo_slope = kWeight / b_lo;
+          }
+        }
+        if (d_hi > 0.0) {
+          const double b_hi =
+              std::min(kBufferFrac * span, kMaxDefaultMarginFrac * d_hi);
+          if (b_hi > 0.0) {
+            coord.hi_buf = hi - b_hi;
+            coord.hi_slope = kWeight / b_hi;
+          }
+        }
+      }
+      if (std::isfinite(coord.lo_buf) || std::isfinite(coord.hi_buf)) {
+        coords.push_back(coord);
+      }
+    }
+
+    if (coords.empty()) {
+      return nullptr;
+    }
+    return Create(static_cast<int>(num_params), std::move(coords));
   }
 
   bool Evaluate(double const* const* parameters,

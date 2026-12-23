@@ -911,7 +911,8 @@ TEST(BundleAdjustmentOptions, BoundsCheck) {
   options.camera_prior.extra_params_weight = 5.0;
   EXPECT_TRUE(options.Check());
 
-  // Caspar accepts default extra_params_prior_weight (warns and ignores it).
+  // Caspar accepts default camera_prior.extra_params_weight (warns and ignores
+  // it).
   options.backend = BundleAdjustmentBackend::CASPAR;
   EXPECT_TRUE(options.Check());
 }
