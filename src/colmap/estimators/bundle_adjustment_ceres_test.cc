@@ -1971,6 +1971,33 @@ TEST(DefaultBundleAdjuster, ExtraParamsPriorPreservesReprojectionObsCount) {
             sum_no_prior->num_residuals + SimpleRadialCameraModel::num_params);
   EXPECT_EQ(sum_with_prior->num_reprojection_observations,
             sum_no_prior->num_reprojection_observations);
+
+  // Also verify that fully-constant reprojection blocks and pose/buffer priors
+  // are excluded from num_reprojection_observations, matching Ceres's reduced
+  // residual count.
+  Reconstruction recon_const;
+  BundleAdjustmentConfig config_const = SynthesizeSingleCameraScene(
+      &recon_const, SimpleRadialCameraModel::model_id, {1280, 512, 384, 0.1});
+  const camera_t cam_id = recon_const.Cameras().begin()->first;
+  config_const.SetConstantCamIntrinsics(cam_id);
+  const point3D_t const_pt_id = recon_const.Points3D().begin()->first;
+  config_const.AddConstantPoint(const_pt_id);
+  for (const image_t image_id : recon_const.RegImageIds()) {
+    config_const.SetConstantRigFromWorldPose(
+        recon_const.Image(image_id).FrameId());
+  }
+  const int expected_active_obs =
+      static_cast<int>(recon_const.ComputeNumObservations()) -
+      static_cast<int>(recon_const.Point3D(const_pt_id).track.Length());
+
+  BundleAdjustmentOptions opts_const;
+  opts_const.print_summary = false;
+  opts_const.bound_camera_params = CameraParamBoundsMode::ON;
+  opts_const.extra_params_prior_weight = 10.0;
+  const auto sum_const =
+      CreateDefaultCeresBundleAdjuster(opts_const, config_const, recon_const)
+          ->Solve();
+  EXPECT_EQ(sum_const->num_reprojection_observations, expected_active_obs);
 }
 
 TEST(DefaultBundleAdjuster, ExtraParamsPriorPullsEUCMTowardNeutralDefault) {

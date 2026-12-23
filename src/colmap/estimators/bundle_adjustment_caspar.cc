@@ -54,9 +54,19 @@ class CasparBundleAdjuster : public BundleAdjuster {
     }
     if (options_.extra_params_prior_weight > 0 &&
         options_.refine_extra_params) {
-      LOG(WARNING)
-          << "Caspar does not support extra_params_prior_weight. The prior "
-             "will be ignored.";
+      for (const image_t image_id : config_.Images()) {
+        if (!reconstruction_.ExistsImage(image_id)) {
+          continue;
+        }
+        const Camera& camera = *reconstruction_.Image(image_id).CameraPtr();
+        if (!config_.HasConstantCamIntrinsics(camera.camera_id) &&
+            !camera.ExtraParamsIdxs().empty()) {
+          LOG_FIRST_N(WARNING, 1)
+              << "Caspar does not support extra_params_prior_weight. The prior "
+                 "will be ignored.";
+          break;
+        }
+      }
     }
   }
 
