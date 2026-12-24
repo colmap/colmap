@@ -30,12 +30,12 @@ start from the ``src/colmap/tools/example.cc`` code template and implement the d
 functionality directly as a new binary within COLMAP.
 
 
-Choosing between SIFT, ALIKED, and LoMa features
-------------------------------------------------
+Choosing between SIFT, ALIKED, LoMa, and FlexGlue features
+----------------------------------------------------------
 
-COLMAP supports three feature extraction algorithms: SIFT (default), ALIKED,
-and LoMa (the latter two require ONNX support). Here are some guidelines for
-choosing between them:
+COLMAP supports three feature extraction algorithms — SIFT (default), ALIKED,
+and LoMa — as well as FlexGlue for dense-feature neural matching (all neural
+extractors and matchers require ONNX support):
 
 - **SIFT** is the most widely tested and robust choice. It works well for
   scenarios with moderate to high view overlap, sufficient scene texture,
@@ -50,6 +50,12 @@ choosing between them:
 - **LoMa** is a learned feature extractor targeting the same difficult
   scenarios as ALIKED, paired with dedicated matchers that trade inference
   cost for matching quality. It also requires ONNX Runtime at build time.
+
+- **FlexGlue** is a neural matcher operating on dense image features that can
+  match keypoints from any extractor (and is available as ``--feature flexglue``
+  in ``automatic_reconstructor``). It delivers the strongest matching quality
+  and covisibility filtering on challenging scenes, and requires ONNX Runtime
+  (GPU strongly recommended).
 
 SIFT and ALIKED support brute-force matching as well as LightGlue neural
 network-based matching. LightGlue typically produces higher inlier ratios,
@@ -358,7 +364,7 @@ simply continue as follows::
 
     colmap point_triangulator \
         --database_path $PROJECT_PATH/database.db \
-        --image_path $PROJECT_PATH/images
+        --image_path $PROJECT_PATH/images \
         --input_path path/to/manually/created/sparse/model \
         --output_path path/to/triangulated/sparse/model
 
@@ -435,7 +441,7 @@ transformation between the reconstructed model and the target coordinate frame
 of the geo-registration is determined from these correspondences.
 
 The geo-registered 3D coordinates can either be extracted from the database
-(tvec_prior field) or from a user specified text file.
+(``pose_priors`` table) or from a user specified text file.
 For text-files, the geo-registered 3D coordinates of the camera centers for
 images must be specified with the following format::
 
@@ -900,8 +906,8 @@ By default, the Windows operating system detects response problems from the GPU,
 and recovers to a functional desktop by resetting the card and aborting the
 stereo reconstruction process. The solution is to increase the so-called
 "Timeout Detection & Recovery" (TDR) delay to a larger value. Please, refer to
-the `NVIDIA Nsight documentation <https://goo.gl/UWKVs6>`_ or to the `Microsoft
-documentation <http://www.microsoft.com/whdc/device/display/wddm_timeout.mspx>`_
+the `NVIDIA Nsight documentation <https://docs.nvidia.com/nsight-visual-studio-edition/reference/index.html>`_ or to the `Microsoft
+documentation <https://learn.microsoft.com/en-us/windows-hardware/drivers/display/tdr-registry-keys>`_
 on how to increase the delay time under Windows. You can increase the delay
 using the following Windows Registry entries::
 
@@ -920,9 +926,9 @@ and restart your machine afterwards to make the changes effective.
 The X window system under Linux/Unix has a similar feature and detects response
 problems of the GPU. The easiest solution to avoid timeout problems under the X
 window system is to shut it down and run the stereo reconstruction from the
-command-line. Under Ubuntu, you could first stop X using::
+command-line. Under Ubuntu (systemd), you can stop the display manager using::
 
-    sudo service lightdm stop
+    sudo systemctl stop display-manager
 
 And then run the dense reconstruction code from the command-line::
 
@@ -930,7 +936,7 @@ And then run the dense reconstruction code from the command-line::
 
 Finally, you can restart your desktop environment with the following command::
 
-    sudo service lightdm start
+    sudo systemctl start display-manager
 
 If the dense reconstruction still crashes after these changes, the reason is
 probably insufficient GPU memory, as discussed in a separate item in this list.

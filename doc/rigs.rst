@@ -151,7 +151,7 @@ reconstruction with configured rigs and frames::
 or alternatively start the reconstruction process from scratch with rig
 constraints, which may lead to more accurate reconstruction results::
 
-    colmap mapper
+    colmap mapper \
         --image_path $DATASET_PATH/images \
         --database_path $DATASET_PATH/database.db \
         --output_path $DATASET_PATH/sparse-model-with-rigs-and-frames
@@ -211,9 +211,9 @@ Next, we sequentially match the frames, since they were captured as a video::
     colmap sequential_matcher --database_path terrains/database.db
 
 Depending on the accuracy of the provided sensor_from_rig poses, you can optionally
-enable the option `--FeatureMatching.rig_verification 1` or, if you know that the
+enable the option ``--FeatureMatching.rig_verification 1`` or, if you know that the
 sensors within the same frame do not have visual overlap, you can enable the option
-`--FeatureMatching.skip_image_pairs_in_same_frame 1`.
+``--FeatureMatching.skip_image_pairs_in_same_frame 1``.
 
 Finally, we reconstruct the scene using the mapper while keeping the groundtruth
 sensor rig poses and camera parameters fixed::
