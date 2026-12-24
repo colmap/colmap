@@ -4,8 +4,6 @@
 
 #include "colmap/util/eigen_matchers.h"
 
-#include <limits>
-
 #include <gtest/gtest.h>
 
 namespace colmap {
