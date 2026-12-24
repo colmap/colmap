@@ -233,11 +233,22 @@ void InvertedFile<kEmbeddingDim>::ComputeIDFWeight(const int num_total_images) {
     return;
   }
 
-  FlatHashSet<int> image_ids;
-  GetImageIds(&image_ids);
+  size_t num_images = 0;
+  if (EntriesSorted()) {
+    // Finalize sorts the postings, so count image boundaries without building
+    // a temporary hash set for every visual word.
+    num_images = 1;
+    for (size_t i = 1; i < entries_.size(); ++i) {
+      num_images += entries_[i].image_id != entries_[i - 1].image_id;
+    }
+  } else {
+    FlatHashSet<int> image_ids;
+    GetImageIds(&image_ids);
+    num_images = image_ids.size();
+  }
 
   const float idf_weight = std::log(static_cast<double>(num_total_images) /
-                                    static_cast<double>(image_ids.size()));
+                                    static_cast<double>(num_images));
   squared_idf_weight_ = idf_weight * idf_weight;
 }
 
