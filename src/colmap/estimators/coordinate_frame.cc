@@ -10,6 +10,7 @@
 #include "colmap/optim/ransac.h"
 #include "colmap/util/logging.h"
 #include "colmap/util/misc.h"
+#include "colmap/util/threading.h"
 
 namespace colmap {
 namespace {
@@ -138,41 +139,76 @@ Eigen::Matrix3d EstimateManhattanWorldFrame(
     const std::filesystem::path& image_path) {
   std::vector<Eigen::Vector3d> rightward_axes;
   std::vector<Eigen::Vector3d> downward_axes;
-  size_t image_idx = 0;
-  for (const image_t image_id : reconstruction.RegImageIds()) {
-    const auto& image = reconstruction.Image(image_id);
-    const auto& camera = *image.CameraPtr();
+
+  // Reading, undistorting and line detection are independent per image and
+  // do not draw random numbers, so they run in parallel. The vanishing point
+  // estimation below uses RANSAC and therefore runs sequentially in image
+  // order, which keeps the result independent of the number of threads.
+  struct ImageLines {
+    Camera undistorted_camera;
+    std::vector<LineSegment> line_segments;
+    std::vector<LineSegmentOrientation> line_orientations;
+  };
+
+  const std::vector<image_t> image_ids = reconstruction.RegImageIds();
+
+  ThreadPool thread_pool(
+      std::min(GetEffectiveNumThreads(options.num_threads),
+               std::max(1, static_cast<int>(image_ids.size()))));
+  std::vector<std::shared_future<ImageLines>> futures;
+  futures.reserve(image_ids.size());
+  for (const image_t image_id : image_ids) {
+    futures.push_back(thread_pool.AddTask([&, image_id]() {
+      const auto& image = reconstruction.Image(image_id);
+
+      Bitmap bitmap;
+      THROW_CHECK(bitmap.Read(image_path / image.Name()));
+
+      UndistortCameraOptions undistortion_options;
+      undistortion_options.max_image_size = options.max_image_size;
+
+      ImageLines image_lines;
+      Bitmap undistorted_bitmap;
+      UndistortImage(undistortion_options,
+                     bitmap,
+                     *image.CameraPtr(),
+                     &undistorted_bitmap,
+                     &image_lines.undistorted_camera);
+
+      image_lines.line_segments =
+          DetectLineSegments(undistorted_bitmap, options.min_line_length);
+      image_lines.line_orientations = ClassifyLineSegmentOrientations(
+          image_lines.line_segments, options.line_orientation_tolerance);
+      return image_lines;
+    }));
+  }
+
+  for (size_t image_idx = 0; image_idx < image_ids.size(); ++image_idx) {
+    const auto& image = reconstruction.Image(image_ids[image_idx]);
 
     LOG_HEADING1(StringPrintf("Processing image %s (%d / %d)",
                               image.Name().c_str(),
-                              ++image_idx,
-                              reconstruction.NumRegImages()));
+                              image_idx + 1,
+                              image_ids.size()));
 
-    LOG(INFO) << "Reading image...";
-
-    Bitmap bitmap;
-    THROW_CHECK(bitmap.Read(image_path / image.Name()));
-
-    LOG(INFO) << "Undistorting image...";
-
-    UndistortCameraOptions undistortion_options;
-    undistortion_options.max_image_size = options.max_image_size;
-
-    Bitmap undistorted_bitmap;
-    Camera undistorted_camera;
-    UndistortImage(undistortion_options,
-                   bitmap,
-                   camera,
-                   &undistorted_bitmap,
-                   &undistorted_camera);
-
-    LOG(INFO) << "Detecting lines...";
-
-    const std::vector<LineSegment> line_segments =
-        DetectLineSegments(undistorted_bitmap, options.min_line_length);
-    const std::vector<LineSegmentOrientation> line_orientations =
-        ClassifyLineSegmentOrientations(line_segments,
-                                        options.line_orientation_tolerance);
+    ImageLines image_lines;
+    try {
+      image_lines = futures[image_idx].get();
+    } catch (...) {
+      // Cancel the remaining images and rethrow the failure of this one, as
+      // the thread pool would otherwise abort on it when it is destroyed.
+      try {
+        thread_pool.Stop();
+      } catch (const AggregateException&) {
+      }
+      throw;
+    }
+    // Release the shared state, so finished images do not accumulate.
+    futures[image_idx] = {};
+    const Camera& undistorted_camera = image_lines.undistorted_camera;
+    const std::vector<LineSegment>& line_segments = image_lines.line_segments;
+    const std::vector<LineSegmentOrientation>& line_orientations =
+        image_lines.line_orientations;
 
     LOG(INFO) << StringPrintf(" %d", line_segments.size());
 
