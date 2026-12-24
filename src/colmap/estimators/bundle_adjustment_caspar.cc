@@ -40,41 +40,41 @@ class CasparBundleAdjuster : public BundleAdjuster {
              "The option will be ignored and eligible rig rotations will be "
              "refined.";
     }
+    const auto has_active_refined_camera = [&](const auto& predicate) {
+      for (const image_t image_id : config_.Images()) {
+        if (!reconstruction_.ExistsImage(image_id)) {
+          continue;
+        }
+        const Camera& camera = *reconstruction_.Image(image_id).CameraPtr();
+        if (!config_.HasConstantCamIntrinsics(camera.camera_id) &&
+            predicate(camera)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     const bool refine_intrinsics = options_.refine_focal_length ||
                                    options_.refine_principal_point ||
                                    options_.refine_extra_params;
     if (refine_intrinsics &&
-        options_.camera_bounds.mode != CameraParamBoundsMode::OFF) {
-      for (const image_t image_id : config_.Images()) {
-        if (!reconstruction_.ExistsImage(image_id)) {
-          continue;
-        }
-        const Camera& camera = *reconstruction_.Image(image_id).CameraPtr();
-        if (!config_.HasConstantCamIntrinsics(camera.camera_id) &&
-            ShouldBoundCameraParams(options_.camera_bounds.mode,
-                                    camera.model_id)) {
-          LOG_FIRST_N(WARNING, 1)
-              << "Caspar does not support camera_bounds. Camera parameter "
-                 "bounds will be ignored.";
-          break;
-        }
-      }
+        options_.camera_bounds.mode != CameraParamBoundsMode::OFF &&
+        has_active_refined_camera([&](const Camera& camera) {
+          return ShouldBoundCameraParams(options_.camera_bounds.mode,
+                                         camera.model_id);
+        })) {
+      LOG_FIRST_N(WARNING, 1)
+          << "Caspar does not support camera_bounds. Camera parameter bounds "
+             "will be ignored.";
     }
     if (options_.camera_prior.extra_params_weight > 0 &&
-        options_.refine_extra_params) {
-      for (const image_t image_id : config_.Images()) {
-        if (!reconstruction_.ExistsImage(image_id)) {
-          continue;
-        }
-        const Camera& camera = *reconstruction_.Image(image_id).CameraPtr();
-        if (!config_.HasConstantCamIntrinsics(camera.camera_id) &&
-            !camera.ExtraParamsIdxs().empty()) {
-          LOG_FIRST_N(WARNING, 1)
-              << "Caspar does not support camera_prior.extra_params_weight. "
-                 "The prior will be ignored.";
-          break;
-        }
-      }
+        options_.refine_extra_params &&
+        has_active_refined_camera([](const Camera& camera) {
+          return !camera.ExtraParamsIdxs().empty();
+        })) {
+      LOG_FIRST_N(WARNING, 1)
+          << "Caspar does not support camera_prior.extra_params_weight. The "
+             "prior will be ignored.";
     }
   }
 

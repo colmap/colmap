@@ -637,7 +637,26 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     LOG_HEADING1("Running iterative retriangulation and refinement");
     Timer run_timer;
     run_timer.Start();
-    if (!IterativeRetriangulateAndRefine(options.Retriangulation(),
+    IncrementalTriangulator::Options tri_options = options.Retriangulation();
+    if (options.bundle_adjustment.camera_bounds.mode ==
+        CameraParamBoundsMode::AUTO) {
+      const bool has_bounded_camera =
+          std::any_of(reconstruction_->Cameras().begin(),
+                      reconstruction_->Cameras().end(),
+                      [&](const auto& item) {
+                        return ShouldBoundCameraParams(
+                            CameraParamBoundsMode::AUTO, item.second.model_id);
+                      });
+      if (has_bounded_camera) {
+        tri_options.min_focal_length_ratio =
+            options.bundle_adjustment.camera_bounds.min_focal_length_ratio;
+        tri_options.max_focal_length_ratio =
+            options.bundle_adjustment.camera_bounds.max_focal_length_ratio;
+        tri_options.max_extra_param =
+            options.bundle_adjustment.camera_bounds.max_extra_param;
+      }
+    }
+    if (!IterativeRetriangulateAndRefine(tri_options,
                                          options.BundleAdjustment(),
                                          options.max_normalized_reproj_error,
                                          options.min_tri_angle_deg)) {

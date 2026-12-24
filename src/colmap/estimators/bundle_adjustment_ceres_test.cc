@@ -2,7 +2,6 @@
 
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 
-#include "colmap/estimators/cost_functions/camera_prior.h"
 #include "colmap/estimators/cost_functions/manifold.h"
 #include "colmap/geometry/gps.h"
 #include "colmap/geometry/rigid3_matchers.h"
@@ -16,6 +15,7 @@
 #include <limits>
 #include <utility>
 
+#include <ceres/normal_prior.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -1882,7 +1882,7 @@ ceres::ResidualBlockId FindCameraPriorResidualBlock(ceres::Problem& problem,
   problem.GetResidualBlocksForParameterBlock(camera.params.data(), &blocks);
   ceres::ResidualBlockId prior_block = nullptr;
   for (const ceres::ResidualBlockId block : blocks) {
-    if (dynamic_cast<const CameraExtraParamsPriorCostFunction*>(
+    if (dynamic_cast<const ceres::NormalPrior*>(
             problem.GetCostFunctionForResidualBlock(block)) != nullptr) {
       EXPECT_EQ(prior_block, nullptr);
       prior_block = block;
@@ -2024,9 +2024,8 @@ TEST(DefaultBundleAdjuster, ExtraParamsPriorPreservesReprojectionObsCount) {
   EXPECT_EQ(sum_with_prior->num_reprojection_observations,
             sum_no_prior->num_reprojection_observations);
 
-  // Also verify that fully-constant reprojection blocks and pose/buffer priors
-  // are excluded from num_reprojection_observations, matching Ceres's reduced
-  // residual count.
+  // Verify that fully-constant reprojection blocks are excluded from
+  // num_reprojection_observations, matching Ceres's reduced residual count.
   Reconstruction recon_const;
   BundleAdjustmentConfig config_const = SynthesizeSingleCameraScene(
       &recon_const, SimpleRadialCameraModel::model_id, {1280, 512, 384, 0.1});
@@ -2050,6 +2049,37 @@ TEST(DefaultBundleAdjuster, ExtraParamsPriorPreservesReprojectionObsCount) {
       CreateDefaultCeresBundleAdjuster(opts_const, config_const, recon_const)
           ->Solve();
   EXPECT_EQ(sum_const->num_reprojection_observations, expected_active_obs);
+
+  // Verify that active pose priors, bounds buffer residuals, and camera
+  // extra-parameter priors are all excluded from num_reprojection_observations.
+  Reconstruction recon_all_priors;
+  SynthesizeSingleCameraScene(&recon_all_priors,
+                              SimpleRadialCameraModel::model_id,
+                              {1280, 512, 384, 0.1});
+  BundleAdjustmentConfig config_all_priors;
+  BundleAdjustmentPriors priors;
+  for (const image_t image_id : recon_all_priors.RegImageIds()) {
+    config_all_priors.AddImage(image_id);
+    PosePrior pose_prior;
+    pose_prior.pose_prior_id = image_id;
+    pose_prior.corr_data_id = recon_all_priors.Image(image_id).DataId();
+    pose_prior.position = recon_all_priors.Image(image_id).ProjectionCenter();
+    pose_prior.position_covariance = Eigen::Matrix3d::Identity();
+    pose_prior.coordinate_system = PosePrior::CoordinateSystem::CARTESIAN;
+    priors.pose_priors.push_back(pose_prior);
+  }
+  BundleAdjustmentOptions opts_all_priors;
+  opts_all_priors.print_summary = false;
+  opts_all_priors.pose_prior.use_position = true;
+  opts_all_priors.camera_bounds.mode = CameraParamBoundsMode::ON;
+  opts_all_priors.camera_prior.extra_params_weight = 10.0;
+  auto adjuster_all = CreateDefaultCeresBundleAdjuster(
+      opts_all_priors, config_all_priors, recon_all_priors, priors);
+  const auto sum_all = adjuster_all->Solve();
+  const int total_obs =
+      static_cast<int>(recon_all_priors.ComputeNumObservations());
+  EXPECT_GT(sum_all->num_residuals, 2 * total_obs);
+  EXPECT_EQ(sum_all->num_reprojection_observations, total_obs);
 }
 
 TEST(DefaultBundleAdjuster, ExtraParamsPriorPullsEUCMTowardNeutralDefault) {

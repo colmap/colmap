@@ -231,7 +231,7 @@ def adjust_local_bundle(
         logging.info(summary.brief_report())
 
         image_ids = ba_config.images
-        report.num_adjusted_observations = int(summary.num_residuals / 2)
+        report.num_adjusted_observations = summary.num_reprojection_observations
         # Merge refined tracks with other existing points
         report.num_merged_observations = mapper.triangulator.merge_tracks(
             tri_options, variable_point3D_ids

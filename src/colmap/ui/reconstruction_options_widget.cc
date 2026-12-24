@@ -122,7 +122,10 @@ class IncrementalMapperBundleAdjustmentOptionsWidget : public OptionsWidget {
                   CameraParamBoundsModeStrings());
     AddOptionDouble(&options->mapper->ba_extra_params_prior_weight,
                     "extra_params_prior_weight",
-                    0.0);
+                    0.0,
+                    1e7,
+                    0.1,
+                    4);
 
     AddSpacer();
 
@@ -384,7 +387,10 @@ class GlobalMapperBundleAdjustmentOptionsWidget : public OptionsWidget {
                   CameraParamBoundsModeStrings());
     AddOptionDouble(&bundle_adjustment.camera_prior.extra_params_weight,
                     "extra_params_prior_weight",
-                    0.0);
+                    0.0,
+                    1e7,
+                    0.1,
+                    4);
     AddOptionBool(&bundle_adjustment.refine_rig_from_world,
                   "refine_rig_from_world");
     AddOptionBool(&bundle_adjustment.refine_points3D, "refine_points3D");

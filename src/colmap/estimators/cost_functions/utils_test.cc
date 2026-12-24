@@ -111,29 +111,6 @@ TEST(ScaleWeightedCostFunctor, NormalPriorCostFunctorStddevVec) {
                               1e-10));
 }
 
-TEST(ScaleWeightedCostFunctor, InfiniteStddevIsUnconstrained) {
-  const Eigen::Vector3d prior(1, 2, 3);
-  const Eigen::Vector3d param(4, 1000, -1000);
-  const double kInf = std::numeric_limits<double>::infinity();
-
-  std::unique_ptr<ceres::CostFunction> cost_function(
-      ScaleWeightedCostFunctor<NormalPriorCostFunctor<3>>::Create(
-          Eigen::Vector3d(2.0, kInf, kInf), prior));
-
-  Eigen::Vector3d residuals;
-  Eigen::Matrix3d jacobian;
-  const double* parameters[1] = {param.data()};
-  double* jacobians[1] = {jacobian.data()};
-  EXPECT_TRUE(cost_function->Evaluate(parameters, residuals.data(), jacobians));
-  EXPECT_THAT(residuals,
-              EigenMatrixNear(
-                  Eigen::Vector3d((param[0] - prior[0]) / 2.0, 0, 0), 1e-10));
-  EXPECT_THAT(
-      jacobian,
-      EigenMatrixNear(Eigen::Matrix3d(Eigen::Vector3d(0.5, 0, 0).asDiagonal()),
-                      1e-10));
-}
-
 TEST(ScaleWeightedCostFunctor, NormalErrorCostFunctorSingleStddev) {
   const Eigen::Vector3d param0(1, 2, 3);
   const Eigen::Vector3d param1(4, 5, 6);

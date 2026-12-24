@@ -11,17 +11,17 @@
 namespace colmap {
 namespace {
 
-TEST(CameraExtraParamsPriorCostFunction, EmitsOnlyActiveExtraParamRows) {
+TEST(CreateCameraExtraParamsPriorCostFunction, EmitsOnlyActiveExtraParamRows) {
   // EUCM has 6 params: [fx, fy, cx, cy, alpha, beta] with neutral (0.0, 1.0).
   const std::vector<bool> is_const = {false, false, true, true, false, false};
   std::unique_ptr<ceres::CostFunction> cost(
-      CameraExtraParamsPriorCostFunction::Create(EUCMCameraModel::model_id,
-                                                 /*width=*/1024,
-                                                 /*height=*/768,
-                                                 /*mean_focal_length=*/1000.0,
-                                                 /*extra_params_weight=*/10.0,
-                                                 is_const,
-                                                 /*bounds=*/nullptr));
+      CreateCameraExtraParamsPriorCostFunction(EUCMCameraModel::model_id,
+                                               /*width=*/1024,
+                                               /*height=*/768,
+                                               /*mean_focal_length=*/1000.0,
+                                               /*extra_params_weight=*/10.0,
+                                               is_const,
+                                               /*bounds=*/nullptr));
   ASSERT_NE(cost, nullptr);
   ASSERT_EQ(cost->num_residuals(), 2);
   ASSERT_EQ(cost->parameter_block_sizes(), std::vector<int>{6});
@@ -42,10 +42,10 @@ TEST(CameraExtraParamsPriorCostFunction, EmitsOnlyActiveExtraParamRows) {
   EXPECT_TRUE(J.isApprox(J_expected, 1e-12));
 }
 
-TEST(CameraExtraParamsPriorCostFunction, NormalizesSkewedPinholeSkew) {
+TEST(CreateCameraExtraParamsPriorCostFunction, NormalizesSkewedPinholeSkew) {
   const std::vector<bool> is_const(SkewedPinholeCameraModel::num_params, false);
   std::unique_ptr<ceres::CostFunction> cost(
-      CameraExtraParamsPriorCostFunction::Create(
+      CreateCameraExtraParamsPriorCostFunction(
           SkewedPinholeCameraModel::model_id,
           /*width=*/1024,
           /*height=*/768,
@@ -67,14 +67,15 @@ TEST(CameraExtraParamsPriorCostFunction, NormalizesSkewedPinholeSkew) {
   EXPECT_EQ(J.head<4>().norm(), 0.0);
 }
 
-TEST(CameraExtraParamsPriorCostFunction, ClampsTargetAndSkipsInactiveModels) {
+TEST(CreateCameraExtraParamsPriorCostFunction,
+     ClampsTargetAndSkipsInactiveModels) {
   // Clamps neutral target into bounds when bounds exclude default.
   CameraParamBounds bounds = CameraModelParamsBounds(
       SimpleRadialCameraModel::model_id, 1024, 768, 0.1, 10.0, 100.0);
   bounds.lower[3] = 0.2;
   bounds.upper[3] = 0.5;
   std::unique_ptr<ceres::CostFunction> cost(
-      CameraExtraParamsPriorCostFunction::Create(
+      CreateCameraExtraParamsPriorCostFunction(
           SimpleRadialCameraModel::model_id,
           1024,
           768,
@@ -90,8 +91,9 @@ TEST(CameraExtraParamsPriorCostFunction, ClampsTargetAndSkipsInactiveModels) {
   ASSERT_TRUE(cost->Evaluate(params, &r, nullptr));
   EXPECT_DOUBLE_EQ(r, 0.0);
 
-  // Zero weight, no extra params (Pinhole), or all extra params constant -> null.
-  EXPECT_EQ(CameraExtraParamsPriorCostFunction::Create(
+  // Zero weight, no extra params (Pinhole), or all extra params constant ->
+  // nullptr.
+  EXPECT_EQ(CreateCameraExtraParamsPriorCostFunction(
                 SimpleRadialCameraModel::model_id,
                 1024,
                 768,
@@ -100,16 +102,16 @@ TEST(CameraExtraParamsPriorCostFunction, ClampsTargetAndSkipsInactiveModels) {
                 {false, false, false, false},
                 nullptr),
             nullptr);
-  EXPECT_EQ(CameraExtraParamsPriorCostFunction::Create(
-                PinholeCameraModel::model_id,
-                1024,
-                768,
-                1000.0,
-                10.0,
-                {false, false, false, false},
-                nullptr),
-            nullptr);
-  EXPECT_EQ(CameraExtraParamsPriorCostFunction::Create(
+  EXPECT_EQ(
+      CreateCameraExtraParamsPriorCostFunction(PinholeCameraModel::model_id,
+                                               1024,
+                                               768,
+                                               1000.0,
+                                               10.0,
+                                               {false, false, false, false},
+                                               nullptr),
+      nullptr);
+  EXPECT_EQ(CreateCameraExtraParamsPriorCostFunction(
                 SimpleRadialCameraModel::model_id,
                 1024,
                 768,

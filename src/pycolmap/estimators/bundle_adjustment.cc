@@ -346,7 +346,6 @@ void BindBundleAdjuster(py::module& m) {
           .def("check", &BAPosePriorOpts::Check);
   MakeDataclass(PyBundleAdjustmentPosePriorOptions);
 
-  // Solver-agnostic bundle adjustment options
   using BACameraPriorOpts = BundleAdjustmentCameraPriorOptions;
   auto PyBACameraPriorOpts =
       py::classh<BACameraPriorOpts>(m, "BundleAdjustmentCameraPriorOptions")
@@ -356,7 +355,8 @@ void BindBundleAdjuster(py::module& m) {
               &BACameraPriorOpts::extra_params_weight,
               "Inverse standard deviation of the soft Gaussian (L2) prior "
               "pulling refined extra camera parameters toward the camera "
-              "model's default initialization (0 disables the prior).")
+              "model's neutral default — not toward a user-provided initial "
+              "calibration (0 disables the prior).")
           .def("check", &BACameraPriorOpts::Check);
   MakeDataclass(PyBACameraPriorOpts);
 
@@ -381,6 +381,7 @@ void BindBundleAdjuster(py::module& m) {
           .def("check", &BACameraBoundsOpts::Check);
   MakeDataclass(PyBACameraBoundsOpts);
 
+  // Solver-agnostic bundle adjustment options
   using BAOpts = BundleAdjustmentOptions;
   auto PyBundleAdjustmentOptions =
       py::classh<BAOpts>(m, "BundleAdjustmentOptions")

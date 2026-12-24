@@ -82,8 +82,9 @@ struct IncrementalPipelineOptions {
   bool ba_refine_principal_point = false;
   bool ba_refine_extra_params = true;
 
-  // Weight for a soft Gaussian prior on the camera extra parameters during
-  // bundle adjustment. A weight of 0 disables the prior. See
+  // Weight for a soft Gaussian prior pulling refined camera extra parameters
+  // toward each model's neutral default (not a user-provided calibration)
+  // during bundle adjustment. A weight of 0 disables the prior. See
   // BundleAdjustmentOptions::camera_prior.extra_params_weight for details.
   double ba_extra_params_prior_weight = 5.0;
 
@@ -91,8 +92,8 @@ struct IncrementalPipelineOptions {
   // the same bounds that the degenerate intrinsics filter above applies. Note
   // that because bounded parameters stay within these thresholds, the post-BA
   // bogus-intrinsics reset filter will not trigger for refined groups. AUTO
-  // enables bounds for models whose AUTO bounds are enabled (currently EUCM).
-  // See BundleAdjustmentOptions::camera_bounds.
+  // enables bounds for models whose projection can fail outside a parameter
+  // domain (currently EUCM). See BundleAdjustmentOptions::camera_bounds.
   CameraParamBoundsMode ba_bound_camera_params = CameraParamBoundsMode::AUTO;
 
   // Whether to optimize rig poses during the reconstruction.

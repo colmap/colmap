@@ -266,7 +266,7 @@ ceres::ResidualBlockId AddCameraExtraParamsPrior(
       options.camera_prior.extra_params_weight <= 0) {
     return nullptr;
   }
-  ceres::CostFunction* prior_cost = CameraExtraParamsPriorCostFunction::Create(
+  ceres::CostFunction* prior_cost = CreateCameraExtraParamsPriorCostFunction(
       camera.model_id,
       camera.width,
       camera.height,
@@ -305,48 +305,6 @@ int CountActiveNonReprojectionResiduals(
     }
   }
   return num_active;
-}
-
-struct ValidatedCameraBounds {
-  CameraParamBounds bounds;
-  std::vector<bool> is_const;
-};
-
-// Validates bounds for all bounded cameras before mutating any camera.params
-// in place so an invalid bound interval leaves reconstruction untouched.
-FlatHashMap<camera_t, ValidatedCameraBounds> ValidateCameraParamBounds(
-    const BundleAdjustmentOptions& options,
-    const BundleAdjustmentConfig& config,
-    const std::set<camera_t>& camera_ids,
-    const Reconstruction& reconstruction) {
-  FlatHashMap<camera_t, ValidatedCameraBounds> validated_bounds;
-  for (const camera_t camera_id : camera_ids) {
-    if (config.HasConstantCamIntrinsics(camera_id)) {
-      continue;
-    }
-    const Camera& camera = reconstruction.Camera(camera_id);
-    if (!ShouldBoundCameraParams(options.camera_bounds.mode, camera.model_id)) {
-      continue;
-    }
-    std::vector<bool> is_const = BuildCameraConstMask(options, camera);
-    CameraParamBounds bounds =
-        camera.ParamsBounds(options.camera_bounds.min_focal_length_ratio,
-                            options.camera_bounds.max_focal_length_ratio,
-                            options.camera_bounds.max_extra_param);
-    for (size_t idx = 0; idx < camera.params.size(); ++idx) {
-      if (is_const[idx]) {
-        continue;
-      }
-      THROW_CHECK_LE(bounds.lower[idx], bounds.upper[idx])
-          << "Empty feasible bound interval for camera " << camera.camera_id
-          << " param " << idx << ": [" << bounds.lower[idx] << ", "
-          << bounds.upper[idx] << "]";
-    }
-    validated_bounds.emplace(
-        camera_id,
-        ValidatedCameraBounds{std::move(bounds), std::move(is_const)});
-  }
-  return validated_bounds;
 }
 
 void ApplyCameraParamBounds(
@@ -389,11 +347,6 @@ void ParameterizeCameras(
                                !options.refine_principal_point &&
                                !options.refine_extra_params;
 
-  FlatHashMap<camera_t, ValidatedCameraBounds> validated_bounds =
-      constant_camera ? FlatHashMap<camera_t, ValidatedCameraBounds>{}
-                      : ValidateCameraParamBounds(
-                            options, config, camera_ids, reconstruction);
-
   for (const camera_t camera_id : camera_ids) {
     Camera& camera = reconstruction.Camera(camera_id);
 
@@ -402,15 +355,13 @@ void ParameterizeCameras(
       continue;
     }
 
-    const CameraParamBounds* bounds = nullptr;
-    std::vector<bool> is_const;
-    if (auto it = validated_bounds.find(camera_id);
-        it != validated_bounds.end()) {
-      bounds = &it->second.bounds;
-      is_const = std::move(it->second.is_const);
+    std::vector<bool> is_const = BuildCameraConstMask(options, camera);
+    std::optional<CameraParamBounds> bounds;
+    if (ShouldBoundCameraParams(options.camera_bounds.mode, camera.model_id)) {
+      bounds = camera.ParamsBounds(options.camera_bounds.min_focal_length_ratio,
+                                   options.camera_bounds.max_focal_length_ratio,
+                                   options.camera_bounds.max_extra_param);
       ClampAndFreezeCameraParamBounds(*bounds, camera, is_const);
-    } else {
-      is_const = BuildCameraConstMask(options, camera);
     }
 
     std::vector<int> const_camera_params;
@@ -432,7 +383,7 @@ void ParameterizeCameras(
           CreateSubsetManifold(camera.params.size(), const_camera_params));
     }
 
-    if (bounds != nullptr) {
+    if (bounds.has_value()) {
       ApplyCameraParamBounds(camera,
                              *bounds,
                              is_const,
@@ -441,8 +392,12 @@ void ParameterizeCameras(
                              non_reprojection_residual_blocks);
     }
 
-    if (const ceres::ResidualBlockId prior_block = AddCameraExtraParamsPrior(
-            options, camera, is_const, bounds, problem);
+    if (const ceres::ResidualBlockId prior_block =
+            AddCameraExtraParamsPrior(options,
+                                      camera,
+                                      is_const,
+                                      bounds.has_value() ? &(*bounds) : nullptr,
+                                      problem);
         prior_block != nullptr) {
       non_reprojection_residual_blocks.push_back(prior_block);
     }

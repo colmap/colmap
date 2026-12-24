@@ -190,12 +190,13 @@ struct BundleAdjustmentCameraBoundsOptions {
 // Camera parameter prior options for bundle adjustment.
 struct BundleAdjustmentCameraPriorOptions {
   // Weight for a soft Gaussian (L2) prior pulling refined extra camera
-  // parameters toward the camera model's default initialization (zero for
-  // distortion models, alpha = 0 and beta = 1 for EUCM). The weight is the
-  // inverse standard deviation of the dimensionless parameter residual
-  // (weight = 1 / stddev, e.g. weight = 5 => stddev = 0.2), so 0 disables the
-  // prior. For SkewedPinholeCameraModel, the skew residual is normalized by
-  // |mean_focal_length| (consistent with HasBogusExtraParams).
+  // parameters toward each camera model's neutral default (zero for distortion
+  // models, alpha = 0 and beta = 1 for EUCM) — not toward a user-provided
+  // initial calibration. The weight is the inverse standard deviation of the
+  // dimensionless parameter residual (weight = 1 / stddev, e.g. weight = 5 =>
+  // stddev = 0.2), so 0 disables the prior. For SkewedPinholeCameraModel, the
+  // skew residual is normalized by |mean_focal_length| (consistent with
+  // HasBogusExtraParams).
   double extra_params_weight = 5.0;
 
   bool Check() const;
