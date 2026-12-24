@@ -54,7 +54,9 @@ struct UniqueInlierSupportMeasurer {
   bool IsLeftBetter(const Support& left, const Support& right);
 
  private:
+  // Dense IDs let each evaluation count unique inliers without hashing.
   std::vector<size_t> unique_sample_ids_;
+  size_t num_unique_sample_ids_;
 };
 
 // Measure the support of a model by its fitness to the data as used in MSAC.
