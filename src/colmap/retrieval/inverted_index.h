@@ -235,9 +235,10 @@ void InvertedIndex<kDescType, kDescDim, kEmbeddingDim>::Query(
 
   NodeHashMap<int, int> score_map;
   std::vector<ImageScore> inverted_file_scores;
+  ProjDescType proj_descriptor;
 
   for (typename DescType::Index i = 0; i < descriptors.rows(); ++i) {
-    const ProjDescType proj_descriptor =
+    proj_descriptor.noalias() =
         proj_matrix_ * descriptors.row(i).transpose().template cast<float>();
     for (Eigen::MatrixXi::Index n = 0; n < word_ids.cols(); ++n) {
       const int64_t word_id = word_ids(i, n);
