@@ -243,6 +243,32 @@ TEST(UnionFind, FindIfExists) {
   EXPECT_TRUE(uf.FindIfExists(2).has_value());
 }
 
+TEST(UnionFind, FindIfExistsReturnsRootWithoutCompression) {
+  UnionFind<int> uf;
+  uf.Union(1, 2);
+  uf.Union(2, 3);
+  const auto parents_before = uf.Parents();
+  const UnionFind<int>& lookup = uf;
+
+  EXPECT_EQ(lookup.FindIfExists(1), std::optional<int>(3));
+  EXPECT_EQ(lookup.FindIfExists(2), std::optional<int>(3));
+  EXPECT_EQ(lookup.FindIfExists(3), std::optional<int>(3));
+  EXPECT_FALSE(lookup.FindIfExists(99).has_value());
+  EXPECT_EQ(uf.Parents(), parents_before);
+
+  // A subsequent merge must also be visible without mutating or compressing.
+  uf.Union(3, 4);
+  const auto merged_parents = uf.Parents();
+  EXPECT_EQ(lookup.FindIfExists(1), std::optional<int>(4));
+  EXPECT_EQ(uf.Parents(), merged_parents);
+
+  // The clustering caller only checks membership, which is unchanged.
+  for (int node = 0; node <= 5; ++node) {
+    EXPECT_EQ(lookup.FindIfExists(node).has_value(),
+              uf.Parents().find(node) != uf.Parents().end());
+  }
+}
+
 TEST(UnionFind, Parents) {
   UnionFind<int> uf;
   EXPECT_TRUE(uf.Parents().empty());
