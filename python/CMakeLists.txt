@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.21)
+if(POLICY CMP0167)
+    cmake_policy(SET CMP0167 NEW)
+endif()
 project(${SKBUILD_PROJECT_NAME} VERSION ${SKBUILD_PROJECT_VERSION})
 option(GENERATE_STUBS "Whether to generate stubs" ON)
 option(CCACHE_ENABLED "Whether to enable compiler caching, if available" ON)
@@ -75,12 +78,7 @@ elseif(TARGET onnxruntime::onnxruntime)
     endif()
 endif()
 
-if (CMAKE_VERSION VERSION_LESS 3.18)
-    set(DEV_MODULE Development)
-else()
-    set(DEV_MODULE Development.Module)
-endif()
-find_package(Python REQUIRED COMPONENTS Interpreter ${DEV_MODULE} REQUIRED)
+find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
 
 find_package(pybind11 3.1.0 REQUIRED)
 

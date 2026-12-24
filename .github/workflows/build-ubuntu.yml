@@ -59,7 +59,7 @@ jobs:
           },
           {
             os: ubuntu-22.04,
-            qtVersion: 6,
+            qtVersion: 5,
             cmakeBuildType: Release,
             asanEnabled: false,
             guiEnabled: true,
@@ -72,7 +72,7 @@ jobs:
           },
           {
             os: ubuntu-22.04,
-            qtVersion: 5,
+            qtVersion: 6,
             cmakeBuildType: Release,
             asanEnabled: false,
             guiEnabled: false,
@@ -189,16 +189,19 @@ jobs:
 
       - name: Setup Ubuntu
         run: |
-          if [ "${{ matrix.config.qtVersion }}" == "5" ]; then
-            qt_packages="qtbase5-dev libqt5opengl5-dev libqt5svg5-dev libcgal-qt5-dev"
-          elif [ "${{ matrix.config.qtVersion }}" == "6" ]; then
-            qt_packages="qt6-base-dev libqt6opengl6-dev libqt6openglwidgets6"
-            # The Svg dev package is named qt6-svg-dev on Ubuntu 24.04+ but
-            # libqt6svg6-dev on Ubuntu 22.04.
-            if [ "${{ matrix.config.os }}" == "ubuntu-22.04" ]; then
-              qt_packages="$qt_packages libqt6svg6-dev"
-            else
-              qt_packages="$qt_packages qt6-svg-dev"
+          qt_packages=""
+          if [ "${{ matrix.config.guiEnabled }}" == "true" ]; then
+            if [ "${{ matrix.config.qtVersion }}" == "5" ]; then
+              qt_packages="qtbase5-dev libqt5opengl5-dev libqt5svg5-dev libcgal-qt5-dev"
+            elif [ "${{ matrix.config.qtVersion }}" == "6" ]; then
+              qt_packages="qt6-base-dev libqt6opengl6-dev libqt6openglwidgets6"
+              # The Svg dev package is named qt6-svg-dev on Ubuntu 24.04+ but
+              # libqt6svg6-dev on Ubuntu 22.04.
+              if [ "${{ matrix.config.os }}" == "ubuntu-22.04" ]; then
+                qt_packages="$qt_packages libqt6svg6-dev"
+              else
+                qt_packages="$qt_packages qt6-svg-dev"
+              fi
             fi
           fi
 
