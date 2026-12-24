@@ -8,6 +8,7 @@
 #include "colmap/util/eigen_alignment.h"
 #include "colmap/util/eigen_matchers.h"
 
+#include <array>
 #include <limits>
 
 #include <Eigen/Geometry>
@@ -70,6 +71,71 @@ TEST(PoseFromEssentialMatrix, Nominal) {
   EXPECT_EQ(valid_indices.size(), 4);
 
   EXPECT_THAT(cam2_from_cam1_est, Rigid3dNear(cam2_from_cam1));
+}
+
+std::array<Rigid3d, 4> EssentialPoseCandidates(const Eigen::Matrix3d& E) {
+  Eigen::Matrix3d R1, R2;
+  Eigen::Vector3d t;
+  DecomposeEssentialMatrix(E, &R1, &R2, &t);
+  const Eigen::Quaterniond q1(R1), q2(R2);
+  return {Rigid3d(q1, t), Rigid3d(q2, t), Rigid3d(q1, -t), Rigid3d(q2, -t)};
+}
+
+void AppendCheiralRays(const Rigid3d& pose,
+                       std::vector<Eigen::Vector3d>* rays1,
+                       std::vector<Eigen::Vector3d>* rays2) {
+  for (int i = 0; i < 8; ++i) {
+    // Include both hemispheres: cheirality is measured along the camera rays.
+    const Eigen::Vector3d point(
+        0.2 + 0.1 * i, -0.3 + 0.05 * i, i % 2 == 0 ? 3.0 : -3.0);
+    rays1->push_back(point.normalized());
+    rays2->push_back((pose * point).normalized());
+  }
+}
+
+TEST(PoseFromEssentialMatrix, AllPoseHypotheses) {
+  const Eigen::Matrix3d E = EssentialMatrixFromPose(
+      Rigid3d(Eigen::Quaterniond(Eigen::AngleAxisd(
+                  0.31, Eigen::Vector3d(0.2, -0.4, 0.7).normalized())),
+              Eigen::Vector3d(1.0, 0.2, -0.1).normalized()));
+  for (const Rigid3d& expected_pose : EssentialPoseCandidates(E)) {
+    std::vector<Eigen::Vector3d> rays1, rays2;
+    AppendCheiralRays(expected_pose, &rays1, &rays2);
+    Rigid3d pose;
+    std::vector<int> indices{123};
+    PoseFromEssentialMatrix(E, rays1, rays2, &pose, &indices);
+    EXPECT_THAT(pose, Rigid3dNear(expected_pose));
+    EXPECT_EQ(indices, (std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7}));
+  }
+}
+
+TEST(PoseFromEssentialMatrix, EqualCountsPreferLastHypothesis) {
+  const Eigen::Matrix3d E = EssentialMatrixFromPose(
+      Rigid3d(Eigen::Quaterniond::Identity(), Eigen::Vector3d(1, 0, 0)));
+  const auto candidates = EssentialPoseCandidates(E);
+  std::vector<Eigen::Vector3d> rays1, rays2;
+  for (const Rigid3d& candidate : candidates) {
+    AppendCheiralRays(candidate, &rays1, &rays2);
+  }
+  Rigid3d pose;
+  std::vector<int> indices;
+  PoseFromEssentialMatrix(E, rays1, rays2, &pose, &indices);
+  EXPECT_THAT(pose, Rigid3dNear(candidates.back()));
+  EXPECT_EQ(indices, (std::vector<int>{24, 25, 26, 27, 28, 29, 30, 31}));
+}
+
+TEST(PoseFromEssentialMatrix, EmptyAndZeroDepth) {
+  const Eigen::Matrix3d E = EssentialMatrixFromPose(
+      Rigid3d(Eigen::Quaterniond::Identity(), Eigen::Vector3d(1, 0, 0)));
+  const Rigid3d expected_pose = EssentialPoseCandidates(E).back();
+  for (const int num_rays : {0, 8}) {
+    const std::vector<Eigen::Vector3d> rays(num_rays, Eigen::Vector3d::UnitX());
+    Rigid3d pose;
+    std::vector<int> indices{123};
+    PoseFromEssentialMatrix(E, rays, rays, &pose, &indices);
+    EXPECT_THAT(pose, Rigid3dNear(expected_pose));
+    EXPECT_TRUE(indices.empty());
+  }
 }
 
 TEST(FindOptimalImageObservations, Nominal) {
