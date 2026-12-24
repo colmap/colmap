@@ -26,7 +26,7 @@ struct RANSACOptions {
   double max_error = 0.0;
 
   // A priori assumed minimum inlier ratio, which determines the maximum number
-  // of iterations. Only applies if smaller than `max_num_trials`.
+  // of iterations, bounded by `min_num_trials` and `max_num_trials`.
   double min_inlier_ratio = 0.1;
 
   // Abort the iteration if minimum probability that one sample is free from
@@ -144,8 +144,9 @@ RANSAC<Estimator, SupportMeasurer, Sampler>::RANSAC(
       kNumSamples,
       options_.confidence,
       options_.dyn_num_trials_multiplier);
-  options_.max_num_trials =
-      std::min<size_t>(options_.max_num_trials, dyn_max_num_trials);
+  options_.max_num_trials = std::max<size_t>(
+      options_.min_num_trials,
+      std::min<size_t>(options_.max_num_trials, dyn_max_num_trials));
 }
 
 template <typename Estimator, typename SupportMeasurer, typename Sampler>

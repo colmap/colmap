@@ -6,6 +6,7 @@
 #include "colmap/geometry/sim3.h"
 #include "colmap/math/random.h"
 #include "colmap/math/random_eigen.h"
+#include "colmap/optim/combination_sampler.h"
 #include "colmap/util/eigen_alignment.h"
 
 #include <Eigen/Core>
@@ -144,6 +145,41 @@ TEST(RANSAC, ReportsExecutedTrials) {
       EXPECT_EQ(report.success, max_num_trials > 0);
     }
   }
+}
+
+TEST(RANSAC, MinimumTrialsWithInlierPrior) {
+  const auto data = GenerateTestData(10, 0);
+  for (const int num_threads : {1, 4}) {
+    for (const double min_inlier_ratio : {0.9, 1.0}) {
+      RANSACOptions options;
+      options.max_error = 10;
+      options.min_inlier_ratio = min_inlier_ratio;
+      options.min_num_trials = 20;
+      options.max_num_trials = 20;
+      options.num_threads = num_threads;
+      options.random_seed = kDefaultPRNGSeed;
+      RANSAC<SimilarityTransformEstimator<3>> ransac(options);
+      const auto report = ransac.Estimate(data.src, data.tgt);
+      EXPECT_EQ(report.num_trials, 20);
+      ValidateReport(report, data);
+    }
+  }
+}
+
+TEST(RANSAC, MinimumTrialsRespectsSamplerLimit) {
+  const auto data = GenerateTestData(4, 0);
+  RANSACOptions options;
+  options.max_error = 10;
+  options.min_inlier_ratio = 1;
+  options.min_num_trials = 20;
+  options.max_num_trials = 20;
+  RANSAC<SimilarityTransformEstimator<3>,
+         InlierSupportMeasurer,
+         CombinationSampler>
+      ransac(options);
+  const auto report = ransac.Estimate(data.src, data.tgt);
+  EXPECT_EQ(report.num_trials, 4);
+  ValidateReport(report, data);
 }
 
 TEST(RANSAC, DynamicStoppingCountsExecutedTrialsOnly) {
