@@ -197,6 +197,66 @@ TEST(IncrementalMapper, GettersAfterBeginReconstruction) {
   mapper.EndReconstruction(/*discard=*/false);
 }
 
+TEST(IncrementalMapper, RegisterInitialPairPerFrame) {
+  for (const bool same_frame : {false, true}) {
+    SCOPED_TRACE(same_frame);
+    auto database = Database::Open(kInMemorySqliteDatabasePath);
+    Reconstruction gt_reconstruction;
+    SyntheticDatasetOptions synthetic_options;
+    synthetic_options.num_rigs = 1;
+    synthetic_options.num_cameras_per_rig = 2;
+    synthetic_options.num_frames_per_rig = 3;
+    SynthesizeDataset(synthetic_options, &gt_reconstruction, database.get());
+
+    DatabaseCache::Options cache_options;
+    auto cache = DatabaseCache::Create(*database, cache_options);
+    IncrementalMapper mapper(cache);
+    auto reconstruction = std::make_shared<Reconstruction>();
+    mapper.BeginReconstruction(reconstruction);
+
+    const auto& frame_ids = gt_reconstruction.RegFrameIds();
+    const Frame& frame1 = gt_reconstruction.Frame(frame_ids[0]);
+    const Frame& frame2 =
+        gt_reconstruction.Frame(frame_ids[same_frame ? 0 : 1]);
+    const image_t image_id1 = frame1.ImageIds().begin()->id;
+    const auto image_ids2 = frame2.ImageIds();
+    auto image_id2_it = image_ids2.begin();
+    if (same_frame) {
+      ++image_id2_it;
+    }
+    const image_t image_id2 = image_id2_it->id;
+    const Rigid3d cam2_from_cam1 =
+        gt_reconstruction.Image(image_id2).CamFromWorld() *
+        Inverse(gt_reconstruction.Image(image_id1).CamFromWorld());
+
+    mapper.RegisterInitialImagePair(
+        IncrementalMapper::Options(), image_id1, image_id2, cam2_from_cam1);
+    const size_t num_frames = same_frame ? 1 : 2;
+    EXPECT_EQ(reconstruction->NumRegFrames(), num_frames);
+    EXPECT_EQ(mapper.NumTotalRegImages(), 2 * num_frames);
+    EXPECT_EQ(mapper.NumSharedRegImages(), 0);
+    EXPECT_EQ(mapper.NumRegFramesPerRig().at(frame1.RigId()), num_frames);
+    for (const auto& [_, count] : mapper.NumRegImagesPerCamera()) {
+      EXPECT_EQ(count, num_frames);
+    }
+
+    // Rebuilding the observation manager counts each registered frame once.
+    ObservationManager expected(*reconstruction, cache->CorrespondenceGraph());
+    for (const auto& [image_id, _] : reconstruction->Images()) {
+      EXPECT_EQ(mapper.ObservationManager().NumVisibleCorrespondences(image_id),
+                expected.NumVisibleCorrespondences(image_id));
+    }
+
+    mapper.EndReconstruction(/*discard=*/true);
+    EXPECT_EQ(mapper.NumTotalRegImages(), 0);
+    EXPECT_EQ(mapper.NumSharedRegImages(), 0);
+    EXPECT_EQ(mapper.NumRegFramesPerRig().at(frame1.RigId()), 0);
+    for (const auto& [_, count] : mapper.NumRegImagesPerCamera()) {
+      EXPECT_EQ(count, 0);
+    }
+  }
+}
+
 TEST_F(IncrementalMapperTest, EndReconstructionDiscard) {
   FindAndRegisterInitialPair();
 

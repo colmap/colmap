@@ -184,8 +184,10 @@ void IncrementalMapper::RegisterInitialImagePair(
 
   obs_manager_->RegisterFrame(image1.FrameId());
   RegisterFrameEvent(image1.FrameId());
-  obs_manager_->RegisterFrame(image2.FrameId());
-  RegisterFrameEvent(image2.FrameId());
+  if (image2.FrameId() != image1.FrameId()) {
+    obs_manager_->RegisterFrame(image2.FrameId());
+    RegisterFrameEvent(image2.FrameId());
+  }
 }
 
 bool IncrementalMapper::RegisterNextImage(const Options& options,
