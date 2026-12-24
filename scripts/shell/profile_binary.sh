@@ -1,8 +1,15 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-3-Clause
 
 # Script to perform profiling on a command. For example:
 #   ./profile_binary.sh ./src/colmap/exe/colmap automatic_reconstructor ...
+
+set -euo pipefail
+
+if [[ $# -eq 0 ]]; then
+    echo "Usage: $0 <binary> [args...]" >&2
+    exit 1
+fi
 
 perf_bin=$(find /usr/lib/linux-tools -name perf | head -1)
 if [[ -z $perf_bin ]]; then
@@ -13,7 +20,7 @@ fi
 
 "$perf_bin" record -e cycles:u -g "$@"
 
-binary_filename=$(basename -- "${binary_path}")
+binary_filename=$(basename -- "$1")
 profile_path="$binary_filename.perf.data"
 mv perf.data "$profile_path"
 
