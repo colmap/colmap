@@ -100,9 +100,19 @@ BundleAdjustmentOptions GlobalMapperOptions::BundleAdjustment() const {
   return opts;
 }
 
-IncrementalTriangulator::Options GlobalMapperOptions::Retriangulation() const {
+IncrementalTriangulator::Options GlobalMapperOptions::Retriangulation(
+    const class Reconstruction* reconstruction) const {
   IncrementalTriangulator::Options opts = retriangulation;
-  if (bundle_adjustment.camera_bounds.mode == CameraParamBoundsMode::ON) {
+  const CameraParamBoundsMode mode = bundle_adjustment.camera_bounds.mode;
+  const bool sync_bounds =
+      mode == CameraParamBoundsMode::ON ||
+      (mode == CameraParamBoundsMode::AUTO && reconstruction != nullptr &&
+       std::any_of(reconstruction->Cameras().begin(),
+                   reconstruction->Cameras().end(),
+                   [mode](const auto& item) {
+                     return ShouldBoundCameraParams(mode, item.second.model_id);
+                   }));
+  if (sync_bounds) {
     opts.min_focal_length_ratio =
         bundle_adjustment.camera_bounds.min_focal_length_ratio;
     opts.max_focal_length_ratio =
@@ -637,29 +647,11 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     LOG_HEADING1("Running iterative retriangulation and refinement");
     Timer run_timer;
     run_timer.Start();
-    IncrementalTriangulator::Options tri_options = options.Retriangulation();
-    if (options.bundle_adjustment.camera_bounds.mode ==
-        CameraParamBoundsMode::AUTO) {
-      const bool has_bounded_camera =
-          std::any_of(reconstruction_->Cameras().begin(),
-                      reconstruction_->Cameras().end(),
-                      [&](const auto& item) {
-                        return ShouldBoundCameraParams(
-                            CameraParamBoundsMode::AUTO, item.second.model_id);
-                      });
-      if (has_bounded_camera) {
-        tri_options.min_focal_length_ratio =
-            options.bundle_adjustment.camera_bounds.min_focal_length_ratio;
-        tri_options.max_focal_length_ratio =
-            options.bundle_adjustment.camera_bounds.max_focal_length_ratio;
-        tri_options.max_extra_param =
-            options.bundle_adjustment.camera_bounds.max_extra_param;
-      }
-    }
-    if (!IterativeRetriangulateAndRefine(tri_options,
-                                         options.BundleAdjustment(),
-                                         options.max_normalized_reproj_error,
-                                         options.min_tri_angle_deg)) {
+    if (!IterativeRetriangulateAndRefine(
+            options.Retriangulation(reconstruction_.get()),
+            options.BundleAdjustment(),
+            options.max_normalized_reproj_error,
+            options.min_tri_angle_deg)) {
       return false;
     }
     LOG(INFO) << "Iterative retriangulation and refinement done in "
