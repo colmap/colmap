@@ -50,9 +50,6 @@ if [ ! -d "${CUDA_HOME}" ] && [ -d "${CUDA_HOME}-12.9" ]; then
 fi
 if [ -d "${CUDA_HOME}" ]; then
     export PATH="${CUDA_HOME}/bin:${PATH}"
-    if [ ! -f "/usr/local/bin/nvcc" ] && [ -f "${CUDA_HOME}/bin/nvcc" ]; then
-        ln -s "${CUDA_HOME}/bin/nvcc" /usr/local/bin/nvcc
-    fi
     echo "${CUDA_HOME}/lib64" > /etc/ld.so.conf.d/cuda.conf
     ldconfig
 fi
