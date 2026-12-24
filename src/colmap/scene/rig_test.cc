@@ -248,6 +248,65 @@ TEST(ApplyRigConfig, WithReconstruction) {
   EXPECT_EQ(reconstruction.NumRegFrames(), 5);
 }
 
+TEST(ApplyRigConfig, ReferenceSensorInAnyPosition) {
+  for (const bool with_reconstruction : {false, true}) {
+    for (const size_t ref_position : {0, 1, 2}) {
+      SCOPED_TRACE(with_reconstruction);
+      SCOPED_TRACE(ref_position);
+      auto database = Database::Open(kInMemorySqliteDatabasePath);
+      Reconstruction reconstruction;
+      CreateTestData(/*num_frames=*/3,
+                     /*num_cameras_per_rig=*/3,
+                     database.get(),
+                     &reconstruction);
+
+      std::vector<RigConfig> configs(1);
+      auto& cameras = configs[0].cameras;
+      cameras.resize(3);
+      for (size_t i = 0; i < cameras.size(); ++i) {
+        cameras[i].image_prefix = "camera" + std::to_string(i) + "_";
+        if (i == 1) {
+          cameras[i].ref_sensor = true;
+        } else {
+          cameras[i].cam_from_rig =
+              Rigid3d(Eigen::Quaterniond::Identity(),
+                      Eigen::Vector3d(static_cast<double>(i) - 1, 2, 3));
+        }
+      }
+      const sensor_t ref_sensor_id =
+          reconstruction.FindImageWithName("camera1_frame1")
+              ->DataId()
+              .sensor_id;
+      std::swap(cameras[1], cameras[ref_position]);
+
+      ASSERT_NO_THROW(ApplyRigConfig(
+          configs, *database, with_reconstruction ? &reconstruction : nullptr));
+      const auto rigs = database->ReadAllRigs();
+      ASSERT_EQ(rigs.size(), 1);
+      EXPECT_EQ(rigs[0].RefSensorId(), ref_sensor_id);
+      EXPECT_EQ(rigs[0].NumSensors(), 3);
+      for (const auto& camera : cameras) {
+        if (camera.ref_sensor) {
+          continue;
+        }
+        const auto* image =
+            reconstruction.FindImageWithName(camera.image_prefix + "frame1");
+        EXPECT_THAT(rigs[0].SensorFromRig(image->DataId().sensor_id),
+                    Rigid3dNear(*camera.cam_from_rig, 1e-12, 1e-12));
+      }
+      EXPECT_EQ(database->NumFrames(), 3);
+      for (const auto& frame : database->ReadAllFrames()) {
+        EXPECT_EQ(frame.NumDataIds(), 3);
+        EXPECT_EQ(frame.RigId(), rigs[0].RigId());
+      }
+      if (with_reconstruction) {
+        EXPECT_EQ(reconstruction.NumRigs(), 1);
+        EXPECT_EQ(reconstruction.NumRegFrames(), 3);
+      }
+    }
+  }
+}
+
 TEST(ApplyRigConfig, WithDifferingDatabaseAndReconstructionIds) {
   auto database = Database::Open(kInMemorySqliteDatabasePath);
   Reconstruction reconstruction;
