@@ -42,7 +42,7 @@ cmake.source-dir = "python/"
 wheel.packages = ["python/pycolmap"]
 
 [tool.cibuildwheel]
-build = "cp3{10,11,12,13,14}-{macosx,manylinux,win}*"
+build = "cp3{10,11,12,13,14,15}-{macosx,manylinux,win}*"
 archs = ["auto64"]
 # A fresh PEP 517 isolation directory changes compiler include paths on every
 # run, preventing ccache reuse. Install the same requirements into the stable
