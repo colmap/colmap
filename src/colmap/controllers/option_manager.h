@@ -8,6 +8,7 @@
 
 namespace colmap {
 
+enum class CameraMode;
 struct ImageReaderOptions;
 struct SingleViewCalibrationOptions;
 struct FeatureExtractionOptions;
@@ -140,10 +141,33 @@ class OptionManager : public BaseOptionManager {
   // must be set explicitly there, also in project files.
   void SetDefaultFlexGlueImagePath();
 
+  void ApplyLegacyImageReaderOptions();
+
   std::filesystem::path mapper_image_list_path_;
   std::filesystem::path mapper_constant_rig_list_path_;
   std::filesystem::path mapper_constant_camera_list_path_;
   std::filesystem::path global_mapper_image_list_path_;
+
+  // Deprecated CLI/INI aliases mapped to `image_reader->camera_mode`.
+  bool legacy_single_camera_ = false;
+  bool legacy_single_camera_per_folder_ = false;
+  bool legacy_single_camera_per_image_ = false;
+  bool legacy_image_reader_options_valid_ = true;
 };
+
+struct LegacyCameraModeFlag {
+  const char* name;
+  bool value;
+  CameraMode mode;
+};
+
+// Resolve deprecated boolean `single_camera*` flags against a canonical
+// `camera_mode` option using OptionSource precedence (CLI overrides config
+// files; same-source conflicts fail).
+bool ResolveLegacyCameraModeFlags(
+    const BaseOptionManager& options,
+    const std::string& camera_mode_option,
+    const std::vector<LegacyCameraModeFlag>& legacy_flags,
+    CameraMode* camera_mode);
 
 }  // namespace colmap

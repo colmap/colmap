@@ -23,6 +23,7 @@
 #include "colmap/util/timer.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include <Eigen/Geometry>
 
@@ -37,6 +38,32 @@ using FundamentalMatrixReport = LORANSAC<FundamentalMatrixSevenPointEstimator,
 // is spherical and has no focal length to estimate in the first place.
 bool IsCameraCalibrated(const Camera& camera) {
   return camera.IsSpherical() || camera.HasPriorFocalLength();
+}
+
+// Homogeneously scaled inverse calibration matrix for an isotropic pinhole
+// camera K = T(pp) * diag(f, f, 1). Multiplying by f when f < 1 keeps the
+// diagonal entries in (0, 1] so K^-1 cannot overflow for tiny estimated focals
+// (e.g. along an unidentifiable focal direction).
+Eigen::Matrix3d ScaledInverseCalibrationMatrix(
+    const double focal, const Eigen::Vector2d& principal_point) {
+  Eigen::Matrix3d T_inv = Eigen::Matrix3d::Identity();
+  T_inv(0, 2) = -principal_point.x();
+  T_inv(1, 2) = -principal_point.y();
+  const Eigen::DiagonalMatrix<double, 3> D =
+      focal < 1.0
+          ? Eigen::DiagonalMatrix<double, 3>(1.0, 1.0, focal)
+          : Eigen::DiagonalMatrix<double, 3>(1.0 / focal, 1.0 / focal, 1.0);
+  return D * T_inv;
+}
+
+// Normalize a fundamental matrix to unit Frobenius norm without intermediate
+// squaring overflow or underflow.
+Eigen::Matrix3d NormalizeFundamentalMatrix(const Eigen::Matrix3d& F) {
+  const double max_abs = F.cwiseAbs().maxCoeff();
+  if (!std::isfinite(max_abs) || !(max_abs > 0.0)) {
+    return F;
+  }
+  return (F / max_abs).normalized();
 }
 
 // DEGENSAC uses a different estimator type, so its report is a distinct type;
@@ -1343,13 +1370,13 @@ TwoViewGeometry EstimateSharedFocalTwoViewGeometry(
     // Also expose F = K^-T E K^-1 (K = diag(f, f, 1) at the principal point),
     // which view graph calibration requires from every UNCALIBRATED pair to
     // calibrate focal lengths. It is also the only epipolar model persisted to
-    // the database, which has no columns for the estimated intrinsics.
-    Eigen::Matrix3d K = Eigen::Matrix3d::Identity();
-    K(0, 0) = K(1, 1) = SF_report.model.focal;
-    K(0, 2) = principal_point.x();
-    K(1, 2) = principal_point.y();
-    const Eigen::Matrix3d K_inv = K.inverse();
-    geometry.F = K_inv.transpose() * SF_report.model.E * K_inv;
+    // the database, which has no columns for the estimated intrinsics. Scale
+    // homogeneously and normalize so an unidentifiable tiny focal cannot
+    // overflow or emit huge-norm F matrices.
+    const Eigen::Matrix3d K_inv =
+        ScaledInverseCalibrationMatrix(SF_report.model.focal, principal_point);
+    geometry.F = NormalizeFundamentalMatrix(K_inv.transpose() *
+                                            SF_report.model.E * K_inv);
   } else if (RansacReportPassed(H_report, min_num_inliers)) {
     num_inliers = H_report.support.num_inliers;
     best_inlier_mask = &H_report.inlier_mask;
@@ -1531,10 +1558,11 @@ TwoViewGeometry EstimateOneSidedFocalTwoViewGeometry(
       // both sides, so it is only an approximation for a distorted second
       // camera; the exact geometry is carried by E plus the rays. A spherical
       // second view has no calibration matrix at all, so no F is published.
-      const Eigen::Matrix3d K1_inv =
-          estimated_camera1.CalibrationMatrix().inverse();
+      const Eigen::Matrix3d K1_inv = ScaledInverseCalibrationMatrix(
+          focal_report.model.focal, principal_point1);
       const Eigen::Matrix3d K2_inv = camera2.CalibrationMatrix().inverse();
-      geometry.F = K2_inv.transpose() * focal_report.model.E * K1_inv;
+      geometry.F = NormalizeFundamentalMatrix(K2_inv.transpose() *
+                                              focal_report.model.E * K1_inv);
     }
   } else if (RansacReportPassed(H_report, min_num_inliers)) {
     num_inliers = H_report.support.num_inliers;
@@ -1794,7 +1822,7 @@ void MaybeDecomposeRelativePoses(DatabaseCache* database_cache) {
 
     TwoViewGeometry two_view_geometry =
         correspondence_graph->ExtractTwoViewGeometry(
-            image_id1, image_id2, /*extract_inlier_matches=*/true);
+            image_id1, image_id2, /*extract_inlier_matches=*/false);
 
     if (two_view_geometry.cam2_from_cam1.has_value()) {
       continue;
@@ -1810,6 +1838,8 @@ void MaybeDecomposeRelativePoses(DatabaseCache* database_cache) {
       continue;
     }
 
+    correspondence_graph->ExtractMatchesBetweenImages(
+        image_id1, image_id2, two_view_geometry.inlier_matches);
     if (two_view_geometry.inlier_matches.empty()) {
       decompose_count++;
       decompose_failed_count++;

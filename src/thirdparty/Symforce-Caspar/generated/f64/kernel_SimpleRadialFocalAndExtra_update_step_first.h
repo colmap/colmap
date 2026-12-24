@@ -2,15 +2,11 @@
 
 #include <cuda_runtime.h>
 
-#include "shared_indices.h"
-
 namespace caspar {
 
 void SimpleRadialFocalAndExtraUpdateStepFirst(
-    double *SimpleRadialFocalAndExtra_p_kp1,
-    unsigned int SimpleRadialFocalAndExtra_p_kp1_num_alloc,
-    const double *const alpha, double *out_SimpleRadialFocalAndExtra_step_kp1,
-    unsigned int out_SimpleRadialFocalAndExtra_step_kp1_num_alloc,
-    size_t problem_size);
+    double* SimpleRadialFocalAndExtra_p_kp1, unsigned int SimpleRadialFocalAndExtra_p_kp1_num_alloc,
+    const double* const alpha, double* out_SimpleRadialFocalAndExtra_step_kp1,
+    unsigned int out_SimpleRadialFocalAndExtra_step_kp1_num_alloc, size_t problem_size);
 
-} // namespace caspar
+}  // namespace caspar

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import csv
+import math
+import shutil
 import tempfile
 from collections import defaultdict
 from pathlib import Path
@@ -13,6 +15,8 @@ import pycolmap
 from .utils import Dataset, SceneInfo
 
 _POINTS3D_FILENAME = "points3D.txt"
+_SCALE_FACTOR_FILENAME = "scale_factor.txt"
+_APPLIED_SCALE_MARKER = ".scale_factor"
 _TRAIN_LABELS_FILENAME = "train_labels.csv"
 # Scene label used by IMC2025 to mark images that do not belong to any scene.
 _OUTLIER_SCENE = "outliers"
@@ -83,7 +87,15 @@ class _DatasetIMC(Dataset):
 
     @property
     def position_accuracy_gt(self) -> float:
+        # Approximate floor in GT pose units. IMC2023/2024 sfm/ models are
+        # metric only where sfm/scale_factor.txt is shipped (applied in
+        # prepare_scene); remaining scenes stay in normalized SfM units.
         return 0.02
+
+    @property
+    def rotation_accuracy_gt(self) -> float:
+        # Heuristic floor for multi-camera internet-photo SfM pseudo-GT.
+        return 0.2
 
     @property
     def supports_covisibility_filtering(self) -> bool:
@@ -168,11 +180,30 @@ class _DatasetIMC(Dataset):
         return scene_infos
 
     def prepare_scene(self, scene_info: SceneInfo) -> None:
-        if scene_info.sparse_gt_path.exists():
-            return
-
         scene_path = scene_info.image_path.parent
         sfm_path = scene_path / "sfm"
+        scale_factor_path = sfm_path / _SCALE_FACTOR_FILENAME
+        expected_scale: float | None = None
+        if scale_factor_path.is_file():
+            expected_scale = float(
+                scale_factor_path.read_text(encoding="ascii").strip()
+            )
+            if not math.isfinite(expected_scale) or expected_scale <= 0.0:
+                raise ValueError(
+                    f"Invalid scale factor {expected_scale!r} in "
+                    f"{scale_factor_path}"
+                )
+
+        if scene_info.sparse_gt_path.exists():
+            if expected_scale is None:
+                return
+            marker_path = scene_info.sparse_gt_path / _APPLIED_SCALE_MARKER
+            if marker_path.is_file():
+                applied = float(marker_path.read_text(encoding="ascii").strip())
+                if math.isclose(
+                    applied, expected_scale, rel_tol=1e-9, abs_tol=0.0
+                ):
+                    return
 
         sparse_sfm = _read_sparse_sfm_without_points3D(sfm_path)
         sparse_gt = pycolmap.Reconstruction()
@@ -212,8 +243,28 @@ class _DatasetIMC(Dataset):
         for point3D_id, point3D in points3D.items():
             sparse_gt.add_point3D_with_id(point3D_id, point3D)
 
-        scene_info.sparse_gt_path.mkdir(exist_ok=True)
-        sparse_gt.write(scene_info.sparse_gt_path)
+        if expected_scale is not None:
+            sparse_gt.transform(
+                pycolmap.Sim3d(
+                    expected_scale,
+                    pycolmap.Rotation3d(),
+                    np.zeros(3, dtype=np.float64),
+                )
+            )
+
+        if scene_info.sparse_gt_path.exists():
+            shutil.rmtree(scene_info.sparse_gt_path)
+        tmp_dir = Path(tempfile.mkdtemp(dir=scene_path, prefix="sparse_gt_"))
+        try:
+            sparse_gt.write(tmp_dir)
+            if expected_scale is not None:
+                (tmp_dir / _APPLIED_SCALE_MARKER).write_text(
+                    f"{expected_scale:.17g}\n", encoding="ascii"
+                )
+            tmp_dir.replace(scene_info.sparse_gt_path)
+        except BaseException:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
 
 
 class DatasetIMC2023(_DatasetIMC):

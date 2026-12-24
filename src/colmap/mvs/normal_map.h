@@ -19,6 +19,9 @@ class NormalMap : public Mat<float> {
   void Downsize(size_t max_width, size_t max_height);
 
   Bitmap ToBitmap() const;
+
+ private:
+  size_t RequiredReadDepth() const override { return 3; }
 };
 
 }  // namespace mvs

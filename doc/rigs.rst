@@ -43,7 +43,7 @@ As a next step, we would first extract features using::
     colmap feature_extractor \
         --image_path $DATASET_PATH/images \
         --database_path $DATASET_PATH/database.db \
-        --ImageReader.single_camera_per_folder 1
+        --ImageReader.camera_mode PER_FOLDER
 
 By default, the resulting database now contains a separate rig for each camera
 and a separate frame for each image. As such, we must adjust the relationships
@@ -118,7 +118,7 @@ If the relative poses of sensors in the rig are not known a priori and we only
 know that a specific set of sensors are rigidly mounted and exposed at the same
 time, one can attempt the following two-step reconstruction approach. Before
 starting, ensure to organize your images as detailed above and perform feature
-extraction with the ``--ImageReader.single_camera_per_folder 1`` option.
+extraction with the ``--ImageReader.camera_mode PER_FOLDER`` option.
 
 Next, reconstruct the scene without rig constraints by modeling each camera as
 its own rig (the default behavior of COLMAP without further configuration). Note
@@ -169,7 +169,7 @@ the ETH3D rig datasets using COLMAP's rig support::
     colmap feature_extractor \
         --database_path terrains/database.db \
         --image_path terrains/images \
-        --ImageReader.single_camera_per_folder 1
+        --ImageReader.camera_mode PER_FOLDER
 
 The ETH3D dataset conveniently comes with a groundtruth COLMAP reconstruction
 that we use to configure the sensor rig poses as well as camera models using::

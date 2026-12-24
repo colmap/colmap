@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "colmap/controllers/image_reader.h"
 #include "colmap/controllers/option_manager.h"
 #include "colmap/estimators/bundle_adjustment.h"
 #include "colmap/scene/reconstruction_manager.h"
@@ -36,7 +37,8 @@ class AutomaticReconstructionController : public Thread {
     // The path to the mask folder which are used as input.
     std::filesystem::path mask_path;
 
-    // The path to the vocabulary tree for feature matching.
+    // The path to the vocabulary tree for feature matching. If empty, the
+    // default vocabulary tree for the feature type is used.
     std::filesystem::path vocab_tree_path;
 
     // The type of input data used to choose optimal mapper settings.
@@ -45,18 +47,20 @@ class AutomaticReconstructionController : public Thread {
     // Whether to perform low- or high-quality reconstruction.
     Quality quality = Quality::HIGH;
 
-    // Whether to use shared intrinsics or not.
-    bool single_camera = false;
-
-    // Whether to use shared intrinsics or not for all images in the same
-    // sub-folder.
-    bool single_camera_per_folder = false;
+    // How cameras are shared across images.
+    CameraMode camera_mode = CameraMode::AUTO;
 
     // Which camera model to use for images.
     std::string camera_model = "SIMPLE_RADIAL";
 
     // Initial camera params for all images.
     std::string camera_params;
+
+    // Whether to refine the camera intrinsics during mapping. Disable to keep
+    // known intrinsics fixed, e.g., given by `camera_params` or written to
+    // the database before mapping. With the global mapper, this also skips
+    // view graph calibration.
+    bool refine_intrinsics = true;
 
     // Whether to perform feature extraction.
     bool extraction = true;

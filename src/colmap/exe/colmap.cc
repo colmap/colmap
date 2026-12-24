@@ -236,7 +236,4 @@ int main(int argc, char** argv) {
       return exit_code;
     }
   }
-
-  ShowHelp(commands);
-  return EXIT_SUCCESS;
 }

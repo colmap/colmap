@@ -97,7 +97,8 @@ std::vector<uint8_t> ConvertColorSpace(const uint8_t* src_data,
   std::vector<uint8_t> tgt_data(height * pitch);
   OIIO::ImageBuf tgt(image_spec, tgt_data.data());
   THROW_CHECK(OIIO::ImageBufAlgo::colorconvert(
-      tgt, src, OIIOFromStdStringView(from), OIIOFromStdStringView(to)));
+      tgt, src, OIIOFromStdStringView(from), OIIOFromStdStringView(to)))
+      << tgt.geterror();
   return tgt_data;
 }
 
@@ -180,7 +181,7 @@ Bitmap::Bitmap(const Bitmap& other) {
   channels_ = other.channels_;
   linear_colorspace_ = other.linear_colorspace_;
   data_ = other.data_;
-  if (!other.IsEmpty()) {
+  if (other.meta_data_ != nullptr) {
     meta_data_ = OIIOMetaData::Clone(other.meta_data_);
   }
 }
@@ -203,7 +204,7 @@ Bitmap& Bitmap::operator=(const Bitmap& other) {
   channels_ = other.channels_;
   linear_colorspace_ = other.linear_colorspace_;
   data_ = other.data_;
-  if (other.IsEmpty()) {
+  if (other.meta_data_ == nullptr) {
     meta_data_ = nullptr;
   } else {
     meta_data_ = OIIOMetaData::Clone(other.meta_data_);
@@ -230,6 +231,7 @@ void Bitmap::Fill(const BitmapColor<uint8_t>& color) {
   if (IsGrey()) {
     std::fill(data_.begin(), data_.end(), color.r);
   } else {
+    THROW_CHECK(IsRGB());
     THROW_CHECK_EQ(data_.size() % 3, 0);
     size_t i = 0;
     while (i < data_.size()) {
@@ -248,28 +250,50 @@ std::optional<int> Bitmap::ExifOrientation() const {
   return std::nullopt;
 }
 
+bool Bitmap::ExifCameraInfo::operator==(const ExifCameraInfo& other) const {
+  return make == other.make && model == other.model &&
+         focal_length_in_35mm == other.focal_length_in_35mm &&
+         focal_length == other.focal_length;
+}
+
+bool Bitmap::ExifCameraInfo::operator!=(const ExifCameraInfo& other) const {
+  return !(*this == other);
+}
+
+Bitmap::ExifCameraInfo Bitmap::GetExifCameraInfo() const {
+  ExifCameraInfo info;
+  info.make = GetMetaData("Make");
+  info.model = GetMetaData("Model");
+  float focal_length_35mm = 0.f;
+  if (GetMetaData("Exif:FocalLengthIn35mmFilm", "float", &focal_length_35mm) &&
+      std::isfinite(focal_length_35mm) && focal_length_35mm > 0.f) {
+    info.focal_length_in_35mm = focal_length_35mm;
+  }
+  float focal_length = 0.f;
+  if (GetMetaData("Exif:FocalLength", "float", &focal_length) &&
+      std::isfinite(focal_length) && focal_length > 0.f) {
+    info.focal_length = focal_length;
+  }
+  return info;
+}
+
 std::optional<std::string> Bitmap::ExifCameraModel() const {
-  // Read camera make and model
-  const std::optional<std::string> make_str = GetMetaData("Make");
-  if (!make_str.has_value()) {
+  const ExifCameraInfo info = GetExifCameraInfo();
+  if (!info.make.has_value() || !info.model.has_value()) {
     return std::nullopt;
   }
-  const std::optional<std::string> model_str = GetMetaData("Model");
-  if (!model_str.has_value()) {
+  const std::optional<float> focal_length =
+      info.focal_length_in_35mm.has_value() ? info.focal_length_in_35mm
+                                            : info.focal_length;
+  if (!focal_length.has_value()) {
     return std::nullopt;
   }
-  float focal_length = 0;
-  if (!GetMetaData("Exif:FocalLengthIn35mmFilm", "float", &focal_length) &&
-      !GetMetaData("Exif:FocalLength", "float", &focal_length)) {
-    return std::nullopt;
-  }
-  std::string camera_model = StringPrintf("%s-%s-%.6f-%dx%d",
-                                          make_str->c_str(),
-                                          model_str->c_str(),
-                                          static_cast<double>(focal_length),
-                                          width_,
-                                          height_);
-  return camera_model;
+  return StringPrintf("%s-%s-%.6f-%dx%d",
+                      info.make->c_str(),
+                      info.model->c_str(),
+                      static_cast<double>(*focal_length),
+                      width_,
+                      height_);
 }
 
 std::optional<double> Bitmap::ExifFocalLength() const {
@@ -285,7 +309,7 @@ std::optional<double> Bitmap::ExifFocalLength() const {
       //   (Diagonal distance of image area in the 35 mm camera (43.27 mm) /
       //    Diagonal distance of image area on the image sensor of the DSC)
       //    * focal length of the lens of the DSC.
-      const double diagonal = std::sqrt(width_ * width_ + height_ * height_);
+      const double diagonal = std::hypot(width_, height_);
       return focal_length_35mm / 43.27 * diagonal;
     }
   }
@@ -426,40 +450,62 @@ bool Bitmap::Read(const std::filesystem::path& path,
   }
 
   const OIIO::ImageSpec& image_spec = input->spec();
-  width_ = image_spec.width;
-  height_ = image_spec.height;
   const int file_channels = image_spec.nchannels;
   // Handle images with alpha channel by dropping alpha:
   // - 4 channels (RGBA) -> 3 channels (RGB)
   // - 2 channels (grayscale + alpha) -> 1 channel (grayscale)
+  int channels = 0;
   if (file_channels == 4) {
-    channels_ = 3;
+    channels = 3;
   } else if (file_channels == 2) {
-    channels_ = 1;
+    channels = 1;
   } else if (file_channels == 1 || file_channels == 3) {
-    channels_ = file_channels;
+    channels = file_channels;
   } else {
     VLOG(3) << "Unsupported number of channels: " << file_channels;
     return false;
   }
 
-  data_.resize(width_ * height_ * channels_);
+  // Decode into locals so that failures leave the bitmap unchanged.
+  std::vector<uint8_t> data(static_cast<size_t>(image_spec.width) *
+                            image_spec.height * channels);
   // Note that OIIO supports reading a subset of channels.
-  input->read_image(0, 0, 0, channels_, OIIO::TypeDesc::UINT8, data_.data());
-  input->close();
+  const bool read_success =
+      input->read_image(0, 0, 0, channels, OIIO::TypeDesc::UINT8, data.data());
+  if (!read_success) {
+    VLOG(3) << "Could not read pixels from " << path
+            << ", error = " << input->geterror();
+  }
 
+  // Capture metadata added during decoding before close invalidates the spec.
   auto meta_data = std::make_unique<OIIOMetaData>();
   meta_data->image_spec = image_spec;
-  meta_data->image_spec.nchannels = channels_;
+  meta_data->image_spec.nchannels = channels;
+
+  const bool close_success = input->close();
+  if (!close_success) {
+    VLOG(3) << "Error closing " << path << ", error = " << input->geterror();
+  }
+  if (!read_success || !close_success) {
+    return false;
+  }
+
+  width_ = meta_data->image_spec.width;
+  height_ = meta_data->image_spec.height;
+  channels_ = channels;
+  linear_colorspace_ = false;
+  data_ = std::move(data);
   meta_data_ = std::move(meta_data);
 
   if (linearize_colorspace) {
-    const std::string colorspace = image_spec["oiio:ColorSpace"];
-    if (IsEquivalentColorSpace(colorspace, "linear")) {
+    const std::string colorspace =
+        GetMetaData("oiio:ColorSpace").value_or("sRGB");
+    if (!IsEquivalentColorSpace(colorspace, "linear")) {
       data_ = ConvertColorSpace(
           data_.data(), width_, height_, channels_, colorspace, "linear");
     }
   }
+  linear_colorspace_ = linearize_colorspace;
 
   if (as_rgb && channels_ != 3) {
     *this = CloneAsRGB();
@@ -470,8 +516,44 @@ bool Bitmap::Read(const std::filesystem::path& path,
   return true;
 }
 
+bool Bitmap::ReadMetaData(const std::filesystem::path& path) {
+  if (!ExistsFile(path)) {
+    VLOG(3) << "Failed to read bitmap metadata, because file does not exist";
+    return false;
+  }
+
+  OIIO::ImageSpec config;
+  config["oiio:reorient"] = 0;
+
+  const auto input = OIIO::ImageInput::open(PathToUtf8(path), &config);
+  if (!input) {
+    // Always retrieve the error to clear OIIO's pending error state.
+    const std::string error = OIIO::geterror();
+    VLOG(3) << "Failed to read bitmap metadata: " << error;
+    return false;
+  }
+
+  auto meta_data = std::make_unique<OIIOMetaData>();
+  meta_data->image_spec = input->spec();
+
+  const bool close_success = input->close();
+  if (!close_success) {
+    VLOG(3) << "Error closing " << path << ", error = " << input->geterror();
+    return false;
+  }
+
+  width_ = meta_data->image_spec.width;
+  height_ = meta_data->image_spec.height;
+  channels_ = 0;
+  linear_colorspace_ = false;
+  data_ = {};
+  meta_data_ = std::move(meta_data);
+  return true;
+}
+
 bool Bitmap::Write(const std::filesystem::path& path,
                    const bool delinearize_colorspace) const {
+  THROW_CHECK(!IsEmpty());
   const std::string utf8_path = PathToUtf8(path);
   const auto output = OIIO::ImageOutput::create(utf8_path);
   if (!output) {
@@ -497,6 +579,10 @@ bool Bitmap::Write(const std::filesystem::path& path,
     maybe_linearized_output_data = ConvertColorSpace(
         data_.data(), width_, height_, channels_, "linear", *colorspace);
     output_data_ptr = maybe_linearized_output_data.data();
+  } else if (linear_colorspace_) {
+    // Tag linear pixels; meta_data_ keeps the source colorspace for
+    // delinearized writes.
+    SetImageSpecColorSpace(meta_data.image_spec, "linear");
   }
 
   // OIIO writers that encode IPTC metadata (e.g. JPEG, or TIFF with
@@ -548,6 +634,7 @@ void Bitmap::SetImageData(int width, int height, std::vector<uint8_t>&& data) {
 void Bitmap::Rescale(const int new_width,
                      const int new_height,
                      RescaleFilter filter) {
+  THROW_CHECK(!IsEmpty());
   const OIIO::ImageBuf buf(
       OIIO::ImageSpec(width_, height_, channels_, OIIO::TypeDesc::UINT8),
       data_.data());
@@ -581,6 +668,7 @@ void Bitmap::Rescale(const int new_width,
 }
 
 double Bitmap::Thumbnail(const int max_image_size, RescaleFilter filter) {
+  THROW_CHECK(!IsEmpty());
   THROW_CHECK_GT(max_image_size, 0);
   if (width_ <= max_image_size && height_ <= max_image_size) {
     return 1.0;
@@ -595,9 +683,10 @@ double Bitmap::Thumbnail(const int max_image_size, RescaleFilter filter) {
 }
 
 void Bitmap::Rot90(int k) {
-  if (IsEmpty()) {
+  if (width_ == 0 && height_ == 0) {
     return;
   }
+  THROW_CHECK(!IsEmpty());
   k = k % 4;
   if (k < 0) {
     k += 4;
@@ -635,6 +724,7 @@ void Bitmap::Crop(const int left,
                   const int top,
                   const int width,
                   const int height) {
+  THROW_CHECK(!IsEmpty());
   THROW_CHECK_GE(left, 0);
   THROW_CHECK_GE(top, 0);
   THROW_CHECK_GT(width, 0);
@@ -663,6 +753,7 @@ Bitmap Bitmap::CloneAsGrey() const {
   if (IsGrey()) {
     return Clone();
   } else {
+    THROW_CHECK_EQ(channels_, 3);
     Bitmap cloned;
     cloned.width_ = width_;
     cloned.height_ = height_;
@@ -677,9 +768,7 @@ Bitmap Bitmap::CloneAsGrey() const {
                                              .7152f * data_[3 * i + 1] +
                                              .0722f * data_[3 * i + 2] + .5f);
     }
-    cloned.meta_data_ = OIIOMetaData::Clone(meta_data_);
-    auto* cloned_meta_data = OIIOMetaData::Upcast(cloned.meta_data_.get());
-    cloned_meta_data->image_spec.nchannels = 1;
+    CloneMetadata(&cloned);
     return cloned;
   }
 }
@@ -700,9 +789,7 @@ Bitmap Bitmap::CloneAsRGB() const {
       cloned.data_[3 * i + 1] = data_[i];
       cloned.data_[3 * i + 2] = data_[i];
     }
-    cloned.meta_data_ = OIIOMetaData::Clone(meta_data_);
-    auto* cloned_meta_data = OIIOMetaData::Upcast(cloned.meta_data_.get());
-    cloned_meta_data->image_spec.nchannels = 3;
+    CloneMetadata(&cloned);
     return cloned;
   }
 }
@@ -761,6 +848,11 @@ void Bitmap::CloneMetadata(Bitmap* target) const {
   auto* target_meta_data = OIIOMetaData::Upcast(target->meta_data_.get());
   target_meta_data->image_spec.width = target->Width();
   target_meta_data->image_spec.height = target->Height();
+  if (target_meta_data->image_spec.nchannels != target->Channels()) {
+    target_meta_data->image_spec.nchannels = target->Channels();
+    target_meta_data->image_spec.default_channel_names();
+    target_meta_data->image_spec.channelformats.clear();
+  }
 }
 
 std::ostream& operator<<(std::ostream& stream, const Bitmap& bitmap) {

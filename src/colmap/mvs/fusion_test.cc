@@ -8,6 +8,7 @@
 #include "colmap/util/file.h"
 #include "colmap/util/testing.h"
 
+#include <algorithm>
 #include <fstream>
 
 #include <gtest/gtest.h>
@@ -53,11 +54,7 @@ TEST(StereoFusion, Integration) {
                           synthetic_dataset_options.camera_height,
                           3);
     const size_t num_pixels = normal_map.GetHeight() * normal_map.GetWidth();
-    for (size_t i = 0; i < num_pixels; ++i) {
-      normal_map.GetPtr()[3 * i + 0] = 0.0f;  // nx
-      normal_map.GetPtr()[3 * i + 1] = 0.0f;  // ny
-      normal_map.GetPtr()[3 * i + 2] = 1.0f;  // nz
-    }
+    std::fill_n(normal_map.GetPtr() + 2 * num_pixels, num_pixels, 1.0f);
     normal_map.Write(temp_dir / "stereo" / "normal_maps" /
                      (image.Name() + ".geometric.bin"));
 
@@ -197,6 +194,8 @@ TEST(StereoFusion, Rotation180Invariance) {
 
     Mat<float> depth_map(width, height, 1);
     depth_map.Fill(0.0f);
+    // The earlier seed has a zero normal and must not affect the next point.
+    depth_map.Set(row, col - 1, 0, 2 * test_depth);
     depth_map.Set(row, col, 0, test_depth);
     depth_map.Write(dir / "stereo" / "depth_maps" / "image.png.geometric.bin");
 

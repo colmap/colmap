@@ -14,6 +14,7 @@
 #include "colmap/util/types.h"
 
 #include <fstream>
+#include <string>
 
 namespace colmap {
 
@@ -176,23 +177,14 @@ void ReadImagesBinary(Reconstruction& reconstruction, std::istream& stream) {
 
     image.SetCameraId(ReadBinaryLittleEndian<camera_t>(&stream));
 
-    if (is_legacy_reconstruction) {
-      CreateFrameForImage(image, cam_from_world, reconstruction);
-      image.SetFrameId(image.ImageId());
-      image.SetFramePtr(&reconstruction.Frame(image.ImageId()));
-    } else {
+    if (!is_legacy_reconstruction) {
       Frame* frame = image_to_frame.at(image.ImageId());
       image.SetFrameId(frame->FrameId());
       image.SetFramePtr(frame);
     }
 
-    char name_char;
-    do {
-      stream.read(&name_char, 1);
-      if (name_char != '\0') {
-        image.Name() += name_char;
-      }
-    } while (name_char != '\0');
+    std::getline(stream, image.Name(), '\0');
+    THROW_CHECK(stream.good()) << "Image name must be null-terminated";
 
     const size_t num_points2D = ReadBinaryLittleEndian<uint64_t>(&stream);
 
@@ -216,7 +208,11 @@ void ReadImagesBinary(Reconstruction& reconstruction, std::istream& stream) {
       }
     }
 
-    reconstruction.AddImage(std::move(image));
+    if (is_legacy_reconstruction) {
+      reconstruction.AddImageWithTrivialFrame(std::move(image), cam_from_world);
+    } else {
+      reconstruction.AddImage(std::move(image));
+    }
   }
 }
 
@@ -263,6 +259,20 @@ void ReadPoints3DBinary(Reconstruction& reconstruction,
   ReadPoints3DBinary(reconstruction, file);
 }
 
+namespace {
+
+void WritePoseBinary(const Rigid3d& pose, std::ostream& stream) {
+  WriteBinaryLittleEndian<double>(&stream, pose.rotation().w());
+  WriteBinaryLittleEndian<double>(&stream, pose.rotation().x());
+  WriteBinaryLittleEndian<double>(&stream, pose.rotation().y());
+  WriteBinaryLittleEndian<double>(&stream, pose.rotation().z());
+  WriteBinaryLittleEndian<double>(&stream, pose.translation().x());
+  WriteBinaryLittleEndian<double>(&stream, pose.translation().y());
+  WriteBinaryLittleEndian<double>(&stream, pose.translation().z());
+}
+
+}  // namespace
+
 void WriteRigsBinary(const Reconstruction& reconstruction,
                      std::ostream& stream) {
   THROW_CHECK(stream.good());
@@ -284,20 +294,7 @@ void WriteRigsBinary(const Reconstruction& reconstruction,
       WriteBinaryLittleEndian<uint8_t>(&stream,
                                        sensor_from_rig.has_value() ? 1 : 0);
       if (sensor_from_rig.has_value()) {
-        WriteBinaryLittleEndian<double>(&stream,
-                                        sensor_from_rig->rotation().w());
-        WriteBinaryLittleEndian<double>(&stream,
-                                        sensor_from_rig->rotation().x());
-        WriteBinaryLittleEndian<double>(&stream,
-                                        sensor_from_rig->rotation().y());
-        WriteBinaryLittleEndian<double>(&stream,
-                                        sensor_from_rig->rotation().z());
-        WriteBinaryLittleEndian<double>(&stream,
-                                        sensor_from_rig->translation().x());
-        WriteBinaryLittleEndian<double>(&stream,
-                                        sensor_from_rig->translation().y());
-        WriteBinaryLittleEndian<double>(&stream,
-                                        sensor_from_rig->translation().z());
+        WritePoseBinary(*sensor_from_rig, stream);
       }
     }
   }
@@ -351,14 +348,7 @@ void WriteFramesBinary(const Reconstruction& reconstruction,
     WriteBinaryLittleEndian<frame_t>(&stream, frame_id);
     WriteBinaryLittleEndian<rig_t>(&stream, frame.RigId());
 
-    const Rigid3d& rig_from_world = frame.RigFromWorld();
-    WriteBinaryLittleEndian<double>(&stream, rig_from_world.rotation().w());
-    WriteBinaryLittleEndian<double>(&stream, rig_from_world.rotation().x());
-    WriteBinaryLittleEndian<double>(&stream, rig_from_world.rotation().y());
-    WriteBinaryLittleEndian<double>(&stream, rig_from_world.rotation().z());
-    WriteBinaryLittleEndian<double>(&stream, rig_from_world.translation().x());
-    WriteBinaryLittleEndian<double>(&stream, rig_from_world.translation().y());
-    WriteBinaryLittleEndian<double>(&stream, rig_from_world.translation().z());
+    WritePoseBinary(frame.RigFromWorld(), stream);
 
     const std::set<data_t>& data_ids = frame.DataIds();
     WriteBinaryLittleEndian<uint32_t>(&stream, data_ids.size());
@@ -389,14 +379,7 @@ void WriteImagesBinary(const Reconstruction& reconstruction,
 
     WriteBinaryLittleEndian<image_t>(&stream, image_id);
 
-    const Rigid3d& cam_from_world = image.CamFromWorld();
-    WriteBinaryLittleEndian<double>(&stream, cam_from_world.rotation().w());
-    WriteBinaryLittleEndian<double>(&stream, cam_from_world.rotation().x());
-    WriteBinaryLittleEndian<double>(&stream, cam_from_world.rotation().y());
-    WriteBinaryLittleEndian<double>(&stream, cam_from_world.rotation().z());
-    WriteBinaryLittleEndian<double>(&stream, cam_from_world.translation().x());
-    WriteBinaryLittleEndian<double>(&stream, cam_from_world.translation().y());
-    WriteBinaryLittleEndian<double>(&stream, cam_from_world.translation().z());
+    WritePoseBinary(image.CamFromWorld(), stream);
 
     WriteBinaryLittleEndian<camera_t>(&stream, image.CameraId());
 
