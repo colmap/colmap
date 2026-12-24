@@ -46,6 +46,7 @@ class OptionsWidget : public QWidget {
                                      double step = 0.01,
                                      int decimals = 2);
   QCheckBox* AddOptionBool(bool* option, const std::string& label_text);
+  // Adds a combo box for an enum whose values are contiguous starting at 0.
   template <typename EnumType, typename StringsContainer>
   QComboBox* AddOptionEnum(EnumType* option,
                            const std::string& label_text,
@@ -55,9 +56,6 @@ class OptionsWidget : public QWidget {
       combo->addItem(QString::fromUtf8(name.data(), name.size()));
     }
     combo->setCurrentIndex(static_cast<int>(*option));
-    connect(combo,
-            QOverload<int>::of(&QComboBox::currentIndexChanged),
-            [option](int idx) { *option = static_cast<EnumType>(idx); });
     AddOptionRow(label_text, combo, option);
     options_enum_.emplace_back(
         [combo, option]() {

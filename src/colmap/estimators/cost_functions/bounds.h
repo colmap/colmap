@@ -21,13 +21,14 @@ namespace colmap {
 // points remain strictly unaffected).
 //
 // Inside [lo_buf, hi_buf] both residual and Jacobian are identically zero,
-// preserving exact interior optimization and covariance. Either side may be
-// omitted by setting lo_buf = -inf or hi_buf = +inf (e.g., when a neutral
-// default sits on the boundary, such as EUCM alpha = 0). Inside an active
-// buffer margin (x < lo_buf or x > hi_buf), each coordinate adds a linear
-// residual slope * (x - buf), contributing +slope^2 to J^T J to keep the
-// coupled Schur complement well-conditioned and prevent Ceres's box-constrained
-// projected line search from crawling along active walls.
+// preserving exact interior optimization and covariance. Either side is
+// omitted (lo_buf = -inf or hi_buf = +inf) when a neutral default sits directly
+// on that boundary (such as EUCM alpha = 0), preserving zero residual at the
+// neutral default and fast interior departure when optimizing away from it.
+// Inside an active buffer margin (x < lo_buf or x > hi_buf), each coordinate
+// adds a linear residual slope * (x - buf), contributing +slope^2 to J^T J to
+// keep the coupled Schur complement well-conditioned and prevent Ceres's
+// box-constrained projected line search from crawling along active walls.
 class CameraParamBoundsBufferCostFunction : public ceres::CostFunction {
  public:
   struct Coord {

@@ -346,7 +346,6 @@ void BindBundleAdjuster(py::module& m) {
           .def("check", &BAPosePriorOpts::Check);
   MakeDataclass(PyBundleAdjustmentPosePriorOptions);
 
-  // Solver-agnostic bundle adjustment options
   using BACameraBoundsOpts = BundleAdjustmentCameraBoundsOptions;
   auto PyBACameraBoundsOpts =
       py::classh<BACameraBoundsOpts>(m, "BundleAdjustmentCameraBoundsOptions")
@@ -368,6 +367,7 @@ void BindBundleAdjuster(py::module& m) {
           .def("check", &BACameraBoundsOpts::Check);
   MakeDataclass(PyBACameraBoundsOpts);
 
+  // Solver-agnostic bundle adjustment options
   using BAOpts = BundleAdjustmentOptions;
   auto PyBundleAdjustmentOptions =
       py::classh<BAOpts>(m, "BundleAdjustmentOptions")

@@ -212,5 +212,33 @@ TEST(GlobalMapperOptions, RefineSensorFromRigPropagatesToSubOptions) {
   EXPECT_FALSE(options.BundleAdjustment().refine_sensor_from_rig);
 }
 
+TEST(GlobalMapperOptions, RetriangulationSyncsCameraBoundsWhenEnabled) {
+  GlobalMapperOptions options;
+  options.retriangulation.min_focal_length_ratio = 0.2;
+  options.retriangulation.max_focal_length_ratio = 5.0;
+  options.retriangulation.max_extra_param = 1.5;
+  options.bundle_adjustment.camera_bounds.min_focal_length_ratio = 0.05;
+  options.bundle_adjustment.camera_bounds.max_focal_length_ratio = 20.0;
+  options.bundle_adjustment.camera_bounds.max_extra_param = 3.0;
+
+  // Under OFF and AUTO (without reconstruction context), user retriangulation
+  // thresholds are preserved.
+  for (const auto mode :
+       {CameraParamBoundsMode::OFF, CameraParamBoundsMode::AUTO}) {
+    options.bundle_adjustment.camera_bounds.mode = mode;
+    const auto tri = options.Retriangulation();
+    EXPECT_DOUBLE_EQ(tri.min_focal_length_ratio, 0.2);
+    EXPECT_DOUBLE_EQ(tri.max_focal_length_ratio, 5.0);
+    EXPECT_DOUBLE_EQ(tri.max_extra_param, 1.5);
+  }
+
+  // Under ON, Retriangulation() mirrors camera_bounds thresholds.
+  options.bundle_adjustment.camera_bounds.mode = CameraParamBoundsMode::ON;
+  const auto tri = options.Retriangulation();
+  EXPECT_DOUBLE_EQ(tri.min_focal_length_ratio, 0.05);
+  EXPECT_DOUBLE_EQ(tri.max_focal_length_ratio, 20.0);
+  EXPECT_DOUBLE_EQ(tri.max_extra_param, 3.0);
+}
+
 }  // namespace
 }  // namespace colmap
