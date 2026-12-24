@@ -44,6 +44,51 @@ TEST(ObservationManager, Print) {
             "num_points3D=0), correspondence_graph=null)");
 }
 
+TEST(ObservationManager, AddsAndMergesTrackBookkeeping) {
+  Reconstruction reconstruction;
+  GenerateReconstruction(4, reconstruction);
+  auto graph = std::make_shared<CorrespondenceGraph>();
+  for (image_t image_id = 1; image_id <= 4; ++image_id) {
+    graph->AddImage(image_id, 10);
+  }
+  for (image_t image_id1 = 1; image_id1 <= 4; ++image_id1) {
+    for (image_t image_id2 = image_id1 + 1; image_id2 <= 4; ++image_id2) {
+      TwoViewGeometry geometry;
+      geometry.inlier_matches.emplace_back(0, 0);
+      graph->AddTwoViewGeometry(image_id1, image_id2, std::move(geometry));
+    }
+  }
+  graph->Finalize();
+  ObservationManager manager(reconstruction, graph);
+
+  Track track1;
+  track1.AddElement(1, 0);
+  track1.AddElement(2, 0);
+  const point3D_t point1 = manager.AddPoint3D(Eigen::Vector3d(0, 0, 1), track1);
+  EXPECT_EQ(track1.Length(), 2);
+  Track track2;
+  track2.AddElement(3, 0);
+  track2.AddElement(4, 0);
+  const point3D_t point2 =
+      manager.AddPoint3D(Eigen::Vector3d(0, 0, 1), std::move(track2));
+  EXPECT_EQ(reconstruction.Point3D(point1).track.Length(), 2);
+  EXPECT_EQ(reconstruction.Point3D(point2).track.Length(), 2);
+
+  const point3D_t merged = manager.MergePoints3D(point1, point2);
+  EXPECT_FALSE(reconstruction.ExistsPoint3D(point1));
+  EXPECT_FALSE(reconstruction.ExistsPoint3D(point2));
+  EXPECT_EQ(reconstruction.Point3D(merged).track.Length(), 4);
+  for (image_t image_id = 1; image_id <= 4; ++image_id) {
+    EXPECT_EQ(reconstruction.Image(image_id).Point2D(0).point3D_id, merged);
+    EXPECT_EQ(manager.NumVisiblePoints3D(image_id), 1);
+    EXPECT_GT(manager.Point3DVisibilityScore(image_id), 0);
+  }
+  for (const auto& [pair_id, stats] : manager.ImagePairs()) {
+    EXPECT_EQ(stats.num_tri_corrs, 1) << pair_id;
+  }
+  EXPECT_TRUE(reconstruction.IsValid());
+}
+
 TEST(ObservationManager, FilterPoints3D) {
   Reconstruction reconstruction;
   GenerateReconstruction(2, reconstruction);

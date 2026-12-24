@@ -245,11 +245,13 @@ void ObservationManager::ResetTriObservations(const image_t image_id,
 }
 
 point3D_t ObservationManager::AddPoint3D(const Eigen::Vector3d& xyz,
-                                         const Track& track,
+                                         Track track,
                                          const Eigen::Vector3ub& color) {
-  const point3D_t point3D_id = reconstruction_.AddPoint3D(xyz, track, color);
+  const point3D_t point3D_id =
+      reconstruction_.AddPoint3D(xyz, std::move(track), color);
 
-  for (const auto& track_el : track.Elements()) {
+  for (const auto& track_el :
+       reconstruction_.Point3D(point3D_id).track.Elements()) {
     SetObservationAsTriangulated(track_el.image_id,
                                  track_el.point2D_idx,
                                  /*is_continued_point3D=*/false);
