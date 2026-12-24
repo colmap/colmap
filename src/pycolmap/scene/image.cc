@@ -41,6 +41,12 @@ std::shared_ptr<Image> MakeImage(const std::string& name,
 }
 
 void BindSceneImage(py::module& m) {
+  const auto copy = [](const Image& self) {
+    Image image(self);
+    image.ResetCameraPtr();
+    image.ResetFramePtr();
+    return image;
+  };
   py::classh<Image> PyImage(m, "Image");
   PyImage.def(py::init<>())
       .def(py::init(&MakeImage<Point2D>),
@@ -197,7 +203,14 @@ void BindSceneImage(py::module& m) {
             }
             return points2D;
           },
-          "Get the 2D points that observe a 3D point.");
+          "Get the 2D points that observe a 3D point.")
+      .def("__copy__",
+           copy,
+           "Copy the image without its associated camera and frame pointers.")
+      .def(
+          "__deepcopy__",
+          [copy](const Image& self, const py::dict&) { return copy(self); },
+          "Copy the image without its associated camera and frame pointers.");
   MakeDataclass(PyImage);
 
   py::bind_map<ImageMap>(m, "ImageMap");
