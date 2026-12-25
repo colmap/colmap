@@ -17,6 +17,11 @@ The wheels are automatically built and pushed to `PyPI
 To benefit from GPU acceleration, wheels built for CUDA 12 (only for Linux - for now)
 are available under the `package pycolmap-cuda12 <https://pypi.org/project/pycolmap-cuda12/>`_.
 
+The pre-built wheels do not include ONNX support, so ALIKED and LoMa features and
+LightGlue matching are not available in them. To use these, build COLMAP and PyCOLMAP
+from source with ONNX enabled (``-DONNX_ENABLED=ON``, the default). See
+:ref:`Feature Extraction and Matching <features>` for the features that require ONNX.
+
 To build PyCOLMAP from source, follow these steps:
 
 1. Install COLMAP from source following :ref:`installation`.
