@@ -15,8 +15,11 @@
 #include "colmap/util/threading.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <iomanip>
+
+#include <Eigen/Cholesky>
 
 namespace colmap {
 
@@ -988,6 +991,251 @@ void PrintSolverSummary(const ceres::Solver::Summary& summary,
   log << std::right << ceres::TerminationTypeToString(summary.termination_type)
       << "\n\n";
   LOG(INFO) << log.str();
+}
+
+void OptimizePoints3DWithFixedCameras(const std::vector<point3D_t>& point3D_ids,
+                                      const BundleAdjustmentOptions& options,
+                                      const int num_threads,
+                                      Reconstruction& reconstruction) {
+  if (!options.refine_points3D || point3D_ids.empty()) {
+    return;
+  }
+
+  struct CachedImage {
+    Eigen::Matrix3d R;
+    Eigen::Vector3d t;
+    const Image* image;
+    const Camera* camera;
+    double equirect_width;
+  };
+
+  const auto& reg_image_ids = reconstruction.RegImageIds();
+  FlatHashMap<image_t, CachedImage> cached_images;
+  cached_images.reserve(reg_image_ids.size());
+  for (const image_t image_id : reg_image_ids) {
+    const Image& image = reconstruction.Image(image_id);
+    const Rigid3d cam_from_world = image.CamFromWorld();
+    const Camera* camera = image.CameraPtr();
+    const double equirect_width =
+        (camera->model_id == CameraModelId::kEquirectangular &&
+         !camera->params.empty())
+            ? camera->params[0]
+            : 0.0;
+    cached_images.emplace(
+        image_id,
+        CachedImage{cam_from_world.rotation().toRotationMatrix(),
+                    cam_from_world.translation(),
+                    &image,
+                    camera,
+                    equirect_width});
+  }
+
+  std::unique_ptr<ceres::LossFunction> loss_function;
+  if (options.ceres) {
+    loss_function =
+        CreateCeresLossFunction(options.ceres->loss_function_type,
+                                options.ceres->loss_function_scale,
+                                options.ceres->loss_function_weight);
+  }
+  const ceres::LossFunction* loss_fn_ptr = loss_function.get();
+
+  const int max_num_iterations = std::min(
+      options.ceres ? options.ceres->solver_options.max_num_iterations : 50,
+      50);
+  const int min_track_length = options.min_track_length;
+  std::atomic<bool> stopped(false);
+
+  auto optimize_chunk = [&](const size_t begin, const size_t end) {
+    struct Obs {
+      const CachedImage* img;
+      Eigen::Vector2d xy;
+    };
+    std::vector<Obs> obs_list;
+    obs_list.reserve(32);
+
+    for (size_t idx = begin; idx < end; ++idx) {
+      if (stopped.load(std::memory_order_relaxed)) {
+        return;
+      }
+      if (options.check_if_stopped && (idx & 63) == 0 &&
+          options.check_if_stopped()) {
+        stopped.store(true, std::memory_order_relaxed);
+        return;
+      }
+
+      Point3D& point3D = reconstruction.Point3D(point3D_ids[idx]);
+      const auto& track_elements = point3D.track.Elements();
+      if (track_elements.size() < 2 ||
+          (min_track_length > 0 &&
+           static_cast<int>(track_elements.size()) < min_track_length)) {
+        continue;
+      }
+
+      obs_list.clear();
+      for (const auto& track_el : track_elements) {
+        const auto it = cached_images.find(track_el.image_id);
+        if (it == cached_images.end()) {
+          continue;
+        }
+        obs_list.push_back(
+            {&it->second, it->second.image->Point2D(track_el.point2D_idx).xy});
+      }
+      if (obs_list.size() < 2) {
+        continue;
+      }
+
+      auto eval_normal_eq = [&](const Eigen::Vector3d& x,
+                                double& cost,
+                                Eigen::Matrix3d& H,
+                                Eigen::Vector3d& g,
+                                size_t& num_valid) {
+        cost = 0.0;
+        H.setZero();
+        g.setZero();
+        num_valid = 0;
+        for (const Obs& obs : obs_list) {
+          const Eigen::Vector3d p_cam = obs.img->R * x + obs.img->t;
+          Eigen::Matrix2x3d J_uvw;
+          const auto proj = obs.img->camera->ImgFromCamWithJac(p_cam, &J_uvw);
+          if (!proj.has_value()) {
+            continue;
+          }
+          ++num_valid;
+          Eigen::Vector2d r = *proj - obs.xy;
+          if (obs.img->equirect_width > 0.0) {
+            const double w = obs.img->equirect_width;
+            r[0] -= std::floor(r[0] / w + 0.5) * w;
+          }
+          const double sq_norm = r.squaredNorm();
+          const Eigen::Matrix2x3d J = J_uvw * obs.img->R;
+          if (loss_fn_ptr != nullptr) {
+            double rho[3];
+            loss_fn_ptr->Evaluate(sq_norm, rho);
+            cost += 0.5 * rho[0];
+            const double weight = std::max(rho[1], 0.0);
+            H.noalias() += weight * (J.transpose() * J);
+            g.noalias() += weight * (J.transpose() * r);
+          } else {
+            cost += 0.5 * sq_norm;
+            H.noalias() += J.transpose() * J;
+            g.noalias() += J.transpose() * r;
+          }
+        }
+      };
+
+      auto eval_cost = [&](const Eigen::Vector3d& x,
+                           size_t& num_valid) -> double {
+        double cost = 0.0;
+        num_valid = 0;
+        for (const Obs& obs : obs_list) {
+          const Eigen::Vector3d p_cam = obs.img->R * x + obs.img->t;
+          const auto proj = obs.img->camera->ImgFromCam(p_cam);
+          if (!proj.has_value()) {
+            continue;
+          }
+          ++num_valid;
+          Eigen::Vector2d r = *proj - obs.xy;
+          if (obs.img->equirect_width > 0.0) {
+            const double w = obs.img->equirect_width;
+            r[0] -= std::floor(r[0] / w + 0.5) * w;
+          }
+          const double sq_norm = r.squaredNorm();
+          if (loss_fn_ptr != nullptr) {
+            double rho[3];
+            loss_fn_ptr->Evaluate(sq_norm, rho);
+            cost += 0.5 * rho[0];
+          } else {
+            cost += 0.5 * sq_norm;
+          }
+        }
+        return cost;
+      };
+
+      Eigen::Vector3d x = point3D.xyz;
+      double cost = 0.0;
+      Eigen::Matrix3d H;
+      Eigen::Vector3d g;
+      size_t num_valid = 0;
+      eval_normal_eq(x, cost, H, g, num_valid);
+      if (num_valid < 2 || !std::isfinite(cost)) {
+        continue;
+      }
+
+      double lambda = 1e-4;
+      double nu = 2.0;
+      for (int iter = 0; iter < max_num_iterations; ++iter) {
+        if (g.lpNorm<Eigen::Infinity>() < 1e-8) {
+          break;
+        }
+        Eigen::Matrix3d H_damped = H;
+        for (int d = 0; d < 3; ++d) {
+          H_damped(d, d) += lambda * std::max(H(d, d), 1e-6);
+        }
+        const Eigen::LDLT<Eigen::Matrix3d> ldlt(H_damped);
+        if (ldlt.info() != Eigen::Success) {
+          lambda *= nu;
+          nu *= 2.0;
+          if (lambda > 1e10) {
+            break;
+          }
+          continue;
+        }
+        const Eigen::Vector3d dx = ldlt.solve(-g);
+        if (!dx.allFinite()) {
+          lambda *= nu;
+          nu *= 2.0;
+          if (lambda > 1e10) {
+            break;
+          }
+          continue;
+        }
+        if (dx.squaredNorm() < 1e-16) {
+          break;
+        }
+
+        const Eigen::Vector3d x_new = x + dx;
+        size_t num_valid_new = 0;
+        const double cost_new = eval_cost(x_new, num_valid_new);
+        if (num_valid_new >= num_valid && cost_new < cost) {
+          const double rel_change = (cost - cost_new) / std::max(cost, 1e-12);
+          x = x_new;
+          cost = cost_new;
+          num_valid = num_valid_new;
+          lambda = std::max(lambda * 0.33, 1e-9);
+          nu = 2.0;
+          if (rel_change < 1e-9) {
+            break;
+          }
+          if (iter + 1 < max_num_iterations) {
+            eval_normal_eq(x, cost, H, g, num_valid);
+          }
+        } else {
+          lambda *= nu;
+          nu *= 2.0;
+          if (lambda > 1e10) {
+            break;
+          }
+        }
+      }
+
+      point3D.xyz = x;
+    }
+  };
+
+  const int eff_num_threads = GetEffectiveNumThreads(num_threads);
+  constexpr size_t kMinPointsForParallel = 2048;
+  if (eff_num_threads <= 1 || point3D_ids.size() < kMinPointsForParallel) {
+    optimize_chunk(0, point3D_ids.size());
+    return;
+  }
+
+  ThreadPool thread_pool(eff_num_threads);
+  constexpr size_t kChunkSize = 4096;
+  for (size_t begin = 0; begin < point3D_ids.size(); begin += kChunkSize) {
+    const size_t end = std::min(begin + kChunkSize, point3D_ids.size());
+    thread_pool.AddTask(optimize_chunk, begin, end);
+  }
+  thread_pool.Wait();
 }
 
 }  // namespace colmap
