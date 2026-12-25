@@ -27,7 +27,9 @@ Download
 * Conda packages are available at https://anaconda.org/conda-forge/colmap and
   can be installed with `conda install colmap`
 * **Python bindings** are available at https://pypi.org/project/pycolmap.
-  CUDA-enabled wheels are available at https://pypi.org/project/pycolmap-cuda12.
+  CUDA-enabled Linux wheels are available at
+  https://pypi.org/project/pycolmap-cuda13 (recommended, with ONNX support) and
+  https://pypi.org/project/pycolmap-cuda12 (without ONNX support).
   AMD GPUs are supported via HIP/ROCm when building from source (see
   install docs).
 * To **build from source**, please see https://colmap.github.io/install.html.

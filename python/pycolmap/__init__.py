@@ -2,7 +2,8 @@
 
 import contextlib
 import ctypes
-import importlib
+import importlib.metadata
+import importlib.util
 import platform
 import textwrap
 from pathlib import Path
@@ -11,43 +12,72 @@ from typing import TYPE_CHECKING
 from .utils import import_module_symbols
 
 
-def _preload_cuda_lib(module_name: str, lib_name: str) -> None:
-    """Preload a single library."""
+def _find_package_dirs(module_name: str) -> list[Path]:
+    """Resolve package directories without importing the module."""
     try:
-        module = importlib.import_module(module_name)
-    except ImportError:
-        return
-    else:
-        # TODO: update the logic to handle CUDA 13,
-        # using as reference https://github.com/pytorch/pytorch/pull/163661.
+        spec = importlib.util.find_spec(module_name)
+    except (ImportError, ModuleNotFoundError, ValueError):
+        return []
+    if spec is None or not spec.submodule_search_locations:
+        return []
+    return [Path(p) for p in spec.submodule_search_locations]
 
-        # Resolve the library directory robustly
-        if module_file_path := getattr(module, "__file__", None):
-            lib_dir = Path(module_file_path).parent
-        elif paths := getattr(module, "__path__", None):
-            # Implicit namespace packages have __path__ but no __file__
-            lib_dir = Path(list(paths)[0])
-        else:
-            return
-        # Find the first file matching the pattern
-        if lib_path := next((lib_dir / "lib").glob(lib_name), None):
+
+def _preload_lib(module_name: str, subdir: str, lib_glob: str) -> None:
+    """Preload the first library matching lib_glob under module/subdir."""
+    for pkg_dir in _find_package_dirs(module_name):
+        if lib_path := next((pkg_dir / subdir).glob(lib_glob), None):
             with contextlib.suppress(OSError):
                 ctypes.CDLL(str(lib_path))
+            return
 
 
-def _preload_cuda_deps() -> None:
-    """Preloads CUDA dependencies from pip packages on Linux."""
+def _is_distribution_installed(name: str) -> bool:
+    try:
+        importlib.metadata.distribution(name)
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return True
+
+
+def _preload_cuda12_deps() -> None:
+    for module_name, lib_glob in (
+        ("nvidia.cuda_runtime", "libcudart.so.*[0-9]"),
+        ("nvidia.curand", "libcurand.so.*[0-9]"),
+    ):
+        _preload_lib(module_name, "lib", lib_glob)
+
+
+def _preload_cuda13_deps() -> None:
+    # cublas depends on cublasLt, so cublasLt must be loaded first.
+    for module_name, lib_glob in (
+        ("nvidia.cu13", "libcublasLt.so.13"),
+        ("nvidia.cu13", "libcublas.so.13"),
+        ("nvidia.cu13", "libnvrtc.so.13"),
+        ("nvidia.cu13", "libcurand.so.10"),
+        ("nvidia.cu13", "libcufft.so.12"),
+        ("nvidia.cu13", "libcudart.so.13"),
+        ("nvidia.cudnn", "libcudnn.so.9"),
+    ):
+        _preload_lib(module_name, "lib", lib_glob)
+
+
+def _preload_onnx_deps() -> None:
+    _preload_lib("onnxruntime", "capi", "libonnxruntime.so.*[0-9]")
+
+
+def _preload_runtime_deps() -> None:
+    """Preload CUDA and ONNX Runtime deps from pip packages on Linux."""
     if platform.system() != "Linux":
         return
-    cuda_libs = {
-        "nvidia.cuda_runtime": "libcudart.so.*[0-9]",
-        "nvidia.curand": "libcurand.so.*[0-9]",
-    }
-    for module_name, lib_glob in cuda_libs.items():
-        _preload_cuda_lib(module_name, lib_glob)
+    if _is_distribution_installed("pycolmap-cuda13"):
+        _preload_cuda13_deps()
+        _preload_onnx_deps()
+    elif _is_distribution_installed("pycolmap-cuda12"):
+        _preload_cuda12_deps()
 
 
-_preload_cuda_deps()
+_preload_runtime_deps()
 
 try:
     from . import _core

@@ -25,7 +25,10 @@
       methods: ["pip", "conda", "docker", "binary", "source"],
       cells: {
         pip: {
-          cuda: cmd("pip install pycolmap-cuda12"),
+          cuda: cmd(
+            "pip install pycolmap-cuda13",
+            "Includes CUDA 13 and ONNX support. For CUDA 12 (without ONNX), use pycolmap-cuda12."
+          ),
           cpu: cmd("pip install pycolmap"),
         },
         conda: {
