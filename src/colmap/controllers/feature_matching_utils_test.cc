@@ -188,7 +188,7 @@ void MatchPairsWithoutVerification(
   data.database->ClearTwoViewGeometries();
 }
 
-#ifdef COLMAP_CUDA_ENABLED
+#if defined(COLMAP_CUDA_ENABLED) && defined(COLMAP_ONNX_ENABLED)
 TEST(FeatureMatcherController, FlexGlueSharesDeviceAliases) {
   FeatureMatchingOptions options(FeatureMatcherType::FLEXGLUE);
   options.use_gpu = true;
@@ -213,7 +213,7 @@ TEST(FeatureMatcherController, FlexGlueSharesDeviceAliases) {
   EXPECT_TRUE(workers[1].creator);
   EXPECT_FALSE(workers[2].creator);
 }
-#endif  // COLMAP_CUDA_ENABLED
+#endif  // COLMAP_CUDA_ENABLED && COLMAP_ONNX_ENABLED
 
 TEST(FeatureMatcherController, MatchEmptyPairs) {
   auto data = CreateTestData(3);
@@ -396,17 +396,14 @@ TEST(FeatureMatcherController, MatchPropagatesMatcherErrors) {
 
 TEST(FeatureMatcherController, SetupPropagatesMatcherCreationErrors) {
   auto data = CreateTestData(2);
+  TwoViewGeometryOptions geometry_options;
+#ifdef COLMAP_ONNX_ENABLED
   FeatureMatchingOptions matching_options(FeatureMatcherType::ALIKED_LIGHTGLUE);
   matching_options.use_gpu = false;
   matching_options.num_threads = 1;
   matching_options.aliked->lightglue.model_path =
       (data.test_dir / "missing_model.onnx").string();
-  TwoViewGeometryOptions geometry_options;
-#ifdef COLMAP_ONNX_ENABLED
   const std::string expected_message = "missing_model.onnx";
-#else
-  const std::string expected_message = "requires ONNX support";
-#endif
   {
     auto options = matching_options;
     options.num_threads = 2;
@@ -448,6 +445,24 @@ TEST(FeatureMatcherController, SetupPropagatesMatcherCreationErrors) {
       EXPECT_NO_THROW(workers[w]->Wait());
     }
   }
+#else
+  {
+    FeatureMatchingOptions matching_options(
+        FeatureMatcherType::ALIKED_LIGHTGLUE);
+    matching_options.use_gpu = false;
+    EXPECT_THROW(FeatureMatcherController(
+                     matching_options, geometry_options, data.cache),
+                 std::invalid_argument);
+    JobQueue<FeatureMatcherData> input_queue;
+    JobQueue<FeatureMatcherData> output_queue;
+    EXPECT_THROW(FeatureMatcherWorker(matching_options,
+                                      geometry_options,
+                                      data.cache,
+                                      &input_queue,
+                                      &output_queue),
+                 std::invalid_argument);
+  }
+#endif
 
   // If the creator fails in Run() before reaching SharedFeatureMatcher::Create
   // (e.g., while reading MaxNumKeypoints from a closed database), Fail() must
@@ -485,7 +500,7 @@ TEST(FeatureMatcherController, SetupPropagatesMatcherCreationErrors) {
     }
   }
 
-#ifdef COLMAP_CUDA_ENABLED
+#if defined(COLMAP_CUDA_ENABLED) && defined(COLMAP_ONNX_ENABLED)
   if (GetNumCudaDevices() > 0) {
     FeatureMatchingOptions flexglue_options(FeatureMatcherType::FLEXGLUE);
     flexglue_options.use_gpu = true;
