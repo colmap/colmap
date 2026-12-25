@@ -15,9 +15,7 @@ from .tum_format import (
 
 
 def test_parse_rgb_and_groundtruth_lists() -> None:
-    rgb = parse_rgb_list(
-        "# comment\n10.2 rgb/10.2.png\n10.1 rgb/10.1.png\n"
-    )
+    rgb = parse_rgb_list("# comment\n10.2 rgb/10.2.png\n10.1 rgb/10.1.png\n")
     assert rgb == [(10.1, "rgb/10.1.png"), (10.2, "rgb/10.2.png")]
 
     gt = parse_groundtruth_poses(

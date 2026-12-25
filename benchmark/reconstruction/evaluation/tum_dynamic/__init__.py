@@ -37,6 +37,13 @@ class DatasetTUMDynamic(Dataset):
         return 0.01
 
     @property
+    def rotation_accuracy_gt(self) -> float:
+        # Sturm et al. (IROS 2012, Sec. VI-C) reports <0.5 deg MoCap
+        # orientation error (0.34-0.49 deg on fr1/fr2; empirically 0.24-0.69
+        # deg pairwise median dR against COLMAP on clean fr3 scenes).
+        return 0.5
+
+    @property
     def supports_covisibility_filtering(self) -> bool:
         return False
 
@@ -81,8 +88,8 @@ class DatasetTUMDynamic(Dataset):
                     colmap_extra_args=[
                         "--data_type",
                         "video",
-                        "--single_camera",
-                        "1",
+                        "--camera_mode",
+                        "single",
                     ],
                 )
             )
