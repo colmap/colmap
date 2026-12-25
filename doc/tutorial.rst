@@ -68,8 +68,8 @@ The same automatic reconstruction can be run from the command-line, without the
 GUI, using the ``automatic_reconstructor`` command, which produces the identical
 workspace layout shown above::
 
-    colmap automatic_reconstructor \\
-        --workspace_path path/to/project \\
+    colmap automatic_reconstructor \
+        --workspace_path path/to/project \
         --image_path path/to/project/images
 
 The following sections give general recommendations and describe the
@@ -339,16 +339,17 @@ matching modes, which are intended for different input scenarios:
   ``image0002.jpg``, etc.). The order in the database is not relevant, since the
   images are explicitly ordered according to their file names. Note that loop
   detection requires a pre-trained vocabulary tree. A default tree will be
-  automatically downloaded and cached. More trees are available and can be
-  downloaded from https://demuc.de/colmap/. In case rigs and frames are
+  automatically downloaded and cached. More trees are available on
+  https://github.com/colmap/colmap/releases. In case rigs and frames are
   configured appropriately in the database, sequential matching will
   automatically match all images in consecutive frames against each other.
 
 - **Vocabulary Tree Matching**: In this matching mode [schoenberger16vote]_,
   every image is matched against its visual nearest neighbors using a vocabulary
   tree with spatial re-ranking. This is the recommended matching mode for large
-  image collections (several thousands). This requires a pre-trained vocabulary
-  tree, that can be downloaded from https://demuc.de/colmap/.
+  image collections (several thousands). A default pre-trained vocabulary tree
+  is automatically downloaded and cached; additional trees are available on
+  https://github.com/colmap/colmap/releases.
 
 - **Spatial Matching**: This matching mode matches every image against its
   spatial nearest neighbors. Spatial locations can be manually set in the
@@ -454,8 +455,9 @@ COLMAP provides several export options for further processing. For full
 flexibility, it is recommended to export the reconstruction in COLMAP's data
 format by choosing ``File > Export model`` to export the currently viewed model
 or ``File > Export all models`` to export all reconstructed models. The model is
-exported in the selected folder using separate text files for the reconstructed
-cameras, images, and points. When exporting in COLMAP's data format, you can
+exported in the selected folder using separate files for the reconstructed
+rigs, cameras, frames, images, and 3D points (binary by default, or text via
+``File > Export model as text``). When exporting in COLMAP's data format, you can
 re-import the reconstruction for later visualization, image undistortion, or to
 continue an existing reconstruction from where it left off (e.g., after importing
 and matching new images). To import a model, choose ``File > Import model`` and
@@ -477,7 +479,8 @@ of the input images, MVS can now recover denser scene geometry. COLMAP has an
 integrated dense reconstruction pipeline to produce depth and normal maps for
 all registered images, to fuse the depth and normal maps into a dense point
 cloud with normal information, and to finally estimate a dense surface from the
-fused point cloud using Poisson [kazhdan2013]_ or Delaunay reconstruction.
+fused point cloud using Poisson [kazhdan2013]_, Delaunay, or advancing front
+[cohen-steiner2004]_ reconstruction.
 Optionally, the resulting meshes can be simplified using the ``mesh_simplifier``
 command to reduce the number of faces while preserving the overall shape. The
 meshes can also be textured using the ``mesh_texturer`` command, which produces
@@ -492,7 +495,8 @@ compute the depth and normal maps using ``stereo``, third to ``fuse`` the depth
 and normal maps into a point cloud, followed by a final, optional point cloud
 ``meshing`` step. These steps are also available from the command-line as the
 ``image_undistorter``, ``patch_match_stereo``, ``stereo_fusion``, and
-``poisson_mesher`` / ``delaunay_mesher`` commands, respectively. During the
+``poisson_mesher`` / ``delaunay_mesher`` / ``advancing_front_mesher`` commands,
+respectively. During the
 stereo reconstruction process, the display might
 freeze due to heavy compute load and, if your GPU does not have enough memory,
 the reconstruction process might crash ungracefully. Please refer to the FAQ
@@ -521,8 +525,8 @@ sample shell scripts in the undistortion output folder on how to run CMVS in
 combination with COLMAP or PMVS2. Moreover, there are a number of external
 libraries that support COLMAP's output:
 
-- `CMVS/PMVS <http://www.di.ens.fr/pmvs/>`_ [furukawa10]_
-- `CMP-MVS <http://ptak.felk.cvut.cz/sfmservice/websfm.pl>`_ [jancosek11]_
+- CMVS/PMVS [furukawa10]_
+- CMP-MVS [jancosek11]_
 - `Line3D++ <https://github.com/manhofer/Line3Dpp>`_ [hofer16]_.
 
 

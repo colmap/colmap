@@ -142,6 +142,12 @@ class _DatasetSMERF(Dataset):
         return 0.02
 
     @property
+    def rotation_accuracy_gt(self) -> float:
+        # Empirically checked against independent full-capture COLMAP 4.3
+        # SIFT/FlexGlue reconstructions (~0.03-0.04 deg median, ~0.15 deg p99).
+        return 0.1
+
+    @property
     def supports_covisibility_filtering(self) -> bool:
         return True
 
@@ -200,8 +206,8 @@ class _DatasetSMERF(Dataset):
                         colmap_extra_args=[
                             "--data_type",
                             "individual",
-                            "--single_camera",
-                            "1",
+                            "--camera_mode",
+                            "single",
                             "--image_list_path",
                             split_dir / "images.txt",
                         ],

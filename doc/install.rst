@@ -5,7 +5,7 @@ Installation
 
 You can either download one of the pre-built binaries or build the source code
 manually. Pre-built binaries and other resources can be downloaded from
-https://demuc.de/colmap/.
+https://github.com/colmap/colmap/releases.
 
 An overview of system packages for Linux/Unix/BSD distributions are available at
 https://repology.org/metapackage/colmap/versions. Note that the COLMAP packages
@@ -68,7 +68,7 @@ Windows, compute clusters, or if you do not have root access under Linux or Mac.
 Debian/Ubuntu
 -------------
 
-*Recommended dependencies:* CUDA (at least version 11.X)
+*Recommended dependencies:* CUDA (version 12.0 or newer)
 
 Dependencies from the default Ubuntu repositories::
 
@@ -206,7 +206,7 @@ of `this issue <https://github.com/facebookresearch/faiss/wiki/Troubleshooting#s
 Fedora
 ------
 
-*Recommended dependencies:* CUDA (at least version 11.X)
+*Recommended dependencies:* CUDA (version 12.0 or newer)
 
 Dependencies from the default Fedora repositories::
 
@@ -319,7 +319,7 @@ Run COLMAP::
 Windows
 -------
 
-*Recommended dependencies:* CUDA (at least version 11.X), Visual Studio 2019 or newer
+*Recommended dependencies:* CUDA (version 12.0 or newer), Visual Studio 2022 or newer
 
 On Windows, the recommended way is to build COLMAP using VCPKG::
 
@@ -354,7 +354,7 @@ x64-windows, etc.). To compile with CUDA support and to build all tests::
     ./vcpkg install colmap[cuda,tests]:x64-linux
 
 The above commands will build the latest release version of COLMAP. To compile
-the latest commit in the dev branch, you can use the following options::
+the latest commit on the ``main`` branch, you can use the following options::
 
     ./vcpkg install colmap:x64-linux --head
 
@@ -394,10 +394,8 @@ Install miniconda and run the following commands. You can replace ``conda`` with
         glew \
         sqlite \
         cgal-cpp \
-        mesa-libgl-devel-cos7-x86_64 \
-        cuda-compiler==12.6.2 \
+        cuda-compiler \
         cuda-cudart-dev \
-        cuda-nvrtc-dev \
         libcurand-dev
 
     git clone https://github.com/colmap/colmap.git
@@ -426,12 +424,12 @@ to the configured ``CMAKE_INSTALL_LIBDIR`` (usually ``lib``), Windows DLLs to
 For example, compiling your own source code against COLMAP is as simple as
 using the following ``CMakeLists.txt``::
 
-    cmake_minimum_required(VERSION 3.10)
+    cmake_minimum_required(VERSION 3.21)
 
     project(SampleProject)
 
     find_package(colmap REQUIRED)
-    # or to require a specific version: find_package(colmap 3.4 REQUIRED)
+    # or to require a specific version: find_package(colmap 4.0 REQUIRED)
 
     add_executable(hello_world hello_world.cc)
     target_link_libraries(hello_world colmap::colmap)

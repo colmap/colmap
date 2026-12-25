@@ -221,14 +221,15 @@ The available commands can be listed using the command::
 
         Available commands:
           help
+          version
           gui
           automatic_reconstructor
           bundle_adjuster
-          single_view_calibrator
           color_extractor
           database_cleaner
           database_creator
           database_merger
+          advancing_front_mesher
           delaunay_mesher
           exhaustive_matcher
           feature_extractor
@@ -266,6 +267,7 @@ The available commands can be listed using the command::
           rig_configurator
           rotation_averager
           sequential_matcher
+          single_view_calibrator
           spatial_matcher
           stereo_fusion
           transitive_matcher
@@ -292,7 +294,7 @@ the available options, e.g.::
             --project_path arg
             --database_path arg
             --image_path arg
-            --camera_mode arg (=-1)
+            --camera_mode arg (=-1)               Deprecated: use --ImageReader.camera_mode
             --image_list_path arg
             --descriptor_normalization arg (=L1_ROOT)
                                                   {L1_ROOT, L2}
@@ -302,10 +304,12 @@ the available options, e.g.::
                                                   FULL_OPENCV, FOV, SIMPLE_RADIAL_FISHEYE, RADIAL_FISHEYE, THIN_PRISM_FISHEYE,
                                                   RAD_TAN_THIN_PRISM_FISHEYE, SIMPLE_DIVISION, DIVISION, SIMPLE_FISHEYE, FISHEYE,
                                                   EUCM, EQUIRECTANGULAR, SKEWED_PINHOLE}
-            --ImageReader.single_camera arg (=0)
+            --ImageReader.camera_mode arg (=AUTO) {AUTO, SINGLE, PER_FOLDER, PER_IMAGE, PER_RESOLUTION, PER_FOLDER_AND_RESOLUTION}
+            --ImageReader.single_camera arg (=0)  Deprecated: use --ImageReader.camera_mode SINGLE
             --ImageReader.single_camera_per_folder arg (=0)
-            --ImageReader.single_camera_per_resolution arg (=0)
+                                                  Deprecated: use --ImageReader.camera_mode PER_FOLDER
             --ImageReader.single_camera_per_image arg (=0)
+                                                  Deprecated: use --ImageReader.camera_mode PER_IMAGE
             --ImageReader.existing_camera_id arg (=-1)
             --ImageReader.camera_params arg
             --ImageReader.default_focal_length_factor arg (=1.2)
@@ -509,7 +513,8 @@ available as ``colmap [command]``:
   extracted images. This is an offline procedure and can be run once, while the
   same vocabulary tree can be reused for other datasets. Note that, as a rule of
   thumb, you should use at least 10-100 times more features than visual words.
-  Pre-trained trees can be downloaded from https://demuc.de/colmap/.
+  Pre-trained trees are downloaded automatically by default and are also
+  available on https://github.com/colmap/colmap/releases.
   This is useful if you want to build a custom tree with a different trade-off
   in terms of precision/recall vs. speed.
 
@@ -548,8 +553,9 @@ reconstruction pipelines, COLMAP offers you the following possibilities:
   via the COLMAP GUI by importing ``fused.ply``: choose
   ``File > Import Model from...`` and then select the file ``fused.ply``.
 
-- The dense mesh model ``meshed-*.ply`` obtained with the ``poisson_mesher`` or
-  the ``delaunay_mesher`` can currently not be visualized with COLMAP, instead
+- The dense mesh model ``meshed-*.ply`` obtained with ``poisson_mesher``,
+  ``delaunay_mesher``, or ``advancing_front_mesher`` can currently not be
+  visualized with COLMAP; instead
   you can use an external viewer, such as Meshlab. Use the ``mesh_simplifier``
   command to reduce the mesh size for faster visualization or downstream
   processing. Use the ``mesh_texturer`` command to produce a textured mesh

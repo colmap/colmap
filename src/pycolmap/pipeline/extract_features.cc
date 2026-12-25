@@ -2,7 +2,6 @@
 
 #include "colmap/controllers/feature_extraction.h"
 #include "colmap/controllers/image_reader.h"
-#include "colmap/exe/feature.h"
 #include "colmap/exe/sfm.h"
 #include "colmap/feature/sift.h"
 #include "colmap/util/file.h"
@@ -36,7 +35,7 @@ void ExtractFeatures(
   extraction_options.use_gpu = IsGPU(device);
   THROW_CHECK(extraction_options.Check());
 
-  UpdateImageReaderOptionsFromCameraMode(reader_options, camera_mode);
+  reader_options.camera_mode = camera_mode;
   reader_options.image_path = image_path;
   reader_options.as_rgb = extraction_options.RequiresRGB();
 

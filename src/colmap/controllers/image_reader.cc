@@ -29,11 +29,9 @@ Rig ReadOrCreateRigForCamera(Database* database, const Camera& camera) {
 bool ImageReaderOptions::Check() const {
   CHECK_OPTION_GT(default_focal_length_factor, 0.0);
   CHECK_OPTION(ExistsCameraModelWithName(camera_model));
-  CHECK_OPTION(!(single_camera && single_camera_per_resolution));
-  CHECK_OPTION(!(single_camera_per_image && single_camera_per_resolution));
-  CHECK_OPTION(
-      !(static_cast<camera_t>(existing_camera_id) != kInvalidCameraId &&
-        single_camera_per_resolution));
+  CHECK_OPTION(static_cast<camera_t>(existing_camera_id) == kInvalidCameraId ||
+               camera_mode == CameraMode::AUTO ||
+               camera_mode == CameraMode::SINGLE);
   const CameraModelId model_id = CameraModelNameToId(camera_model);
   if (!camera_params.empty()) {
     CHECK_OPTION(
@@ -62,15 +60,13 @@ ImageReader::ImageReader(const ImageReaderOptions& options, Database* database)
     }
   }
 
-  if (static_cast<camera_t>(options_.existing_camera_id) != kInvalidCameraId) {
+  if (HasExistingCamera()) {
     THROW_CHECK(database->ExistsCamera(options_.existing_camera_id));
     const Camera existing_camera =
         database->ReadCamera(options_.existing_camera_id);
     ReadOrCreateRigForCamera(database_, existing_camera);
-    if (GetGroupingMode() == GroupingMode::EXISTING_CAMERA) {
-      camera_group_to_id_.emplace(internal::CameraGroupKey{},
-                                  existing_camera.camera_id);
-    }
+    camera_group_to_id_.emplace(internal::CameraGroupKey{},
+                                existing_camera.camera_id);
   }
 }
 
@@ -98,42 +94,29 @@ size_t CameraGroupKeyHash::operator()(const CameraGroupKey& key) const {
 
 }  // namespace internal
 
-ImageReader::GroupingMode ImageReader::GetGroupingMode() const {
-  if (options_.single_camera_per_image) {
-    return GroupingMode::PER_IMAGE;
-  }
-  if (options_.single_camera_per_resolution) {
-    return GroupingMode::PER_RESOLUTION;
-  }
-  if (options_.single_camera_per_folder) {
-    return GroupingMode::PER_FOLDER;
-  }
-  if (static_cast<camera_t>(options_.existing_camera_id) != kInvalidCameraId) {
-    return GroupingMode::EXISTING_CAMERA;
-  }
-  if (options_.single_camera) {
-    return GroupingMode::SINGLE;
-  }
-  return GroupingMode::AUTO;
+bool ImageReader::HasExistingCamera() const {
+  return static_cast<camera_t>(options_.existing_camera_id) != kInvalidCameraId;
 }
 
 std::optional<internal::CameraGroupKey> ImageReader::ComputeCameraGroupKey(
     const std::string& image_folder, const Bitmap* bitmap) const {
-  const GroupingMode mode = GetGroupingMode();
-  switch (mode) {
-    case GroupingMode::SINGLE:
-    case GroupingMode::EXISTING_CAMERA:
+  if (HasExistingCamera()) {
+    return internal::CameraGroupKey{};
+  }
+  switch (options_.camera_mode) {
+    case CameraMode::SINGLE:
       return internal::CameraGroupKey{};
-    case GroupingMode::PER_FOLDER: {
+    case CameraMode::PER_FOLDER: {
       internal::CameraGroupKey key;
       key.folder = image_folder;
       return key;
     }
-    case GroupingMode::PER_RESOLUTION:
-    case GroupingMode::AUTO: {
+    case CameraMode::PER_RESOLUTION:
+    case CameraMode::PER_FOLDER_AND_RESOLUTION:
+    case CameraMode::AUTO: {
       THROW_CHECK_NOTNULL(bitmap);
       Bitmap::ExifCameraInfo exif = bitmap->GetExifCameraInfo();
-      if (mode == GroupingMode::AUTO &&
+      if (options_.camera_mode == CameraMode::AUTO &&
           (!exif.make.has_value() || !exif.model.has_value() ||
            (!exif.focal_length_in_35mm.has_value() &&
             !exif.focal_length.has_value()))) {
@@ -145,8 +128,7 @@ std::optional<internal::CameraGroupKey> ImageReader::ComputeCameraGroupKey(
         exif.focal_length.reset();
       }
       internal::CameraGroupKey key;
-      if (mode == GroupingMode::PER_RESOLUTION &&
-          options_.single_camera_per_folder) {
+      if (options_.camera_mode == CameraMode::PER_FOLDER_AND_RESOLUTION) {
         key.folder = image_folder;
       }
       key.width = static_cast<size_t>(bitmap->Width());
@@ -154,7 +136,7 @@ std::optional<internal::CameraGroupKey> ImageReader::ComputeCameraGroupKey(
       key.exif = std::move(exif);
       return key;
     }
-    case GroupingMode::PER_IMAGE:
+    case CameraMode::PER_IMAGE:
       return std::nullopt;
   }
   return std::nullopt;
@@ -210,7 +192,12 @@ ImageReader::Status ImageReader::Next(Rig* rig,
 
   image->SetName(image_name);
   const std::string image_folder = GetParentDir(image->Name()).string();
-  const GroupingMode mode = GetGroupingMode();
+  const bool has_existing_camera = HasExistingCamera();
+  const bool needs_bitmap_for_group_key =
+      !has_existing_camera &&
+      (options_.camera_mode == CameraMode::AUTO ||
+       options_.camera_mode == CameraMode::PER_RESOLUTION ||
+       options_.camera_mode == CameraMode::PER_FOLDER_AND_RESOLUTION);
 
   //////////////////////////////////////////////////////////////////////////////
   // Check if image already read.
@@ -226,7 +213,7 @@ ImageReader::Status ImageReader::Next(Rig* rig,
 
     if (exists_keypoints && exists_descriptors) {
       std::optional<internal::CameraGroupKey> group_key;
-      if (mode == GroupingMode::AUTO || mode == GroupingMode::PER_RESOLUTION) {
+      if (needs_bitmap_for_group_key) {
         Bitmap header_bitmap;
         if (header_bitmap.ReadMetaData(image_path)) {
           group_key = ComputeCameraGroupKey(image_folder, &header_bitmap);
@@ -297,7 +284,9 @@ ImageReader::Status ImageReader::Next(Rig* rig,
       const auto [it, inserted] =
           camera_group_to_id_.try_emplace(*group_key, current_camera.camera_id);
       if (!inserted && it->second != current_camera.camera_id &&
-          (mode == GroupingMode::SINGLE || mode == GroupingMode::PER_FOLDER)) {
+          !has_existing_camera &&
+          (options_.camera_mode == CameraMode::SINGLE ||
+           options_.camera_mode == CameraMode::PER_FOLDER)) {
         const Camera group_camera = database_->ReadCamera(it->second);
         if (current_camera.width != group_camera.width ||
             current_camera.height != group_camera.height) {
@@ -322,10 +311,8 @@ ImageReader::Status ImageReader::Next(Rig* rig,
     assigned_camera = database_->ReadCamera(it->second);
     if (assigned_camera.width != static_cast<size_t>(bitmap->Width()) ||
         assigned_camera.height != static_cast<size_t>(bitmap->Height())) {
-      return (mode == GroupingMode::AUTO ||
-              mode == GroupingMode::PER_RESOLUTION)
-                 ? Status::CAMERA_EXIST_DIM_ERROR
-                 : Status::CAMERA_SINGLE_DIM_ERROR;
+      return needs_bitmap_for_group_key ? Status::CAMERA_EXIST_DIM_ERROR
+                                        : Status::CAMERA_SINGLE_DIM_ERROR;
     }
     assigned_rig = ReadOrCreateRigForCamera(database_, assigned_camera);
   } else {

@@ -160,7 +160,7 @@ TEST(ImageReaderTest, SingleCamera) {
 
   ImageReaderOptions options;
   options.image_path = test_dir / "images";
-  options.single_camera = true;
+  options.camera_mode = CameraMode::SINGLE;
   CreateDirIfNotExists(options.image_path);
 
   // Create 3 test images with same dimensions
@@ -195,7 +195,7 @@ TEST(ImageReaderTest, SingleCameraDimensionError) {
 
   ImageReaderOptions options;
   options.image_path = test_dir / "images";
-  options.single_camera = true;
+  options.camera_mode = CameraMode::SINGLE;
   CreateDirIfNotExists(options.image_path);
 
   // Create images with different dimensions
@@ -230,7 +230,7 @@ TEST(ImageReaderTest, SingleCameraPerFolder) {
 
   ImageReaderOptions options;
   options.image_path = test_dir / "images";
-  options.single_camera_per_folder = true;
+  options.camera_mode = CameraMode::PER_FOLDER;
   CreateDirIfNotExists(options.image_path);
   CreateDirIfNotExists(options.image_path / "folder1");
   CreateDirIfNotExists(options.image_path / "folder2");
@@ -275,7 +275,7 @@ TEST(ImageReaderTest, SingleCameraPerImage) {
 
   ImageReaderOptions options;
   options.image_path = test_dir / "images";
-  options.single_camera_per_image = true;
+  options.camera_mode = CameraMode::PER_IMAGE;
   CreateDirIfNotExists(options.image_path);
 
   // Create 3 images with same dimensions
@@ -514,7 +514,7 @@ TEST(ImageReaderTest, SingleCameraPerFolderNested) {
 
   ImageReaderOptions options;
   options.image_path = test_dir / "images";
-  options.single_camera_per_folder = true;
+  options.camera_mode = CameraMode::PER_FOLDER;
   CreateDirIfNotExists(options.image_path / "orbit" / "detail",
                        /*recursive=*/true);
 
@@ -645,9 +645,9 @@ TEST(ImageReaderTest, ResumePopulatesCameraGroup) {
     ImageReaderOptions options;
     options.image_path = test_dir / "images";
     if (mode == Mode::kSingle) {
-      options.single_camera = true;
+      options.camera_mode = CameraMode::SINGLE;
     } else if (mode == Mode::kPerFolder) {
-      options.single_camera_per_folder = true;
+      options.camera_mode = CameraMode::PER_FOLDER;
     }
     const auto folder = (mode == Mode::kPerFolder)
                             ? (options.image_path / "cam0")
@@ -712,11 +712,8 @@ TEST(ImageReaderTest, ReprocessingGroupDimensionConflict) {
 
     ImageReaderOptions options;
     options.image_path = test_dir / "images";
-    if (per_folder) {
-      options.single_camera_per_folder = true;
-    } else {
-      options.single_camera = true;
-    }
+    options.camera_mode =
+        per_folder ? CameraMode::PER_FOLDER : CameraMode::SINGLE;
     const auto folder =
         per_folder ? (options.image_path / "cam0") : options.image_path;
     const std::string prefix = per_folder ? "cam0/" : "";
@@ -757,7 +754,7 @@ TEST(ImageReaderTest, SingleCameraPerResolution) {
 
   ImageReaderOptions options;
   options.image_path = test_dir / "images";
-  options.single_camera_per_resolution = true;
+  options.camera_mode = CameraMode::PER_RESOLUTION;
   CreateDirIfNotExists(options.image_path);
 
   // Interleaved EXIF-less resolutions so reuse cannot depend on adjacent order.
@@ -798,7 +795,7 @@ TEST(ImageReaderTest, SingleCameraPerResolutionRespectsExif) {
 
   ImageReaderOptions options;
   options.image_path = test_dir / "images";
-  options.single_camera_per_resolution = true;
+  options.camera_mode = CameraMode::PER_RESOLUTION;
   CreateDirIfNotExists(options.image_path);
 
   // All images share the exact same resolution (20x16), but differ in EXIF:
@@ -879,8 +876,7 @@ TEST(ImageReaderTest, SingleCameraPerFolderAndResolution) {
 
   ImageReaderOptions options;
   options.image_path = test_dir / "images";
-  options.single_camera_per_folder = true;
-  options.single_camera_per_resolution = true;
+  options.camera_mode = CameraMode::PER_FOLDER_AND_RESOLUTION;
   CreateDirIfNotExists(options.image_path / "folder1", /*recursive=*/true);
   CreateDirIfNotExists(options.image_path / "folder2", /*recursive=*/true);
 
@@ -923,7 +919,7 @@ TEST(ImageReaderTest, SingleCameraPerResolutionResumeMixedExif) {
 
   ImageReaderOptions options;
   options.image_path = test_dir / "images";
-  options.single_camera_per_resolution = true;
+  options.camera_mode = CameraMode::PER_RESOLUTION;
   CreateDirIfNotExists(options.image_path);
 
   Bitmap no_exif(16, 12, /*as_rgb=*/true);
@@ -988,25 +984,27 @@ TEST(ImageReaderTest, SingleCameraPerResolutionResumeMixedExif) {
   EXPECT_EQ(database->NumCameras(), 2);
 }
 
-TEST(ImageReaderTest, SingleCameraPerResolutionCheckInvalidCombinations) {
+TEST(ImageReaderTest, ExistingCameraIdCheckModeCombinations) {
   ImageReaderOptions options;
-  options.single_camera_per_resolution = true;
-  EXPECT_TRUE(options.Check());
-
-  options.single_camera = true;
-  EXPECT_FALSE(options.Check());
-
-  options.single_camera = false;
-  options.single_camera_per_image = true;
-  EXPECT_FALSE(options.Check());
-
-  options.single_camera_per_image = false;
   options.existing_camera_id = 1;
+
+  options.camera_mode = CameraMode::AUTO;
+  EXPECT_TRUE(options.Check());
+
+  options.camera_mode = CameraMode::SINGLE;
+  EXPECT_TRUE(options.Check());
+
+  options.camera_mode = CameraMode::PER_FOLDER;
   EXPECT_FALSE(options.Check());
 
-  options.existing_camera_id = kInvalidCameraId;
-  options.single_camera_per_folder = true;
-  EXPECT_TRUE(options.Check());
+  options.camera_mode = CameraMode::PER_IMAGE;
+  EXPECT_FALSE(options.Check());
+
+  options.camera_mode = CameraMode::PER_RESOLUTION;
+  EXPECT_FALSE(options.Check());
+
+  options.camera_mode = CameraMode::PER_FOLDER_AND_RESOLUTION;
+  EXPECT_FALSE(options.Check());
 }
 
 TEST(ImageReaderTest, AutoModeExifGrouping) {
