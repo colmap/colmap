@@ -120,6 +120,7 @@ def test_dataset_list_and_prepare_scene(tmp_path: Path) -> None:
         run_name="test",
     )
     assert dataset.position_accuracy_gt == 0.005
+    assert dataset.rotation_accuracy_gt == 1.0
     assert not dataset.supports_covisibility_filtering
 
     infos = dataset.list_scenes()
@@ -133,8 +134,8 @@ def test_dataset_list_and_prepare_scene(tmp_path: Path) -> None:
     assert info.colmap_extra_args == [
         "--data_type",
         "video",
-        "--single_camera",
-        "1",
+        "--camera_mode",
+        "single",
     ]
 
     dataset.prepare_scene(info)

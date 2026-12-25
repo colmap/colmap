@@ -34,6 +34,13 @@ class DatasetBonnDynamic(Dataset):
         return 0.005
 
     @property
+    def rotation_accuracy_gt(self) -> float:
+        # Empirically calibrated from clean-scene pure-SO(3) residuals against
+        # COLMAP (~0.6-0.8 deg pairwise median dR including ~0.9 deg residual
+        # hand-eye offset in published T_m).
+        return 1.0
+
+    @property
     def supports_covisibility_filtering(self) -> bool:
         return False
 
@@ -78,8 +85,8 @@ class DatasetBonnDynamic(Dataset):
                     colmap_extra_args=[
                         "--data_type",
                         "video",
-                        "--single_camera",
-                        "1",
+                        "--camera_mode",
+                        "single",
                     ],
                 )
             )
