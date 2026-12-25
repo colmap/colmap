@@ -61,6 +61,20 @@ void BindGlobalMapper(py::module& m) {
                        &Opts::ba_skip_fixed_rotation_stage)
         .def_readwrite("ba_skip_joint_optimization_stage",
                        &Opts::ba_skip_joint_optimization_stage)
+        .def_readwrite("use_imu",
+                       &Opts::use_imu,
+                       "Use the IMU data of the database cache in rotation "
+                       "averaging and global positioning.")
+        .def_readwrite("imu_preintegration", &Opts::imu_preintegration)
+        .def_readwrite("imu_state_time_step",
+                       &Opts::imu_state_time_step,
+                       "Minimum time [s] between the frames with an IMU "
+                       "state. 0 uses all frames with a timestamp.")
+        .def_readwrite("imu_rotation_averaging_weight",
+                       &Opts::imu_rotation_averaging_weight,
+                       "Weight of the inertial rotation residuals in rotation "
+                       "averaging. Disabled if <= 0.")
+        .def_readwrite("imu_global_positioning", &Opts::imu_global_positioning)
         .def_readwrite("skip_rotation_averaging",
                        &Opts::skip_rotation_averaging)
         .def_readwrite("skip_track_establishment",
@@ -126,6 +140,11 @@ void BindGlobalMapper(py::module& m) {
            "database"_a,
            "reconstruction_manager"_a,
            py::call_guard<py::gil_scoped_release>())
+      .def("add_imu_data",
+           &GlobalPipeline::AddImuData,
+           "imu_data"_a,
+           "Add the IMU data of a rig, used by the mapper if "
+           "GlobalMapperOptions.use_imu. Call before run().")
       .def("add_callback",
            &GlobalPipeline::AddCallback,
            "id"_a,

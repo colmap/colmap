@@ -2,6 +2,7 @@
 
 #include "colmap/controllers/global_pipeline.h"
 
+#include "colmap/estimators/imu_test_utils.h"
 #include "colmap/estimators/view_graph_calibration.h"
 #include "colmap/math/random_eigen.h"
 #include "colmap/scene/database.h"
@@ -57,6 +58,39 @@ TEST(GlobalPipeline, Nominal) {
   reconstruction->UpdatePoint3DErrors();
   EXPECT_DOUBLE_EQ(mean_after_run,
                    reconstruction->ComputeMeanReprojectionError());
+}
+
+TEST(GlobalPipeline, WithImuData) {
+  imu_testing::SyntheticImuSceneOptions scene_options;
+  scene_options.duration = 8;
+  scene_options.num_points = 1500;
+  scene_options.pixel_noise = 0.5;
+  const imu_testing::SyntheticImuScene scene =
+      imu_testing::CreateSyntheticImuScene(scene_options);
+  auto database = Database::Open(CreateTestDir() / "database.db");
+  imu_testing::WriteSceneToDatabase(
+      scene.gt, /*min_num_matches=*/20, *database);
+
+  for (const bool add_imu_data : {true, false}) {
+    auto reconstruction_manager = std::make_shared<ReconstructionManager>();
+    GlobalPipelineOptions options;
+    options.random_seed = 1;
+    options.mapper.imu_global_positioning.min_num_edges = 5;
+    // Bundle adjustment and retriangulation do not use the IMU and would drop
+    // the metric scale of global positioning with IMU.
+    options.mapper.skip_bundle_adjustment = true;
+    options.mapper.skip_retriangulation = true;
+    GlobalPipeline mapper(std::move(options), database, reconstruction_manager);
+    if (add_imu_data) {
+      mapper.AddImuData(scene.imu_data);
+    }
+    mapper.Run();
+
+    ASSERT_EQ(reconstruction_manager->Size(), 1);
+    const auto reconstruction = reconstruction_manager->Get(0);
+    EXPECT_EQ(reconstruction->NumRegFrames(), scene.frame_ids.size());
+    EXPECT_EQ(reconstruction->HasMetricScale(), add_imu_data);
+  }
 }
 
 TEST(GlobalPipeline, SfMWithRandomSeedStability) {

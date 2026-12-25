@@ -2,6 +2,7 @@
 
 #include "colmap/estimators/rotation_averaging.h"
 
+#include "colmap/estimators/cost_functions/quaternion_utils.h"
 #include "colmap/estimators/rotation_averaging_l1_irls.h"
 #include "colmap/estimators/two_view_rotation_covariance.h"
 #include "colmap/math/math.h"
@@ -15,6 +16,7 @@
 #include <map>
 #include <utility>
 
+#include <ceres/ceres.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -294,6 +296,93 @@ TEST(RotationAveraging, WithoutNoise) {
                                 data.pose_priors,
                                 {true, false},
                                 /*max_rotation_error_deg=*/1e-2);
+}
+
+// Strong prior on the relative rotation of two frame rotation blocks (Eigen
+// quaternions) of the Ceres rotation averager.
+struct TestRelativeRotationPrior {
+  Eigen::Quaterniond rig2_from_rig1;
+
+  template <typename T>
+  bool operator()(const T* const rig1_from_world,
+                  const T* const rig2_from_world,
+                  T* residuals) const {
+    const Eigen::Quaternion<T> error =
+        rig2_from_rig1.cast<T>().conjugate() *
+        EigenQuaternionMap<T>(rig2_from_world) *
+        EigenQuaternionMap<T>(rig1_from_world).conjugate();
+    for (int i = 0; i < 3; ++i) {
+      residuals[i] = T(2e3) * error.vec()(i);
+    }
+    return true;
+  }
+};
+
+TEST(RotationAveraging, AddCeresResiduals) {
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 1;
+  synthetic_dataset_options.num_cameras_per_rig = 1;
+  synthetic_dataset_options.num_frames_per_rig = 5;
+  synthetic_dataset_options.num_points3D = 50;
+  synthetic_dataset_options.two_view_geometry_has_relative_pose = true;
+  auto data = CreateTestData(synthetic_dataset_options);
+
+  const frame_t frame_id1 = 1;
+  const frame_t frame_id2 = 2;
+  const Eigen::Quaterniond rig2_from_rig1 =
+      Eigen::Quaterniond(
+          Eigen::AngleAxisd(DegToRad(3.0), Eigen::Vector3d::UnitX())) *
+      data.gt_reconstruction.Frame(frame_id2).RigFromWorld().rotation() *
+      data.gt_reconstruction.Frame(frame_id1)
+          .RigFromWorld()
+          .rotation()
+          .inverse();
+
+  int num_calls = 0;
+  RotationEstimatorOptions options = CreateRATestOptions();
+  options.max_rotation_error_deg = 0;
+  options.add_ceres_residuals = [&](Reconstruction& reconstruction,
+                                    ceres::Problem& problem) {
+    ++num_calls;
+    double* rig1_from_world = reconstruction.Frame(frame_id1)
+                                  .RigFromWorld()
+                                  .rotation()
+                                  .coeffs()
+                                  .data();
+    double* rig2_from_world = reconstruction.Frame(frame_id2)
+                                  .RigFromWorld()
+                                  .rotation()
+                                  .coeffs()
+                                  .data();
+    ASSERT_TRUE(problem.HasParameterBlock(rig1_from_world));
+    ASSERT_TRUE(problem.HasParameterBlock(rig2_from_world));
+    problem.AddResidualBlock(
+        new ceres::AutoDiffCostFunction<TestRelativeRotationPrior, 3, 4, 4>(
+            new TestRelativeRotationPrior{rig2_from_rig1}),
+        nullptr,
+        rig1_from_world,
+        rig2_from_world);
+  };
+
+  // Ignored by the L1_IRLS backend.
+  Reconstruction l1_irls_reconstruction = data.reconstruction;
+  PoseGraph l1_irls_pose_graph = data.pose_graph;
+  ASSERT_TRUE(RunRotationAveraging(
+      options, l1_irls_pose_graph, l1_irls_reconstruction, data.pose_priors));
+  EXPECT_EQ(num_calls, 0);
+
+  // Called on the warm-start and the main solve of the CERES backend.
+  options.backend = RotationAveragingBackend::CERES;
+  Reconstruction reconstruction = data.reconstruction;
+  PoseGraph pose_graph = data.pose_graph;
+  ASSERT_TRUE(RunRotationAveraging(
+      options, pose_graph, reconstruction, data.pose_priors));
+  EXPECT_EQ(num_calls, 2);
+  const Eigen::Quaterniond estimated_rig2_from_rig1 =
+      reconstruction.Frame(frame_id2).RigFromWorld().rotation() *
+      reconstruction.Frame(frame_id1).RigFromWorld().rotation().inverse();
+  EXPECT_LT(RadToDeg(estimated_rig2_from_rig1.angularDistance(rig2_from_rig1)),
+            0.1);
 }
 
 TEST(RotationAveraging, WeightedNoiseFreeMatchesInvariant) {

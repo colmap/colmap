@@ -137,6 +137,10 @@ GlobalPipeline::GlobalPipeline(
   RegisterCallback(MODEL_UPDATE_CALLBACK);
 }
 
+void GlobalPipeline::AddImuData(ImuData imu_data) {
+  database_cache_->AddImuData(std::move(imu_data));
+}
+
 std::optional<std::shared_ptr<Reconstruction>>
 GlobalPipeline::ReconstructSingleComponent(
     const std::shared_ptr<const DatabaseCache>& database_cache,
@@ -165,9 +169,12 @@ GlobalPipeline::ReconstructSingleComponent(
     return std::nullopt;
   }
 
-  // Align reconstruction to the original metric scales in rig extrinsics.
-  AlignReconstructionToOrigRigScales(database_cache->Rigs(),
-                                     reconstruction.get());
+  // Align reconstruction to the original metric scales in rig extrinsics,
+  // unless it is already metric, e.g., from the IMU.
+  if (!reconstruction->HasMetricScale()) {
+    AlignReconstructionToOrigRigScales(database_cache->Rigs(),
+                                       reconstruction.get());
+  }
 
   return reconstruction;
 }
