@@ -5,6 +5,7 @@
 #include "colmap/estimators/bundle_adjustment.h"
 #include "colmap/estimators/ceres_loss_function.h"
 #include "colmap/geometry/sim3.h"
+#include "colmap/inertial/preintegration.h"
 #include "colmap/math/math.h"
 
 #include <optional>
@@ -31,6 +32,10 @@ struct CeresBundleAdjustmentOptions {
   // Threshold on the whitened residual for the robust position prior loss
   // (sqrt of chi-square 95% quantile for 3 DOF = 2.795).
   double prior_position_loss_scale = std::sqrt(kChiSquare95ThreeDof);
+
+  // Re-integration of the IMU edges (BundleAdjustmentPriors::imu) when the
+  // bias estimates move away from their linearization point.
+  ImuReintegrationOptions imu_reintegration;
 
   // Whether to use Ceres' CUDA linear algebra library, if available.
   bool use_gpu = false;

@@ -494,5 +494,63 @@ TEST(DatabaseCache, CreateFromCacheWithRigImageNames) {
   }
 }
 
+ImuData CreateTestImuData(const DatabaseCache& cache) {
+  ImuData imu_data;
+  imu_data.rig_id = cache.Rigs().begin()->first;
+  imu_data.calib.gyro_noise_density = 1e-3;
+  imu_data.measurements.Insert(ImuMeasurement(
+      0, Eigen::Vector3d(0.1, 0.2, 0.3), Eigen::Vector3d(0, 0, 9.81)));
+  imu_data.measurements.Insert(ImuMeasurement(
+      1000000, Eigen::Vector3d(0.1, 0.2, 0.3), Eigen::Vector3d(0, 0, 9.81)));
+  imu_data.imu_from_rig =
+      Rigid3d(RandomEigenQuaterniond(), RandomEigenVectord<3>());
+  imu_data.time_offset = 0.0125;
+  for (const auto& [frame_id, frame] : cache.Frames()) {
+    imu_data.frame_timestamps.emplace(frame_id, 1000 * frame_id);
+  }
+  return imu_data;
+}
+
+TEST(DatabaseCache, AddImuData) {
+  auto database = CreateTestDatabase();
+  const auto cache = DatabaseCache::Create(*database, {});
+  EXPECT_EQ(cache->NumImuData(), 0);
+  const ImuData imu_data = CreateTestImuData(*cache);
+  cache->AddImuData(imu_data);
+  ASSERT_EQ(cache->NumImuData(), 1);
+  const ImuData& cached = cache->ImuData().front();
+  EXPECT_EQ(cached.rig_id, imu_data.rig_id);
+  EXPECT_EQ(cached.calib.gyro_noise_density, 1e-3);
+  EXPECT_EQ(cached.measurements.Size(), 2);
+  EXPECT_THAT(cached.imu_from_rig, Rigid3dEq(imu_data.imu_from_rig));
+  EXPECT_EQ(cached.time_offset, 0.0125);
+  EXPECT_EQ(cached.frame_timestamps, imu_data.frame_timestamps);
+  // At most one IMU per rig, and the rig must be set.
+  EXPECT_ANY_THROW(cache->AddImuData(imu_data));
+  EXPECT_ANY_THROW(cache->AddImuData(ImuData()));
+  // The database does not store IMU data, so reloading drops it.
+  cache->Load(*database, {});
+  EXPECT_EQ(cache->NumImuData(), 0);
+}
+
+TEST(DatabaseCache, CreateFromCacheFiltersImuFrameTimestamps) {
+  auto database = CreateTestDatabase();
+  const auto source = DatabaseCache::Create(*database, {});
+  ASSERT_EQ(source->NumFrames(), 2);
+  source->AddImuData(CreateTestImuData(*source));
+
+  DatabaseCache::Options options;
+  options.image_names = {"image1"};
+  const auto filtered = DatabaseCache::CreateFromCache(*source, options);
+  ASSERT_EQ(filtered->NumFrames(), 1);
+  ASSERT_EQ(filtered->NumImuData(), 1);
+  const ImuData& imu_data = filtered->ImuData().front();
+  const frame_t frame_id = filtered->Frames().begin()->first;
+  ASSERT_EQ(imu_data.frame_timestamps.size(), 1);
+  EXPECT_EQ(imu_data.frame_timestamps.at(frame_id), 1000 * frame_id);
+  EXPECT_EQ(imu_data.measurements.Size(), 2);
+  EXPECT_EQ(imu_data.time_offset, 0.0125);
+}
+
 }  // namespace
 }  // namespace colmap

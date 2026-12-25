@@ -113,6 +113,36 @@ void BindImu(py::module& m) {
         return ss.str();
       });
 
+  py::classh<ImuData> PyImuData(m, "ImuData");
+  PyImuData.def(py::init<>())
+      .def_readwrite(
+          "rig_id", &ImuData::rig_id, "The rig whose frames are timestamped.")
+      .def_readwrite("calib", &ImuData::calib, "Noise model of the IMU.")
+      .def_readwrite("measurements",
+                     &ImuData::measurements,
+                     "Measurements on the IMU clock. [nanoseconds]")
+      .def_readwrite("imu_from_rig",
+                     &ImuData::imu_from_rig,
+                     "Metric transformation from the rig to the IMU frame.")
+      .def_readwrite("time_offset",
+                     &ImuData::time_offset,
+                     "Clock offset such that t_imu = t_cam + time_offset "
+                     "(Kalibr's timeshift_cam_imu). [seconds]")
+      .def_readwrite("frame_timestamps",
+                     &ImuData::frame_timestamps,
+                     "Capture time of the rig's frames on the camera clock, "
+                     "as a dict frame_id -> timestamp. [nanoseconds]")
+      .def("has_frame_timestamp", &ImuData::HasFrameTimestamp, "frame_id"_a)
+      .def("frame_imu_timestamp",
+           &ImuData::FrameImuTimestamp,
+           "frame_id"_a,
+           "Capture time of a frame on the IMU clock. [nanoseconds]")
+      .def("__repr__", [](const ImuData& d) {
+        std::ostringstream ss;
+        ss << d;
+        return ss.str();
+      });
+
   py::classh<ImuState>(m, "ImuState")
       .def(py::init<>())
       .def(py::init<const Eigen::Vector3d&,
