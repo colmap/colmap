@@ -9,6 +9,9 @@
 #include "colmap/estimators/cost_functions/reprojection_error.h"
 #include "colmap/estimators/cost_functions/utils.h"
 #include "colmap/geometry/pose_prior.h"
+#include "colmap/inertial/imu_edges.h"
+#include "colmap/inertial/preintegration_cost.h"
+#include "colmap/scene/imu.h"
 #include "colmap/util/cuda.h"
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/misc.h"
@@ -414,12 +417,18 @@ class CancellationCallback : public ceres::IterationCallback {
 ceres::Solver::Summary SolveWithGpuFallback(
     const BundleAdjustmentOptions& options,
     const BundleAdjustmentConfig& config,
-    ceres::Problem* problem) {
+    ceres::Problem* problem,
+    ceres::IterationCallback* state_callback = nullptr) {
   CancellationCallback cancellation_callback(options.check_if_stopped);
   ceres::Solver::Options solver_options =
       options.ceres->CreateSolverOptions(config, *problem);
   if (options.check_if_stopped) {
     solver_options.callbacks.push_back(&cancellation_callback);
+  }
+  // A callback that reads the parameter values, e.g. to re-integrate the IMU.
+  if (state_callback != nullptr) {
+    solver_options.callbacks.push_back(state_callback);
+    solver_options.update_state_every_iteration = true;
   }
 
   ceres::Solver::Summary ceres_summary;
@@ -440,6 +449,10 @@ ceres::Solver::Summary SolveWithGpuFallback(
           cpu_options->CreateSolverOptions(config, *problem);
       if (options.check_if_stopped) {
         cpu_solver_options.callbacks.push_back(&cancellation_callback);
+      }
+      if (state_callback != nullptr) {
+        cpu_solver_options.callbacks.push_back(state_callback);
+        cpu_solver_options.update_state_every_iteration = true;
       }
       ceres::Solve(cpu_solver_options, problem, &ceres_summary);
     }
@@ -495,8 +508,8 @@ std::vector<PosePrior> FilterPosePriorsInConfig(
 
 bool AlignReconstruction(const RANSACOptions& ransac_options,
                          const std::vector<PosePrior>& pose_priors,
-                         Reconstruction& reconstruction) {
-  Sim3d metric_from_orig;
+                         Reconstruction& reconstruction,
+                         Sim3d& metric_from_orig) {
   if (!AlignReconstructionToPosePriors(
           reconstruction, pose_priors, ransac_options, &metric_from_orig)) {
     LOG(WARNING) << "Alignment w.r.t. prior positions failed";
@@ -554,6 +567,8 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
                         const BundleAdjustmentPriors& priors)
       : CeresBundleAdjuster(options, config),
         reconstruction_(reconstruction),
+        imu_priors_(priors.imu),
+        imu_reintegration_callback_(options_.ceres->imu_reintegration),
         loss_function_(
             CreateCeresLossFunction(options_.ceres->loss_function_type,
                                     options_.ceres->loss_function_scale,
@@ -599,6 +614,7 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     }
 
     AddPosePositionPriorsToProblem(active_pose_priors);
+    AddImuToProblem();
 
     ParameterizeCameras(options_,
                         config_,
@@ -628,8 +644,11 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     const RestoreMetricGuard restore_guard{reconstruction_,
                                            normalized_from_metric_};
 
-    ceres::Solver::Summary ceres_summary =
-        SolveWithGpuFallback(options_, config_, problem_.get());
+    ceres::Solver::Summary ceres_summary = SolveWithGpuFallback(
+        options_,
+        config_,
+        problem_.get(),
+        num_imu_residuals_ > 0 ? &imu_reintegration_callback_ : nullptr);
 
     if (options_.print_summary || VLOG_IS_ON(1)) {
       PrintSolverSummary(ceres_summary, "Bundle adjustment report");
@@ -865,11 +884,14 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
       return {};
     }
 
+    Sim3d metric_from_orig;
     if (!AlignReconstruction(options_.pose_prior.position_alignment_ransac,
                              pose_priors,
-                             reconstruction_)) {
+                             reconstruction_,
+                             metric_from_orig)) {
       return {};
     }
+    TransformImuVariables(metric_from_orig);
 
     return pose_priors;
   }
@@ -920,11 +942,122 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     }
   }
 
+  // Applies a similarity transform of the reconstruction to the velocities and
+  // the gravity direction.
+  void TransformImuVariables(const Sim3d& new_from_old) {
+    if (!imu_priors_.IsSet()) {
+      return;
+    }
+    const Eigen::Matrix3d rotation = new_from_old.rotation().toRotationMatrix();
+    for (auto& [frame_id, state] : *imu_priors_.states) {
+      state.velocity() = new_from_old.scale() * rotation * state.velocity();
+    }
+    *imu_priors_.gravity_direction = rotation * *imu_priors_.gravity_direction;
+  }
+
+  void AddImuToProblem() {
+    if (!imu_priors_.IsSet()) {
+      return;
+    }
+
+    // The positions and velocities are metric. The normalization of the pose
+    // priors only translates the reconstruction, which leaves the velocities
+    // and the gravity direction unchanged.
+    THROW_CHECK(!normalized_from_metric_.has_value() ||
+                (normalized_from_metric_->scale() == 1 &&
+                 normalized_from_metric_->rotation().coeffs() ==
+                     Eigen::Quaterniond::Identity().coeffs()));
+
+    FlatHashSet<frame_t> config_frame_ids;
+    FlatHashMap<frame_t, image_t> frame_to_image_id;
+    for (const image_t image_id : config_.Images()) {
+      const frame_t frame_id = reconstruction_.Image(image_id).FrameId();
+      config_frame_ids.insert(frame_id);
+      frame_to_image_id.emplace(frame_id, image_id);
+    }
+    const auto is_in_problem = [&](frame_t frame_id) {
+      return config_frame_ids.count(frame_id) > 0 &&
+             reconstruction_.Frame(frame_id).HasPose() &&
+             imu_priors_.states->count(frame_id) > 0;
+    };
+
+    if (options_.imu.weight != 1) {
+      imu_loss_function_ = std::make_unique<ceres::ScaledLoss>(
+          nullptr, options_.imu.weight, ceres::DO_NOT_TAKE_OWNERSHIP);
+    }
+
+    Eigen::Vector3d& gravity_direction = *imu_priors_.gravity_direction;
+    gravity_direction.normalize();
+    size_t num_skipped_edges = 0;
+    for (RigImuEdges& rig_edges : *imu_priors_.edges) {
+      Rigid3d& imu_from_rig = rig_edges.imu_from_rig;
+      bool has_residuals = false;
+      for (ImuEdge& edge : rig_edges.edges) {
+        if (!is_in_problem(edge.frame_id1) || !is_in_problem(edge.frame_id2)) {
+          ++num_skipped_edges;
+          continue;
+        }
+        ImuState& state1 = imu_priors_.states->at(edge.frame_id1);
+        ImuState& state2 = imu_priors_.states->at(edge.frame_id2);
+        // The reconstruction is metric: the scale is constant.
+        problem_->AddResidualBlock(
+            new AnalyticalVisualCentricImuPreintegrationCostFunction(
+                &edge.data, /*imu_from_cam_is_metric=*/true),
+            imu_loss_function_.get(),
+            &log_scale_,
+            gravity_direction.data(),
+            imu_from_rig.params.data(),
+            reconstruction_.Frame(edge.frame_id1).RigFromWorld().params.data(),
+            state1.params.data(),
+            reconstruction_.Frame(edge.frame_id2).RigFromWorld().params.data(),
+            state2.params.data());
+        imu_reintegration_callback_.AddEdge(
+            edge.integrator.get(), &edge.data, state1.params.data());
+        // Parameterize the poses of frames without reprojection residuals.
+        parameterized_image_ids_.insert(frame_to_image_id.at(edge.frame_id1));
+        parameterized_image_ids_.insert(frame_to_image_id.at(edge.frame_id2));
+        has_residuals = true;
+        ++num_imu_residuals_;
+      }
+      if (!has_residuals) {
+        continue;
+      }
+      // The residuals assume unit quaternions.
+      imu_from_rig.rotation().normalize();
+      if (options_.imu.refine_imu_from_rig_rotation) {
+        SetManifold(problem_.get(),
+                    imu_from_rig.params.data(),
+                    CreateProductManifold(CreateEigenQuaternionManifold(),
+                                          CreateSubsetManifold(3, {0, 1, 2})));
+      } else {
+        problem_->SetParameterBlockConstant(imu_from_rig.params.data());
+      }
+    }
+
+    VLOG(2) << "Added " << num_imu_residuals_ << " IMU residuals, skipped "
+            << num_skipped_edges << " IMU edges";
+    if (num_imu_residuals_ == 0) {
+      return;
+    }
+    problem_->SetParameterBlockConstant(&log_scale_);
+    SetManifold(
+        problem_.get(), gravity_direction.data(), CreateSphereManifold<3>());
+    if (!options_.imu.refine_gravity) {
+      problem_->SetParameterBlockConstant(gravity_direction.data());
+    }
+  }
+
   Reconstruction& reconstruction_;
   std::optional<Sim3d> normalized_from_metric_;
+  BundleAdjustmentImuPriors imu_priors_;
+  // Logarithm of the metric scale, constant at 0 for a metric reconstruction.
+  double log_scale_ = 0;
+  size_t num_imu_residuals_ = 0;
+  ImuReintegrationCallback imu_reintegration_callback_;
   std::shared_ptr<ceres::Problem> problem_;
   std::unique_ptr<ceres::LossFunction> loss_function_;
   std::unique_ptr<ceres::LossFunction> prior_position_loss_function_;
+  std::unique_ptr<ceres::LossFunction> imu_loss_function_;
 
   std::set<camera_t> parameterized_camera_ids_;
   std::set<image_t> parameterized_image_ids_;

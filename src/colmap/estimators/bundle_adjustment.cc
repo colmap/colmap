@@ -278,8 +278,18 @@ bool BundleAdjustmentPosePriorOptions::Check() const {
   return true;
 }
 
+bool BundleAdjustmentImuOptions::Check() const {
+  CHECK_OPTION_GT(weight, 0);
+  return true;
+}
+
+bool BundleAdjustmentImuPriors::IsSet() const {
+  return edges != nullptr && states != nullptr && gravity_direction != nullptr;
+}
+
 bool BundleAdjustmentOptions::Check() const {
   CHECK_OPTION(pose_prior.Check());
+  CHECK_OPTION(imu.Check());
   CHECK_OPTION(!pose_prior.use_position ||
                backend != BundleAdjustmentBackend::CASPAR);
   return THROW_CHECK_NOTNULL(ceres)->Check();
@@ -295,6 +305,8 @@ std::unique_ptr<BundleAdjuster> CreateDefaultBundleAdjuster(
       return CreateDefaultCeresBundleAdjuster(
           options, config, reconstruction, priors);
     case BundleAdjustmentBackend::CASPAR:
+      THROW_CHECK(!priors.imu.IsSet())
+          << "IMU residuals require the CERES backend";
       return CreateDefaultCasparBundleAdjuster(options, config, reconstruction);
   }
   LOG(FATAL_THROW) << "Unknown bundle adjustment backend: "

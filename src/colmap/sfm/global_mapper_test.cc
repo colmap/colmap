@@ -2,6 +2,8 @@
 
 #include "colmap/sfm/global_mapper.h"
 
+#include "colmap/estimators/imu_test_utils.h"
+#include "colmap/math/math.h"
 #include "colmap/scene/database_cache.h"
 #include "colmap/scene/database_sqlite.h"
 #include "colmap/scene/reconstruction_matchers.h"
@@ -197,6 +199,87 @@ TEST(GlobalMapper, WithGivenPoseGraph) {
   EXPECT_FALSE(reconstruction->ExistsImage(kIsolatedImageId));
   EXPECT_EQ(reconstruction->NumRegImages(),
             gt_reconstruction.NumRegImages() - 1);
+}
+
+TEST(GlobalMapper, WithImu) {
+  imu_testing::SyntheticImuSceneOptions scene_options;
+  scene_options.duration = 8;
+  scene_options.num_points = 1500;
+  scene_options.pixel_noise = 0.5;
+  const imu_testing::SyntheticImuScene scene =
+      imu_testing::CreateSyntheticImuScene(scene_options);
+  auto database = Database::Open(CreateTestDir() / "database.db");
+  imu_testing::WriteSceneToDatabase(
+      scene.gt, /*min_num_matches=*/20, *database);
+  std::shared_ptr<DatabaseCache> database_cache =
+      CreateDatabaseCache(*database);
+  database_cache->AddImuData(scene.imu_data);
+
+  GlobalMapperOptions options;
+  options.random_seed = 1;
+  options.imu_global_positioning.min_num_edges = 5;
+
+  struct Case {
+    bool use_imu;
+    bool refine;
+    bool use_imu_in_bundle_adjustment;
+  };
+  for (const Case& c : {Case{true, true, true},
+                        Case{true, false, true},
+                        Case{true, true, false},
+                        Case{false, true, true}}) {
+    options.use_imu = c.use_imu;
+    options.use_imu_in_bundle_adjustment = c.use_imu_in_bundle_adjustment;
+    options.skip_bundle_adjustment = !c.refine;
+    options.skip_retriangulation = !c.refine;
+    auto reconstruction = std::make_shared<Reconstruction>();
+    GlobalMapper global_mapper(database_cache);
+    global_mapper.BeginReconstruction(reconstruction);
+    ASSERT_TRUE(global_mapper.Solve(options));
+    ASSERT_EQ(reconstruction->NumRegFrames(), scene.frame_ids.size());
+    // Bundle adjustment and retriangulation without the IMU drop the metric
+    // scale and the IMU states.
+    const bool is_metric =
+        c.use_imu && (!c.refine || c.use_imu_in_bundle_adjustment);
+    EXPECT_EQ(reconstruction->HasMetricScale(), is_metric);
+    EXPECT_EQ(global_mapper.ImuEdges().empty(), !c.use_imu);
+    EXPECT_EQ(global_mapper.ImuStates().empty(), !is_metric);
+    if (!is_metric) {
+      continue;
+    }
+
+    ASSERT_EQ(global_mapper.ImuEdges().size(), 1);
+    EXPECT_EQ(global_mapper.ImuEdges()[0].edges.size(),
+              scene.frame_ids.size() - 1);
+    EXPECT_EQ(global_mapper.ImuStates().size(), scene.frame_ids.size());
+    EXPECT_EQ(global_mapper.ImuGlobalPositioningSummary().num_used_edges,
+              scene.frame_ids.size() - 1);
+
+    // Metric scale over 2 s baselines.
+    double gt_length = 0;
+    double length = 0;
+    for (size_t i = 0; i + 10 < scene.frame_ids.size(); ++i) {
+      const auto center = [&](const Reconstruction& r, size_t k) {
+        return r.Frame(scene.frame_ids[k]).RigFromWorld().TgtOriginInSrc();
+      };
+      gt_length += (center(scene.gt, i + 10) - center(scene.gt, i)).norm();
+      length +=
+          (center(*reconstruction, i + 10) - center(*reconstruction, i)).norm();
+    }
+    EXPECT_NEAR(length / gt_length, 1.0, 0.01);
+
+    // Gravity along -Z of the ground truth world.
+    const frame_t frame_id = scene.frame_ids[0];
+    const Eigen::Quaterniond gt_from_world =
+        scene.gt.Frame(frame_id).RigFromWorld().rotation().inverse() *
+        reconstruction->Frame(frame_id).RigFromWorld().rotation();
+    EXPECT_LT(RadToDeg(std::acos(std::clamp(
+                  (gt_from_world * global_mapper.ImuGravityDirection())
+                      .dot(-Eigen::Vector3d::UnitZ()),
+                  -1.0,
+                  1.0))),
+              1.0);
+  }
 }
 
 TEST(GlobalMapperOptions, RefineSensorFromRigPropagatesToSubOptions) {

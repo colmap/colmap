@@ -11,12 +11,16 @@
 
 #include <functional>
 #include <memory>
+#include <unordered_map>
+#include <vector>
 
 #include <Eigen/Core>
 
 namespace colmap {
 
 struct CeresBundleAdjustmentOptions;
+struct ImuState;
+struct RigImuEdges;
 
 // Termination type for bundle adjustment, independent of solver backend.
 MAKE_ENUM_CLASS_OVERLOAD_STREAM(BundleAdjustmentTerminationType,
@@ -158,6 +162,22 @@ struct BundleAdjustmentPosePriorOptions {
 };
 
 // Solver-agnostic bundle adjustment options.
+struct BundleAdjustmentImuOptions {
+  // Weight of the IMU preintegration residuals, which are whitened by the
+  // preintegration covariance. It multiplies their squared norm, i.e. it
+  // divides the IMU noise variances. IMU residuals are only added if
+  // BundleAdjustmentPriors::imu is set.
+  double weight = 1.0;
+
+  // Whether to refine the gravity direction in the world frame.
+  bool refine_gravity = true;
+
+  // Whether to refine the rotation of imu_from_rig. Its translation is kept.
+  bool refine_imu_from_rig_rotation = false;
+
+  bool Check() const;
+};
+
 struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
   // Whether to refine the focal length parameter group.
   bool refine_focal_length = true;
@@ -190,6 +210,9 @@ struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
   // Pose-prior options.
   BundleAdjustmentPosePriorOptions pose_prior;
 
+  // IMU options.
+  BundleAdjustmentImuOptions imu;
+
   // Whether to print a final summary.
   bool print_summary = true;
 
@@ -206,8 +229,28 @@ struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
 // Container for optional scene/sensor priors passed to bundle adjustment.
 // WGS84 position priors are converted in memory to a local Cartesian ENU frame
 // anchored at the first finite WGS84 position in `pose_priors`.
+// IMU preintegration residuals between the frames of rigs with an IMU, in the
+// metric world frame of the reconstruction. The residuals of an edge are added
+// if both frames have a pose, an image in the bundle adjustment config, and a
+// state. The states, the gravity direction, and the imu_from_rig rotation
+// (BundleAdjustmentImuOptions::refine_imu_from_rig_rotation) are refined in
+// place, and the edges are re-integrated in place when the bias estimates
+// move away from their linearization point. The positions of the
+// reconstruction and the velocities of the states must be metric.
+struct BundleAdjustmentImuPriors {
+  std::vector<RigImuEdges>* edges = nullptr;
+  // Velocity (in the world frame) and biases per frame.
+  std::unordered_map<frame_t, ImuState>* states = nullptr;
+  // Unit gravity direction in the world frame.
+  Eigen::Vector3d* gravity_direction = nullptr;
+
+  // Whether all of the above are set.
+  bool IsSet() const;
+};
+
 struct BundleAdjustmentPriors {
   std::vector<PosePrior> pose_priors;
+  BundleAdjustmentImuPriors imu;
 };
 
 // Abstract base class for bundle adjustment, independent of solver backend.
