@@ -96,7 +96,9 @@ class ImageResizerThread : public Thread {
           image_data.bitmap->Thumbnail(max_image_size_);
         }
 
-        output_queue_->Push(std::move(image_data));
+        if (!output_queue_->Push(std::move(image_data))) {
+          break;
+        }
       } else {
         break;
       }
@@ -135,9 +137,7 @@ class FeatureExtractorThread : public Thread {
     std::unique_ptr<FeatureExtractor> extractor =
         FeatureExtractor::Create(extraction_options_);
     if (extractor == nullptr) {
-      LOG(ERROR) << "Failed to create feature extractor.";
-      SignalInvalidSetup();
-      return;
+      LOG(FATAL_THROW) << "Failed to create feature extractor.";
     }
 
     SignalValidSetup();
@@ -199,7 +199,9 @@ class FeatureExtractorThread : public Thread {
           *image_data.mask = Bitmap();
         }
 
-        output_queue_->Push(std::move(image_data));
+        if (!output_queue_->Push(std::move(image_data))) {
+          break;
+        }
       } else {
         break;
       }
@@ -229,11 +231,8 @@ class FeatureWriterThread : public Thread {
  private:
   void Run() override {
     size_t image_index = 0;
+    // Do not check IsStopped(), so that extracted images are still saved.
     while (true) {
-      if (IsStopped()) {
-        break;
-      }
-
       auto input_job = input_queue_->Pop();
       if (input_job.IsValid()) {
         auto& image_data = input_job.Data();
@@ -467,20 +466,26 @@ class FeatureExtractorController : public Thread {
   }
 
  private:
-  void Run() override {
-    LOG_HEADING1("Feature extraction");
-    Timer run_timer;
-    run_timer.Start();
+  void StartWorkersAndReadImages() {
+    // A worker may finish early, because it failed or was interrupted. Close
+    // its input queue, so that the threads that feed it do not block forever.
+    auto start_worker = [](Thread& worker, JobQueue<ImageData>& input_queue) {
+      worker.AddCallback(Thread::FINISHED_CALLBACK, [&input_queue]() {
+        input_queue.Stop();
+        input_queue.Clear();
+      });
+      worker.Start();
+    };
 
     for (auto& resizer : resizers_) {
-      resizer->Start();
+      start_worker(*resizer, *resizer_queue_);
     }
 
     for (auto& extractor : extractors_) {
-      extractor->Start();
+      start_worker(*extractor, *extractor_queue_);
     }
 
-    writer_->Start();
+    start_worker(*writer_, *writer_queue_);
 
     for (auto& extractor : extractors_) {
       if (!extractor->CheckValidSetup()) {
@@ -518,24 +523,54 @@ class FeatureExtractorController : public Thread {
         }
       }
 
-      THROW_CHECK(resizer_queue_->Push(std::move(image_data)));
+      if (!resizer_queue_->Push(std::move(image_data))) {
+        break;
+      }
     }
+  }
+
+  void Run() override {
+    LOG_HEADING1("Feature extraction");
+    Timer run_timer;
+    run_timer.Start();
+
+    std::exception_ptr error;
+    try {
+      StartWorkersAndReadImages();
+    } catch (...) {
+      error = std::current_exception();
+    }
+
+    // Join all workers before rethrowing the first error.
+    auto join_worker = [&error](Thread& worker) {
+      try {
+        worker.Wait();
+      } catch (...) {
+        if (!error) {
+          error = std::current_exception();
+        }
+      }
+    };
 
     resizer_queue_->Wait();
     resizer_queue_->Stop();
     for (auto& resizer : resizers_) {
-      resizer->Wait();
+      join_worker(*resizer);
     }
 
     extractor_queue_->Wait();
     extractor_queue_->Stop();
     for (auto& extractor : extractors_) {
-      extractor->Wait();
+      join_worker(*extractor);
     }
 
     writer_queue_->Wait();
     writer_queue_->Stop();
-    writer_->Wait();
+    join_worker(*writer_);
+
+    if (error) {
+      std::rethrow_exception(error);
+    }
 
     run_timer.PrintMinutes();
   }
