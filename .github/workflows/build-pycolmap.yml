@@ -28,7 +28,7 @@ jobs:
       !(startsWith(github.ref_name, 'deps-') ||
         startsWith(github.ref_name, 'models-') ||
         startsWith(github.ref_name, 'datasets-'))
-    name: &build-name ${{ matrix.config.os }} ${{ matrix.config.arch }} ${{ matrix.config.cudaEnabled && 'CUDA' || '' }}
+    name: &build-name ${{ matrix.config.os }} ${{ matrix.config.arch }} ${{ matrix.config.cudaEnabled && format('CUDA {0}', matrix.config.cudaVersion) || '' }}
     runs-on: ${{ matrix.config.os }}
     permissions:
       contents: read
@@ -42,7 +42,7 @@ jobs:
       COMPILER_CACHE_DIR: ${{ github.workspace }}/compiler-cache
       CCACHE_DIR: ${{ github.workspace }}/compiler-cache/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
-      CACHE_PLATFORM: ${{ matrix.config.os }}-arch_${{ matrix.config.arch || 'x64' }}-cuda_${{ matrix.config.cudaEnabled }}-deployment_${{ matrix.config.deploymentTarget || 'default' }}
+      CACHE_PLATFORM: ${{ matrix.config.os }}-arch_${{ matrix.config.arch || 'x64' }}-cuda_${{ matrix.config.cudaVersion || matrix.config.cudaEnabled }}-deployment_${{ matrix.config.deploymentTarget || 'default' }}
       # cibuildwheel creates a different temporary build directory for every
       # wheel and run. Do not include that directory in compiler cache keys.
       CCACHE_NOHASHDIR: "true"
@@ -191,7 +191,9 @@ jobs:
           CONFIG_SETTINGS="${CONFIG_SETTINGS} cmake.define.pybind11_DIR=/compiler-cache/build-requirements/pybind11/share/cmake/pybind11"
           CONFIG_SETTINGS="${CONFIG_SETTINGS} cmake.define.WERROR_ENABLED=ON"
 
-          # Remap caching paths to the container
+          # Remap caching paths to the container. Create host directories before
+          # Docker mounts them so a cold cache is not created as root.
+          mkdir -p "${COMPILER_CACHE_DIR}/ccache" "${FETCHCONTENT_CACHE_DIR}"
           CONTAINER_COMPILER_CACHE_DIR="/compiler-cache"
           CONTAINER_FETCHCONTENT_CACHE_DIR="/fetchcontent-cache"
           CIBW_CONTAINER_ENGINE="docker; create_args: -v ${COMPILER_CACHE_DIR}:${CONTAINER_COMPILER_CACHE_DIR} -v ${FETCHCONTENT_CACHE_DIR}:${CONTAINER_FETCHCONTENT_CACHE_DIR}"
@@ -216,16 +218,31 @@ jobs:
           if [ "${{ matrix.config.cudaEnabled }}" = "true" ]; then
             CONFIG_SETTINGS="${CONFIG_SETTINGS} cmake.define.CUDAToolkit_ROOT=/usr/local/cuda"
             CONFIG_SETTINGS="${CONFIG_SETTINGS} cmake.define.CMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc"
-            CIBW_REPAIR_WHEEL_COMMAND="auditwheel repair --exclude libcudart* --exclude libcurand* -w {dest_dir} {wheel}"
-            echo "CIBW_REPAIR_WHEEL_COMMAND=${CIBW_REPAIR_WHEEL_COMMAND}" >> "$GITHUB_ENV"
-            # Edit pyproject.toml to change package name to pycolmap-cuda12 and add CUDA Runtime native Libraries and CURAND native runtime libraries to dependencies
             pip install tomlkit
-            python python/ci/update_pyproject_toml.py --name "pycolmap-cuda12" --add-deps "cuda-toolkit[cudart,curand]>=12,<13"
+            if [ "${{ matrix.config.cudaVersion }}" = "13" ]; then
+              ONNX_VERSION=$(sed -n 's/.*set(ONNX_VERSION "\([^"]*\)").*/\1/p' cmake/FindDependencies.cmake | head -n 1)
+              test -n "${ONNX_VERSION}"
+              CIBW_REPAIR_WHEEL_COMMAND="auditwheel repair --exclude libcudart* --exclude libcurand* --exclude libonnxruntime* -w {dest_dir} {wheel}"
+              python python/ci/update_pyproject_toml.py \
+                --name "pycolmap-cuda13" \
+                --add-deps "cuda-toolkit[cudart,curand]>=13,<14" "onnxruntime-gpu[cuda,cudnn]>=${ONNX_VERSION},<2"
+              # onnxruntime-gpu 1.32.0 does not yet publish cp315 wheels on PyPI.
+              echo "CIBW_SKIP=cp315-*" >> "$GITHUB_ENV"
+            elif [ "${{ matrix.config.cudaVersion }}" = "12" ]; then
+              CIBW_REPAIR_WHEEL_COMMAND="auditwheel repair --exclude libcudart* --exclude libcurand* -w {dest_dir} {wheel}"
+              python python/ci/update_pyproject_toml.py \
+                --name "pycolmap-cuda12" \
+                --add-deps "cuda-toolkit[cudart,curand]>=12,<13"
+            else
+              echo "Unsupported cudaVersion: ${{ matrix.config.cudaVersion }}" >&2
+              exit 1
+            fi
+            echo "CIBW_REPAIR_WHEEL_COMMAND=${CIBW_REPAIR_WHEEL_COMMAND}" >> "$GITHUB_ENV"
           fi
 
           echo "CIBW_CONFIG_SETTINGS_LINUX=${CONFIG_SETTINGS}" >> "$GITHUB_ENV"
 
-          # Always use the official PyPA manylinux image (CUDA 12.9 is installed
+          # Always use the official PyPA manylinux image (CUDA is installed
           # inside the container by install-colmap-almalinux.sh when enabled),
           # so CPython interpreters stay up to date with cibuildwheel.
           echo "CIBW_MANYLINUX_X86_64_IMAGE=quay.io/pypa/manylinux_2_28_x86_64" >> "$GITHUB_ENV"
@@ -239,12 +256,16 @@ jobs:
           CIBW_ARCHS_MACOS: ${{ matrix.config.arch }}
           CIBW_ENVIRONMENT:  >
             BUILD_CUDA_ENABLED=${{ matrix.config.cudaEnabled }}
+            BUILD_CUDA_VERSION=${{ matrix.config.cudaVersion }}
             BUILD_ONNX_ENABLED=${{ matrix.config.onnxEnabled }}
 
       - name: Show compiler cache stats (Linux/macOS)
         if: always() && runner.os != 'Windows'
         shell: bash
         run: |
+          if [ "${RUNNER_OS}" = "Linux" ] && [ -d "${COMPILER_CACHE_DIR}" ]; then
+            sudo chown -R "$(id -u):$(id -g)" "${COMPILER_CACHE_DIR}"
+          fi
           if [ "${RUNNER_OS}" = "Linux" ] && [ -x "${COMPILER_CACHE_DIR}/bin/ccache" ]; then
             export CCACHE_DIR="${COMPILER_CACHE_DIR}/ccache"
             CCACHE="${COMPILER_CACHE_DIR}/bin/ccache"
@@ -272,7 +293,7 @@ jobs:
       - name: Archive wheels
         uses: actions/upload-artifact@v7
         with:
-          name: pycolmap-${{ matrix.config.os }}-${{ matrix.config.arch }}${{ matrix.config.cudaEnabled && '-CUDA' || '' }}
+          name: pycolmap-${{ matrix.config.os }}-${{ matrix.config.arch }}${{ matrix.config.cudaEnabled && format('-CUDA{0}', matrix.config.cudaVersion) || '' }}
           path: wheelhouse/pycolmap*.whl
 
       - name: Save compiler cache
@@ -307,7 +328,8 @@ jobs:
         config: [
           {os: macos-15, arch: arm64, deploymentTarget: 15.0, cudaEnabled: false, onnxEnabled: true, ccacheMaxSize: 350M},
           {os: windows-2025-vs2026, cudaEnabled: false, onnxEnabled: true, ccacheMaxSize: 1000M},
-          {os: ubuntu-24.04, cudaEnabled: true, onnxEnabled: false, ccacheMaxSize: 850M},
+          {os: ubuntu-24.04, cudaEnabled: true, cudaVersion: 12, onnxEnabled: false, ccacheMaxSize: 850M},
+          {os: ubuntu-24.04, cudaEnabled: true, cudaVersion: 13, onnxEnabled: true, ccacheMaxSize: 850M},
         ]
     env: *build-env
     steps: *build-steps
