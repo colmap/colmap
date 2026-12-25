@@ -8,9 +8,11 @@ import subprocess
 import tarfile
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import py7zr
 import requests
+from evaluation import bonn_dynamic as bonn_dynamic_dataset
 from evaluation import package_eth3d_undistorted
 from evaluation import smerf as smerf_dataset
 from evaluation import tum_dynamic as tum_dynamic_dataset
@@ -331,13 +333,14 @@ def download_smerf(data_path: Path, scenes: list[str] | None = None) -> None:
         archive_path.unlink()
 
 
-def download_tum_dynamic(
+def _download_tum_format_scenes(
+    dataset_label: str,
+    dataset_module: Any,
     data_path: Path,
     categories: list[str] | None = None,
     scenes: list[str] | None = None,
 ) -> None:
-    """Downloads the TUM Dynamic benchmark scenes."""
-    manifest = tum_dynamic_dataset.load_manifest()
+    manifest = dataset_module.load_manifest()
     selected = [
         entry
         for entry in manifest["scenes"]
@@ -345,7 +348,9 @@ def download_tum_dynamic(
         and (not scenes or entry["scene"] in scenes)
     ]
     if not selected:
-        pycolmap.logging.warning("No TUM Dynamic scenes matched the filters")
+        pycolmap.logging.warning(
+            f"No {dataset_label} scenes matched the filters"
+        )
         return
 
     data_path.mkdir(parents=True, exist_ok=True)
@@ -354,11 +359,11 @@ def download_tum_dynamic(
         f"https://github.com/{release['repository']}/releases/download/"
         f"{release['tag']}"
     )
-    checksums = json.loads(tum_dynamic_dataset.CHECKSUMS_PATH.read_text())
+    checksums = json.loads(dataset_module.CHECKSUMS_PATH.read_text())
     for entry in selected:
         category = entry["category"]
         scene = entry["scene"]
-        filename = tum_dynamic_dataset.archive_name(manifest, scene)
+        filename = dataset_module.archive_name(manifest, scene)
         archive_path = data_path / filename
         scene_dir = data_path / category / scene
         if (
@@ -367,7 +372,7 @@ def download_tum_dynamic(
             and (scene_dir / "scene.json").is_file()
             and not archive_path.exists()
         ):
-            pycolmap.logging.info(f"Skipping extracted TUM Dynamic {scene}")
+            pycolmap.logging.info(f"Skipping extracted {dataset_label} {scene}")
             continue
         expected = checksums.get(filename)
         if expected is None:
@@ -375,9 +380,31 @@ def download_tum_dynamic(
         _download_verified_file(
             f"{base_url}/{filename}", archive_path, expected
         )
-        pycolmap.logging.info(f"Extracting TUM Dynamic {filename}")
+        pycolmap.logging.info(f"Extracting {dataset_label} {filename}")
         _extract_tar_safely(archive_path, data_path)
         archive_path.unlink()
+
+
+def download_bonn_dynamic(
+    data_path: Path,
+    categories: list[str] | None = None,
+    scenes: list[str] | None = None,
+) -> None:
+    """Downloads the Bonn Dynamic benchmark scenes."""
+    _download_tum_format_scenes(
+        "Bonn Dynamic", bonn_dynamic_dataset, data_path, categories, scenes
+    )
+
+
+def download_tum_dynamic(
+    data_path: Path,
+    categories: list[str] | None = None,
+    scenes: list[str] | None = None,
+) -> None:
+    """Downloads the TUM Dynamic benchmark scenes."""
+    _download_tum_format_scenes(
+        "TUM Dynamic", tum_dynamic_dataset, data_path, categories, scenes
+    )
 
 
 DOWNLOADERS = {
@@ -388,6 +415,7 @@ DOWNLOADERS = {
     "imc2024": download_imc2024,
     "imc2025": download_imc2025,
     "blended-mvs": download_blended_mvs,
+    "bonn-dynamic": download_bonn_dynamic,
     "smerf": download_smerf,
     "tartanair-v2": download_tartanair_v2,
     "tum-dynamic": download_tum_dynamic,
@@ -443,6 +471,10 @@ def main() -> None:
             )
         elif dataset == "smerf":
             download_smerf(args.data_path / dataset, args.scenes)
+        elif dataset == "bonn-dynamic":
+            download_bonn_dynamic(
+                args.data_path / dataset, args.categories, args.scenes
+            )
         elif dataset == "tum-dynamic":
             download_tum_dynamic(
                 args.data_path / dataset, args.categories, args.scenes

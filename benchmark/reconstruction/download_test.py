@@ -403,6 +403,97 @@ def test_smerf_rejects_corrupt_archive(
 
 
 @pytest.fixture
+def bonn_dynamic_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, download: ModuleType
+) -> tuple[ModuleType, Path, str]:
+    """Patches download.py to fetch one Bonn Dynamic archive locally."""
+    release_path = tmp_path / "release"
+    release_path.mkdir()
+    scene = "balloon"
+    filename = f"bonn-dynamic-v1-{scene}.tar"
+    archive_file = release_path / filename
+    with tarfile.open(archive_file, mode="w") as archive:
+        for rel, content in [
+            (f"balloon/{scene}/images/1548266469.91959.png", b"png"),
+            (f"balloon/{scene}/poses.txt", b"# poses\n"),
+            (f"balloon/{scene}/scene.json", b"{}\n"),
+        ]:
+            tmp_src = tmp_path / rel
+            tmp_src.parent.mkdir(parents=True, exist_ok=True)
+            tmp_src.write_bytes(content)
+            archive.add(tmp_src, arcname=rel)
+
+    checksums_path = tmp_path / "bonn_dynamic_checksums.json"
+    checksums_path.write_text(
+        json.dumps({filename: download.sha256(archive_file)})
+    )
+    monkeypatch.setattr(
+        download.bonn_dynamic_dataset, "CHECKSUMS_PATH", checksums_path
+    )
+    monkeypatch.setattr(
+        download.bonn_dynamic_dataset,
+        "load_manifest",
+        lambda: {
+            "version": 1,
+            "release": {
+                "repository": "colmap/colmap",
+                "tag": "datasets-bonn-dynamic-v1",
+                "archive_prefix": "bonn-dynamic-v1",
+            },
+            "scenes": [
+                {
+                    "category": "balloon",
+                    "scene": scene,
+                    "archive": f"rgbd_bonn_{scene}.zip",
+                }
+            ],
+        },
+    )
+
+    def fake_download_file(
+        url: str, folder: Path, name: str | None = None
+    ) -> str:
+        name = name or url.split("/")[-1]
+        shutil.copy(release_path / url.split("/")[-1], folder / name)
+        return name
+
+    monkeypatch.setattr(download, "download_file", fake_download_file)
+    return download, release_path, filename
+
+
+def test_bonn_dynamic_downloads_extracts_and_skips(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bonn_dynamic_release: tuple[ModuleType, Path, str],
+) -> None:
+    download, _, _ = bonn_dynamic_release
+    data_path = tmp_path / "bonn-dynamic"
+    download.download_bonn_dynamic(data_path)
+    scene_dir = data_path / "balloon/balloon"
+    assert (scene_dir / "images/1548266469.91959.png").read_bytes() == b"png"
+    assert (scene_dir / "poses.txt").is_file()
+    assert sorted(p.name for p in data_path.iterdir()) == ["balloon"]
+
+    def fail(*args: object) -> None:
+        raise AssertionError("Unexpected download")
+
+    monkeypatch.setattr(download, "download_file", fail)
+    download.download_bonn_dynamic(data_path)
+
+
+def test_bonn_dynamic_rejects_corrupt_archive(
+    tmp_path: Path, bonn_dynamic_release: tuple[ModuleType, Path, str]
+) -> None:
+    download, release_path, filename = bonn_dynamic_release
+    data_path = tmp_path / "bonn-dynamic"
+    (release_path / filename).write_bytes(b"corrupt")
+    with pytest.raises(RuntimeError, match="Checksum mismatch"):
+        download.download_bonn_dynamic(data_path)
+    assert not (data_path / f"{filename}.part").exists()
+    assert not (data_path / "balloon").exists()
+
+
+@pytest.fixture
 def tum_dynamic_release(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, download: ModuleType
 ) -> tuple[ModuleType, Path, str]:

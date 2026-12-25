@@ -1,0 +1,10 @@
+{
+  "bonn-dynamic-v1-balloon.tar": "dbad114c7bc826cf0281962e787955579e016dafdcfe65fa57e8abdf1c1ed0a9",
+  "bonn-dynamic-v1-balloon2.tar": "ffa8d30d09f8f67080f393de59f31e11ad5aae5f0aa4051dc26c6f8930dbdd60",
+  "bonn-dynamic-v1-crowd.tar": "01c77fc170d9b842688be879f795fe6d64bcac553136f9cd30f17a3affb5930b",
+  "bonn-dynamic-v1-crowd2.tar": "82c943950a71198cd317b6edf0a9ddda3f9a118ada0b9e7b49fb7047733063be",
+  "bonn-dynamic-v1-moving_nonobstructing_box.tar": "fba219acbc519fb620a1572809c1c2e790ed446afba5434ce1215594b91867ea",
+  "bonn-dynamic-v1-moving_nonobstructing_box2.tar": "5276bfdc5b719b5b29504acf2483e4095ed6ae38d96a53125fc953f3f5497dab",
+  "bonn-dynamic-v1-person_tracking.tar": "10c809de27a5765f8e38bbbdddacb0b2253499bb76663ac1563b087e9761eb6a",
+  "bonn-dynamic-v1-person_tracking2.tar": "2dc559c9031810e3a802a8c4cfb6a33ae95075b4f78628835c45a53d11f012ee"
+}
