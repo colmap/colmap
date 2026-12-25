@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
-cmake_minimum_required(VERSION 3.12)
+cmake_minimum_required(VERSION 3.21)
 
 ################################################################################
 # Options
@@ -16,12 +16,6 @@ if(CUDA_ENABLED AND HIP_ENABLED)
     message(FATAL_ERROR "CUDA and HIP cannot be enabled at the same time")
 endif()
 
-# enable_language(HIP) and set_source_files_properties(LANGUAGE HIP) require
-# CMake 3.21+. Bump the minimum only when HIP is requested so CUDA-only and
-# CPU-only builds continue to work on older CMake versions.
-if(HIP_ENABLED)
-    cmake_minimum_required(VERSION 3.21)
-endif()
 option(ONNX_ENABLED "Whether to enable ONNX, if available" ON)
 option(GUI_ENABLED "Whether to enable the graphical UI" ON)
 option(MVS_ENABLED "Whether to enable the Multi-View Stereo module" ON)
@@ -219,12 +213,6 @@ if(IS_MSVC)
     endif()
 endif()
 
-if(IS_GNU)
-    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 4.9)
-        message(FATAL_ERROR "GCC version 4.8 or older not supported")
-    endif()
-endif()
-
 if(IS_MACOS)
     # Mitigate CMake limitation, see: https://discourse.cmake.org/t/avoid-duplicate-linking-to-avoid-xcode-15-warnings/9084/10
     add_link_options(LINKER:-no_warn_duplicate_libraries)
@@ -307,6 +295,7 @@ endif()
 # Generate source groups for Visual Studio, XCode, etc.
 ################################################################################
 
+COLMAP_ADD_SOURCE_DIR(src/colmap/calibration CALIBRATION_SRCS *.h *.cc)
 COLMAP_ADD_SOURCE_DIR(src/colmap/controllers CONTROLLERS_SRCS *.h *.cc)
 COLMAP_ADD_SOURCE_DIR(src/colmap/estimators ESTIMATORS_SRCS *.h *.cc)
 COLMAP_ADD_SOURCE_DIR(src/colmap/estimators/cost_functions ESTIMATORS_COST_FUNCTIONS_SRCS *.h *.cc)
@@ -342,6 +331,7 @@ COLMAP_ADD_SOURCE_DIR(src/thirdparty/VLFeat THIRDPARTY_VLFEAT_SRCS *.h *.c *.tc)
 # intellisense can't find any of the included files).
 if(ALL_SOURCE_TARGET)
     set(ALL_SRCS
+        ${CALIBRATION_SRCS}
         ${CONTROLLERS_SRCS}
         ${ESTIMATORS_SRCS}
         ${ESTIMATORS_COST_FUNCTIONS_SRCS}
@@ -396,13 +386,19 @@ endif()
 
 # Install batch scripts under Windows.
 if(IS_MSVC)
-    install(FILES "scripts/shell/COLMAP.bat" "scripts/shell/RUN_TESTS.bat"
+    install(FILES "scripts/shell/colmap.bat"
+            RENAME "COLMAP.bat"
+            PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
+                        GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
+            DESTINATION "/")
+    install(FILES "scripts/shell/run_tests.bat"
+            RENAME "RUN_TESTS.bat"
             PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
                         GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
             DESTINATION "/")
 endif()
 
-# Install application meny entry and icon under Linux/Unix.
+# Install application menu entry and icon under Linux/Unix.
 if(UNIX AND NOT APPLE)
     install(FILES "doc/COLMAP.desktop" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
     # Install the app icon so the desktop entry's "Icon=colmap" resolves.
