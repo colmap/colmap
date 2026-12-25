@@ -84,7 +84,7 @@ else()
     # since vcpkg's custom add_library/add_executable macros copy any dependencies from vcpkg's
     # installed directory to the output directory.
     # See: https://github.com/microsoft/vcpkg/blob/fb7ba3b89b0d8e3e56b0508a144fe85015edfab6/scripts/buildsystems/vcpkg.cmake#L607
-    if(IS_WINDOWS AND VCPKG_INSTALLED_DIR)
+    if(WIN32 AND VCPKG_INSTALLED_DIR)
         foreach(_lib ${onnxruntime_LIBRARIES})
             get_filename_component(_lib_dir "${_lib}" DIRECTORY)
             get_filename_component(_lib_name "${_lib}" NAME_WE)

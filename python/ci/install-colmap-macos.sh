@@ -32,7 +32,7 @@ cd ${CURRDIR}
     -S . -B build/ \
     -GNinja \
     -DCUDA_ENABLED=OFF \
-    -DONNX_ENABLED=OFF \
+    -DONNX_ENABLED="${BUILD_ONNX_ENABLED:-ON}" \
     -DGUI_ENABLED=OFF \
     -DCGAL_ENABLED=OFF \
     -DLSD_ENABLED=OFF \
@@ -46,5 +46,15 @@ cd ${CURRDIR}
     `if [[ ${CIBW_ARCHS_MACOS} == "arm64" ]]; then echo "-DSIMD_ENABLED=OFF"; fi`
 cmake --build build/
 sudo cmake --install build/
+
+# Strip the third-party Developer ID signature from the prebuilt onnxruntime
+# dylib and ad-hoc sign it so delocate-wheel's `codesign --force --sign -`
+# does not fail when replacing the timestamped signature in place.
+for dylib in /usr/local/lib/libonnxruntime*.dylib; do
+    if [ -f "${dylib}" ] && [ ! -L "${dylib}" ]; then
+        sudo codesign --remove-signature "${dylib}"
+        sudo codesign --force --sign - "${dylib}"
+    fi
+done
 
 ccache --show-stats --verbose
