@@ -547,7 +547,7 @@ TEST(Thread, DefaultCallback) {
 }
 
 TEST(ThreadPool, NoArgNoReturn) {
-  std::function<void(void)> Func = []() {
+  std::function<void()> Func = []() {
     std::this_thread::sleep_for(std::chrono::microseconds(1));
   };
 
@@ -583,7 +583,7 @@ TEST(ThreadPool, ArgNoReturn) {
 }
 
 TEST(ThreadPool, NoArgReturn) {
-  std::function<int(void)> Func = []() { return 0; };
+  std::function<int()> Func = []() { return 0; };
 
   ThreadPool pool(4);
   std::vector<std::shared_future<int>> futures;
