@@ -55,8 +55,8 @@ endif()
 if(FETCH_FAISS)
     include(FetchContent)
     FetchContent_Declare(faiss
-        URL https://github.com/facebookresearch/faiss/archive/refs/tags/v1.15.1.zip
-        URL_HASH SHA256=f46290cc461f5ae88bc52f400e2066c537746328e494f79faa1fa719815e7b66
+        URL https://github.com/facebookresearch/faiss/archive/refs/tags/v1.16.1.zip
+        URL_HASH SHA256=2f103b0e3532097c8d2de134e782025cc57868415588a06dcbba438ba1af6e02
         ${_fetch_content_declare_args}
     )
     message(STATUS "Configuring faiss...")
