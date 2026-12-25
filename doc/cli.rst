@@ -221,14 +221,15 @@ The available commands can be listed using the command::
 
         Available commands:
           help
+          version
           gui
           automatic_reconstructor
           bundle_adjuster
-          single_view_calibrator
           color_extractor
           database_cleaner
           database_creator
           database_merger
+          advancing_front_mesher
           delaunay_mesher
           exhaustive_matcher
           feature_extractor
@@ -266,6 +267,7 @@ The available commands can be listed using the command::
           rig_configurator
           rotation_averager
           sequential_matcher
+          single_view_calibrator
           spatial_matcher
           stereo_fusion
           transitive_matcher
@@ -511,7 +513,8 @@ available as ``colmap [command]``:
   extracted images. This is an offline procedure and can be run once, while the
   same vocabulary tree can be reused for other datasets. Note that, as a rule of
   thumb, you should use at least 10-100 times more features than visual words.
-  Pre-trained trees can be downloaded from https://demuc.de/colmap/.
+  Pre-trained trees are downloaded automatically by default and are also
+  available on https://github.com/colmap/colmap/releases.
   This is useful if you want to build a custom tree with a different trade-off
   in terms of precision/recall vs. speed.
 
@@ -550,8 +553,9 @@ reconstruction pipelines, COLMAP offers you the following possibilities:
   via the COLMAP GUI by importing ``fused.ply``: choose
   ``File > Import Model from...`` and then select the file ``fused.ply``.
 
-- The dense mesh model ``meshed-*.ply`` obtained with the ``poisson_mesher`` or
-  the ``delaunay_mesher`` can currently not be visualized with COLMAP, instead
+- The dense mesh model ``meshed-*.ply`` obtained with ``poisson_mesher``,
+  ``delaunay_mesher``, or ``advancing_front_mesher`` can currently not be
+  visualized with COLMAP; instead
   you can use an external viewer, such as Meshlab. Use the ``mesh_simplifier``
   command to reduce the mesh size for faster visualization or downstream
   processing. Use the ``mesh_texturer`` command to produce a textured mesh
