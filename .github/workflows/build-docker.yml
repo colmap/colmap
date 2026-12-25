@@ -1,5 +1,9 @@
 name: COLMAP (Docker)
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
   push:
     branches:
@@ -68,9 +72,9 @@ jobs:
         run: |
           dockertag=$(date +%Y%m%d).${{ github.run_number }}
           if [[ "${{ env.IS_RELEASE }}" == "true" ]]; then
-            cuda_archs="50;60;70;75;90"
+            cuda_archs="all-major"
           else
-            cuda_archs="50"
+            cuda_archs="75"
           fi
           mkdir -p build/.ccache
           docker_args=(
