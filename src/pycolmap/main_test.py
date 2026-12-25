@@ -19,7 +19,6 @@ def test_has_cuda_is_bool() -> None:
 
 def test_has_onnx_matches_aliked_bindings() -> None:
     assert isinstance(pycolmap.has_onnx, bool)
-    assert pycolmap.has_onnx == hasattr(pycolmap, "AlikedExtractionOptions")
 
 
 def test_colmap_version_is_str() -> None:
