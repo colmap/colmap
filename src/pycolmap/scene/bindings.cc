@@ -42,11 +42,12 @@ void BindScene(py::module& m) {
   BindPoint3D(m);
   BindCorrespondenceGraph(m);
   BindDatabase(m);
+  // Before DatabaseCache, whose IMU methods take ImuData.
+  BindImu(m);
   BindDatabaseCache(m);
   BindReconstruction(m);
   BindReconstructionManager(m);
   BindSceneRig(m);
   BindSynthetic(m);
   BindPoseGraph(m);
-  BindImu(m);
 }

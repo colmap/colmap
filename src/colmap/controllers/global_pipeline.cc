@@ -137,6 +137,10 @@ GlobalPipeline::GlobalPipeline(
   RegisterCallback(MODEL_UPDATE_CALLBACK);
 }
 
+void GlobalPipeline::AddImuData(ImuData imu_data) {
+  database_cache_->AddImuData(std::move(imu_data));
+}
+
 std::optional<std::shared_ptr<Reconstruction>>
 GlobalPipeline::ReconstructSingleComponent(
     const std::shared_ptr<const DatabaseCache>& database_cache,

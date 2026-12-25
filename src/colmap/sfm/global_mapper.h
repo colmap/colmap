@@ -5,7 +5,10 @@
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 #include "colmap/estimators/global_positioning.h"
 #include "colmap/estimators/rotation_averaging.h"
+#include "colmap/inertial/imu_edges.h"
+#include "colmap/inertial/preintegration.h"
 #include "colmap/scene/database_cache.h"
+#include "colmap/scene/imu.h"
 #include "colmap/scene/pose_graph.h"
 #include "colmap/scene/reconstruction.h"
 #include "colmap/sfm/incremental_triangulator.h"
@@ -13,6 +16,7 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <vector>
 
 namespace colmap {
 
@@ -101,6 +105,26 @@ struct GlobalMapperOptions {
   // ba_skip_fixed_rotation_stage.
   bool ba_skip_joint_optimization_stage = false;
 
+  // Use the IMU data of the database cache: preintegrated IMU edges between
+  // the frames of each rig with IMU data constrain rotation averaging.
+  bool use_imu = true;
+
+  // Preintegration of the IMU between frames.
+  ImuPreintegrationOptions imu_preintegration = [] {
+    ImuPreintegrationOptions options;
+    options.method = ImuIntegrationMethod::MIDPOINT;
+    return options;
+  }();
+
+  // Minimum time [s] between the frames with an IMU state (see
+  // SelectImuStateFrames). 0 uses all frames with a timestamp.
+  double imu_state_time_step = 0;
+
+  // Weight of the inertial rotation residuals in rotation averaging, relative
+  // to relative rotations with a standard deviation of 1 degree. Disabled if
+  // <= 0. Otherwise, rotation averaging uses the CERES backend.
+  double imu_rotation_averaging_weight = 1.0;
+
   // Control the flow of the global sfm
   bool skip_rotation_averaging = false;
   bool skip_track_establishment = false;
@@ -134,8 +158,17 @@ class GlobalMapper {
   bool Solve(const GlobalMapperOptions& options,
              const std::function<bool()>& on_progress = {});
 
-  // Run rotation averaging to estimate global rotations.
-  bool RotationAveraging(const RotationEstimatorOptions& options);
+  // Preintegrate the IMU data of the database cache between consecutive
+  // frames with a timestamp, see SelectImuStateFrames and
+  // PreintegrateImuEdges.
+  void PreintegrateImu(const ImuPreintegrationOptions& options,
+                       double state_time_step = 0);
+
+  // Run rotation averaging to estimate global rotations. If imu_weight > 0,
+  // the IMU edges add inertial rotation residuals with this weight and the
+  // CERES backend is used.
+  bool RotationAveraging(const RotationEstimatorOptions& options,
+                         double imu_weight = 0);
 
   // Establish tracks from feature matches.
   void EstablishTracks(const GlobalMapperOptions& options);
@@ -166,11 +199,14 @@ class GlobalMapper {
 
   // Getter functions.
   std::shared_ptr<class Reconstruction> Reconstruction() const;
+  // The preintegrated IMU edges per rig.
+  const std::vector<RigImuEdges>& ImuEdges() const;
 
  private:
   std::shared_ptr<const DatabaseCache> database_cache_;
   std::shared_ptr<class PoseGraph> pose_graph_;
   std::shared_ptr<class Reconstruction> reconstruction_;
+  std::vector<RigImuEdges> imu_edges_;
 };
 
 }  // namespace colmap
