@@ -45,6 +45,8 @@ void DatabaseCache::Load(const Database& database, const Options& options) {
   cameras_.clear();
   frames_.clear();
   images_.clear();
+  // The database does not store IMU data.
+  imu_data_.clear();
 
   const bool has_rigs = database.NumRigs() > 0;
   const bool has_frames = database.NumFrames() > 0;
@@ -409,6 +411,25 @@ std::shared_ptr<DatabaseCache> DatabaseCache::CreateFromCache(
   // Copy pose priors.
   cache->pose_priors_ = database_cache.PosePriors();
 
+  // Copy the IMU data of the filtered rigs, with the timestamps of the
+  // filtered frames only.
+  for (const struct ImuData& imu_data : database_cache.ImuData()) {
+    if (filtered_rig_ids.count(imu_data.rig_id) == 0) {
+      continue;
+    }
+    struct ImuData& filtered_imu_data = cache->imu_data_.emplace_back();
+    filtered_imu_data.rig_id = imu_data.rig_id;
+    filtered_imu_data.calib = imu_data.calib;
+    filtered_imu_data.measurements = imu_data.measurements;
+    filtered_imu_data.imu_from_rig = imu_data.imu_from_rig;
+    filtered_imu_data.time_offset = imu_data.time_offset;
+    for (const auto& [frame_id, timestamp] : imu_data.frame_timestamps) {
+      if (filtered_frame_ids.count(frame_id) > 0) {
+        filtered_imu_data.frame_timestamps.emplace(frame_id, timestamp);
+      }
+    }
+  }
+
   graph.Finalize();
 
   return cache;
@@ -450,6 +471,16 @@ void DatabaseCache::AddImage(class Image image) {
 
 void DatabaseCache::AddPosePrior(struct PosePrior pose_prior) {
   pose_priors_.push_back(std::move(pose_prior));
+}
+
+// NOLINTNEXTLINE(performance-unnecessary-value-param)
+void DatabaseCache::AddImuData(struct ImuData imu_data) {
+  THROW_CHECK_NE(imu_data.rig_id, kInvalidRigId);
+  for (const struct ImuData& existing : imu_data_) {
+    THROW_CHECK_NE(existing.rig_id, imu_data.rig_id)
+        << "Only one IMU per rig is supported.";
+  }
+  imu_data_.push_back(std::move(imu_data));
 }
 
 const class Image* DatabaseCache::FindImageWithName(
