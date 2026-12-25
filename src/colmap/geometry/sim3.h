@@ -62,8 +62,9 @@ struct Sim3d {
     return t;
   }
 
-  // Read from or write to text file without loss of precision.
+  // Write the compact text format: scale qw qx qy qz tx ty tz.
   void ToFile(const std::filesystem::path& path) const;
+  // Read the compact format or a legacy row-major 3x4 or 4x4 matrix.
   static Sim3d FromFile(const std::filesystem::path& path);
 };
 
