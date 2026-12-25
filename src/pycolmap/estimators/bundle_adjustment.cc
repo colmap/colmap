@@ -349,6 +349,17 @@ void BindBundleAdjuster(py::module& m) {
               "refine_principal_point",
               &BAOpts::refine_principal_point,
               "Whether to refine the principal point parameter group.")
+          .def_readwrite(
+              "min_num_images_for_principal_point_refinement",
+              &BAOpts::min_num_images_for_principal_point_refinement,
+              "Minimum number of active images observing a camera required to "
+              "refine its principal point.")
+          .def_readwrite(
+              "principal_point_prior_stddev_ratio",
+              &BAOpts::principal_point_prior_stddev_ratio,
+              "Standard deviation of an isotropic Gaussian prior pulling each "
+              "refined principal point toward the image center, as a fraction "
+              "of max(width, height). Set to 0 to disable.")
           .def_readwrite("refine_extra_params",
                          &BAOpts::refine_extra_params,
                          "Whether to refine the extra parameter group.")

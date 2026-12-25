@@ -152,6 +152,16 @@ def test_ba_options_refine_principal_point_readwrite() -> None:
     assert options.refine_principal_point == (not original)
 
 
+def test_ba_options_principal_point_regularization_readwrite() -> None:
+    options = pycolmap.BundleAdjustmentOptions()
+    assert options.min_num_images_for_principal_point_refinement == 1
+    assert options.principal_point_prior_stddev_ratio == 0.0
+    options.min_num_images_for_principal_point_refinement = 5
+    options.principal_point_prior_stddev_ratio = 0.05
+    assert options.min_num_images_for_principal_point_refinement == 5
+    assert options.principal_point_prior_stddev_ratio == pytest.approx(0.05)
+
+
 def test_ba_options_refine_extra_params_readwrite() -> None:
     options = pycolmap.BundleAdjustmentOptions()
     original = options.refine_extra_params

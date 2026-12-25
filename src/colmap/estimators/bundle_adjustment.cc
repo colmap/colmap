@@ -279,6 +279,11 @@ bool BundleAdjustmentPosePriorOptions::Check() const {
 }
 
 bool BundleAdjustmentOptions::Check() const {
+  CHECK_OPTION_GE(min_num_images_for_principal_point_refinement, 1);
+  CHECK_OPTION_GE(principal_point_prior_stddev_ratio, 0.0);
+  CHECK_OPTION(principal_point_prior_stddev_ratio == 0.0 ||
+               !refine_principal_point ||
+               backend != BundleAdjustmentBackend::CASPAR);
   CHECK_OPTION(pose_prior.Check());
   CHECK_OPTION(!pose_prior.use_position ||
                backend != BundleAdjustmentBackend::CASPAR);
