@@ -45,6 +45,11 @@ PYBIND11_MODULE(_core, m, py::mod_gil_used()) {
 #endif
   m.attr("__ceres_version__") = py::str(CERES_VERSION_STRING);
   m.attr("has_cuda") = IsGPU(Device::AUTO);
+#ifdef COLMAP_ONNX_ENABLED
+  m.attr("has_onnx") = true;
+#else
+  m.attr("has_onnx") = false;
+#endif
   m.attr("COLMAP_version") = py::str(GetVersionInfo());
   m.attr("COLMAP_build") = py::str(GetBuildInfo());
   auto PyDevice = py::enum_<Device>(m, "Device")
