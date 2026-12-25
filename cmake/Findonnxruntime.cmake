@@ -37,7 +37,6 @@ else()
         ${onnxruntime_INCLUDE_DIR_HINTS}
         /usr/include
         /usr/local/include
-        /sw/include
         /opt/include
         /opt/local/include)
     list(APPEND onnxruntime_LIBRARY_DIR_HINTS
@@ -45,7 +44,6 @@ else()
         /usr/lib
         /usr/local/lib64
         /usr/local/lib
-        /sw/lib
         /opt/lib
         /opt/local/lib)
     find_library(onnxruntime_LIBRARIES
@@ -71,32 +69,31 @@ else()
         message(STATUS "Found onnxruntime")
         message(STATUS "  Includes : ${onnxruntime_INCLUDE_DIRS}")
         message(STATUS "  Libraries : ${onnxruntime_LIBRARIES}")
+        add_library(onnxruntime::onnxruntime INTERFACE IMPORTED)
+        target_include_directories(
+            onnxruntime::onnxruntime INTERFACE ${onnxruntime_INCLUDE_DIRS}/onnxruntime)
+        target_link_libraries(
+            onnxruntime::onnxruntime INTERFACE ${onnxruntime_LIBRARIES})
+        # This is a hack to make sure that the onnxruntime dll is copied to the output directory,
+        # since vcpkg's custom add_library/add_executable macros copy any dependencies from vcpkg's
+        # installed directory to the output directory.
+        # See: https://github.com/microsoft/vcpkg/blob/fb7ba3b89b0d8e3e56b0508a144fe85015edfab6/scripts/buildsystems/vcpkg.cmake#L607
+        if(IS_WINDOWS AND VCPKG_INSTALLED_DIR)
+            foreach(_lib ${onnxruntime_LIBRARIES})
+                get_filename_component(_lib_dir "${_lib}" DIRECTORY)
+                get_filename_component(_lib_name "${_lib}" NAME_WE)
+                set(_dlls
+                    "${_lib_dir}/${_lib_name}.dll"
+                    "${_lib_dir}/../bin/${_lib_name}.dll")
+                foreach(_dll ${_dlls})
+                    if( EXISTS "${_dll}" )
+                        file(COPY "${_dll}" DESTINATION "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
+                    endif()
+                endforeach()
+            endforeach()
+        endif()
     else()
         set(onnxruntime_FOUND FALSE)
-    endif()
-
-    add_library(onnxruntime::onnxruntime INTERFACE IMPORTED)
-    target_include_directories(
-        onnxruntime::onnxruntime INTERFACE ${onnxruntime_INCLUDE_DIRS}/onnxruntime)
-    target_link_libraries(
-        onnxruntime::onnxruntime INTERFACE ${onnxruntime_LIBRARIES})
-    # This is a hack to make sure that the onnxruntime dll is copied to the output directory,
-    # since vcpkg's custom add_library/add_executable macros copy any dependencies from vcpkg's
-    # installed directory to the output directory.
-    # See: https://github.com/microsoft/vcpkg/blob/fb7ba3b89b0d8e3e56b0508a144fe85015edfab6/scripts/buildsystems/vcpkg.cmake#L607
-    if(IS_WINDOWS AND VCPKG_INSTALLED_DIR)
-        foreach(_lib ${onnxruntime_LIBRARIES})
-            get_filename_component(_lib_dir "${_lib}" DIRECTORY)
-            get_filename_component(_lib_name "${_lib}" NAME_WE)
-            set(_dlls
-                "${_lib_dir}/${_lib_name}.dll"
-                "${_lib_dir}/../bin/${_lib_name}.dll")
-            foreach(_dll ${_dlls})
-                if( EXISTS "${_dll}" )
-                    file(COPY "${_dll}" DESTINATION "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
-                endif()
-            endforeach()
-        endforeach()
     endif()
 endif()
 

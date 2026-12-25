@@ -79,7 +79,6 @@ Dependencies from the default Ubuntu repositories::
         build-essential \
         libboost-program-options-dev \
         libboost-graph-dev \
-        libboost-system-dev \
         libeigen3-dev \
         libopenimageio-dev \
         openimageio-tools \

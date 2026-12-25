@@ -9,8 +9,6 @@
 #include <locale>
 #include <sstream>
 
-#include <boost/algorithm/string.hpp>
-
 #ifdef _WIN32
 #include <Windows.h>
 #endif
@@ -227,9 +225,24 @@ std::string StringGetAfter(const std::string& str, const std::string& key) {
 
 std::vector<std::string> StringSplit(const std::string& str,
                                      const std::string& delim) {
+  if (delim.empty() || str.empty()) {
+    return {str};
+  }
   std::vector<std::string> elems;
-  // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
-  boost::split(elems, str, boost::is_any_of(delim), boost::token_compress_on);
+  std::size_t pos = 0;
+  while (true) {
+    const std::size_t end = str.find_first_of(delim, pos);
+    if (end == std::string::npos) {
+      elems.push_back(str.substr(pos));
+      break;
+    }
+    elems.push_back(str.substr(pos, end - pos));
+    pos = str.find_first_not_of(delim, end);
+    if (pos == std::string::npos) {
+      elems.emplace_back();
+      break;
+    }
+  }
   return elems;
 }
 
