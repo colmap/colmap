@@ -36,7 +36,7 @@ cat <<EOM >"$APP_PATH/Contents/Info.plist"
     <key>CFBundleExecutable</key>
     <string>colmap</string>
     <key>CFBundleIdentifier</key>
-    <string>COLMAP</string>
+    <string>io.github.colmap.COLMAP</string>
     <key>CFBundleName</key>
     <string>COLMAP</string>
     <key>CFBundleDisplayName</key>
@@ -54,7 +54,7 @@ echo "Linking dynamic libraries"
 
 echo "Wrapping binary"
 cat <<'EOM' >"$APP_LAUNCHER"
-#!/bin/bash
+#!/usr/bin/env bash
 script_path="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 exec "$script_path/colmap" gui
 EOM

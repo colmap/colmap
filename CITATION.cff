@@ -1,0 +1,68 @@
+cff-version: 1.2.0
+title: COLMAP
+message: "If you use this software, please cite it using the metadata from this file."
+type: software
+authors:
+  - family-names: Schönberger
+    given-names: Johannes Lutz
+  - family-names: Sarlin
+    given-names: Paul-Edouard
+  - family-names: Liu
+    given-names: Shaohui
+  - family-names: Pan
+    given-names: Linfei
+repository-code: "https://github.com/colmap/colmap"
+url: "https://colmap.github.io/"
+license: BSD-3-Clause
+preferred-citation:
+  type: conference-paper
+  authors:
+    - family-names: Schönberger
+      given-names: Johannes Lutz
+    - family-names: Frahm
+      given-names: Jan-Michael
+  title: "Structure-from-Motion Revisited"
+  collection-title: "Conference on Computer Vision and Pattern Recognition (CVPR)"
+  year: 2016
+references:
+  - type: conference-paper
+    authors:
+      - family-names: Schönberger
+        given-names: Johannes Lutz
+      - family-names: Zheng
+        given-names: Enliang
+      - family-names: Pollefeys
+        given-names: Marc
+      - family-names: Frahm
+        given-names: Jan-Michael
+    title: "Pixelwise View Selection for Unstructured Multi-View Stereo"
+    collection-title: "European Conference on Computer Vision (ECCV)"
+    year: 2016
+  - type: conference-paper
+    authors:
+      - family-names: Pan
+        given-names: Linfei
+      - family-names: Barath
+        given-names: Daniel
+      - family-names: Pollefeys
+        given-names: Marc
+      - family-names: Schönberger
+        given-names: Johannes Lutz
+    title: "Global Structure-from-Motion Revisited"
+    collection-title: "European Conference on Computer Vision (ECCV)"
+    year: 2024
+  - type: conference-paper
+    authors:
+      - family-names: Schönberger
+        given-names: Johannes Lutz
+      - family-names: Price
+        given-names: True
+      - family-names: Sattler
+        given-names: Torsten
+      - family-names: Frahm
+        given-names: Jan-Michael
+      - family-names: Pollefeys
+        given-names: Marc
+    title: "A Vote-and-Verify Strategy for Fast Spatial Verification in Image Retrieval"
+    collection-title: "Asian Conference on Computer Vision (ACCV)"
+    year: 2016
