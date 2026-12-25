@@ -2,12 +2,14 @@
 
 #include "colmap/controllers/feature_extraction.h"
 
+#include "colmap/feature/aliked.h"
 #include "colmap/scene/database.h"
 #include "colmap/util/file.h"
 #include "colmap/util/testing.h"
 
 #include <fstream>
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 namespace colmap {
@@ -158,6 +160,48 @@ TEST(CreateFeatureExtractorController, WithCameraMask) {
   EXPECT_EQ(descriptors_masked.data.rows(), keypoints_masked.size());
   EXPECT_EQ(descriptors_masked.type, FeatureExtractorType::SIFT);
   EXPECT_EQ(descriptors_masked.data.cols(), 128);
+}
+
+// Returns the error of a run on color images. The controller is destroyed while
+// the error propagates, so all of its threads must have been joined before.
+std::string ExtractionError(
+    const FeatureExtractionOptions& extraction_options) {
+  const auto test_dir = CreateTestDir();
+  ImageReaderOptions reader_options;
+  reader_options.image_path = test_dir / "images";
+  reader_options.as_rgb = true;
+  CreateDirIfNotExists(reader_options.image_path);
+  // More images than fit into the queues, so that all threads would block.
+  for (int i = 0; i < 10; ++i) {
+    CreateTestBitmap().Write(reader_options.image_path /
+                             (std::to_string(i) + ".png"));
+  }
+  try {
+    auto controller = CreateFeatureExtractorController(
+        test_dir / "database.db", reader_options, extraction_options);
+    controller->Start();
+    controller->Wait();
+  } catch (const std::exception& e) {
+    return e.what();
+  }
+  return "";
+}
+
+TEST(CreateFeatureExtractorController, PropagatesSetupErrors) {
+  FeatureExtractionOptions options(FeatureExtractorType::ALIKED_N16ROT);
+  options.use_gpu = false;
+  options.aliked->n16rot_model_path = "missing_model.onnx";
+  EXPECT_THAT(ExtractionError(options),
+              testing::AnyOf(testing::HasSubstr("missing_model.onnx"),
+                             testing::HasSubstr("requires ONNX support")));
+}
+
+TEST(CreateFeatureExtractorController, PropagatesWorkerErrors) {
+  FeatureExtractionOptions options;
+  options.use_gpu = false;
+  options.num_threads = 2;
+  // The SIFT extractors throw, because they expect grayscale images.
+  EXPECT_THAT(ExtractionError(options), testing::HasSubstr("IsGrey"));
 }
 
 TEST(CreateFeatureImporterController, Nominal) {
