@@ -4,6 +4,7 @@
 
 #include "colmap/scene/database.h"
 #include "colmap/sensor/bitmap.h"
+#include "colmap/util/enum_utils.h"
 #include "colmap/util/hash_containers.h"
 
 #include <filesystem>
@@ -28,6 +29,27 @@ struct CameraGroupKeyHash {
 };
 
 }  // namespace internal
+
+// Defines how cameras are shared across images during reading:
+// - AUTO: Share cameras only when images have full EXIF metadata (Make, Model,
+//   FocalLength) and identical dimensions; otherwise create a camera per image.
+// - SINGLE: Use one camera for all images (requires identical dimensions).
+// - PER_FOLDER: Use one camera per sub-folder (requires identical dimensions
+//   within each sub-folder).
+// - PER_IMAGE: Create a separate camera for each image.
+// - PER_RESOLUTION: Share cameras for images with identical dimensions and
+//   matching EXIF camera tags (Make, Model, FocalLength); EXIF-less images are
+//   grouped by resolution and never merged with EXIF-tagged images.
+// - PER_FOLDER_AND_RESOLUTION: Same as PER_RESOLUTION, additionally splitting
+//   cameras per sub-folder.
+MAKE_ENUM_CLASS_OVERLOAD_STREAM(CameraMode,
+                                0,
+                                AUTO,
+                                SINGLE,
+                                PER_FOLDER,
+                                PER_IMAGE,
+                                PER_RESOLUTION,
+                                PER_FOLDER_AND_RESOLUTION);
 
 struct ImageReaderOptions {
   // Root path to folder which contains the images.
@@ -57,19 +79,9 @@ struct ImageReaderOptions {
   // will be extracted from EXIF, i.e. principal point and focal length.
   std::string camera_params;
 
-  // Whether to use the same camera for all images.
-  bool single_camera = false;
+  // How cameras are shared across images.
+  CameraMode camera_mode = CameraMode::AUTO;
 
-  // Whether to use the same camera for all images in the same sub-folder.
-  bool single_camera_per_folder = false;
-  // Whether to use the same camera for images with the same resolution and
-  // matching EXIF camera tags (Make, Model, FocalLength). Images without EXIF
-  // are grouped by (width, height) and never merged with images that have EXIF.
-  // When combined with `single_camera_per_folder`, cameras are also split per
-  // sub-folder.
-  bool single_camera_per_resolution = false;
-  // Whether to use a different camera for each image.
-  bool single_camera_per_image = false;
   // Whether to explicitly use an existing camera for all images. Note that in
   // this case the specified camera model and parameters are ignored.
   int existing_camera_id = kInvalidCameraId;
@@ -115,16 +127,7 @@ class ImageReader {
   static std::string StatusToString(Status status);
 
  private:
-  enum class GroupingMode {
-    AUTO,
-    SINGLE,
-    PER_FOLDER,
-    PER_RESOLUTION,
-    PER_IMAGE,
-    EXISTING_CAMERA,
-  };
-
-  GroupingMode GetGroupingMode() const;
+  bool HasExistingCamera() const;
   std::optional<internal::CameraGroupKey> ComputeCameraGroupKey(
       const std::string& image_folder, const Bitmap* bitmap) const;
   Camera CreateCameraFromBitmap(const Bitmap& bitmap) const;

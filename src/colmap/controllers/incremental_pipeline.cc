@@ -172,9 +172,6 @@ BundleAdjustmentOptions IncrementalPipelineOptions::LocalBundleAdjustment()
     options.ceres->solver_options.max_linear_solver_iterations = 100;
     options.ceres->solver_options.logging_type = ceres::LoggingType::SILENT;
     options.ceres->solver_options.num_threads = num_threads;
-#if CERES_VERSION_MAJOR < 2
-    options.ceres->solver_options.num_linear_solver_threads = num_threads;
-#endif  // CERES_VERSION_MAJOR
     options.ceres->min_num_residuals_for_cpu_multi_threading =
         ba_min_num_residuals_for_cpu_multi_threading;
     options.ceres->loss_function_scale = 1.0;
@@ -235,9 +232,6 @@ BundleAdjustmentOptions IncrementalPipelineOptions::GlobalBundleAdjustment()
           ceres::LoggingType::PER_MINIMIZER_ITERATION;
     }
     options.ceres->solver_options.num_threads = num_threads;
-#if CERES_VERSION_MAJOR < 2
-    options.ceres->solver_options.num_linear_solver_threads = num_threads;
-#endif  // CERES_VERSION_MAJOR
     options.ceres->min_num_residuals_for_cpu_multi_threading =
         ba_min_num_residuals_for_cpu_multi_threading;
     options.ceres->loss_function_type = CeresLossFunctionType::TRIVIAL;

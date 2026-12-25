@@ -68,4 +68,4 @@ movie``, if you are done creating the trajectory. The output directory then
 contains the individual frames of the video capture, which can be assembled to a
 movie using `FFMPEG <https://www.ffmpeg.org/>`_ with the following command::
 
-    ffmpeg -i frame%06d.png -r 30 -vf scale=1680:1050 movie.mp4
+    ffmpeg -framerate 30 -i frame%06d.png -c:v libx264 -pix_fmt yuv420p movie.mp4

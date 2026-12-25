@@ -5,7 +5,7 @@ set -e -x
 uname -a
 CURRDIR=$(pwd)
 
-export PATH="/usr/bin"
+export PATH="/usr/bin:/usr/sbin"
 
 # Install config manager and EPEL release
 yum install -y dnf-plugins-core epel-release
@@ -34,6 +34,14 @@ yum install -y \
     mesa-libGL-devel \
     mesa-libGLU-devel
 
+if [ "${BUILD_CUDA_ENABLED}" = "true" ] || [ "${BUILD_CUDA_ENABLED}" = "ON" ]; then
+    yum config-manager --add-repo \
+        https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
+    yum install -y \
+        cuda-minimal-build-12-9 \
+        libcurand-devel-12-9
+fi
+
 source scl_source enable gcc-toolset-12
 
 CUDA_HOME="/usr/local/cuda"
@@ -42,10 +50,8 @@ if [ ! -d "${CUDA_HOME}" ] && [ -d "${CUDA_HOME}-12.9" ]; then
 fi
 if [ -d "${CUDA_HOME}" ]; then
     export PATH="${CUDA_HOME}/bin:${PATH}"
-    if [ ! -f "/usr/local/bin/nvcc" ] && [ -f "${CUDA_HOME}/bin/nvcc" ]; then
-        ln -s "${CUDA_HOME}/bin/nvcc" /usr/local/bin/nvcc
-    fi
     echo "${CUDA_HOME}/lib64" > /etc/ld.so.conf.d/cuda.conf
+    ldconfig
 fi
 
 # ccache shipped by CentOS is too old so we download and cache it.

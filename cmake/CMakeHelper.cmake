@@ -1,13 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
-if(POLICY CMP0043)
-    cmake_policy(SET CMP0043 NEW)
-endif()
-
-if(POLICY CMP0054)
-    cmake_policy(SET CMP0054 NEW)
-endif()
-
 # Avoid warning about DOWNLOAD_EXTRACT_TIMESTAMP in CMake 3.24:
 if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24")
     cmake_policy(SET CMP0135 NEW)

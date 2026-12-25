@@ -152,6 +152,7 @@ def run_once(args: argparse.Namespace) -> MetricsByDatasetByCatByScene | None:
         "use_gpu": args.use_gpu,
         "uncalibrated": args.uncalibrated,
         "single_view_calibration": args.single_view_calibration,
+        "min_parallax_deg": args.min_parallax_deg,
     }
     if any(name.startswith("smerf-") for name in args.datasets):
         metadata["smerf_manifest_version"] = load_smerf_manifest()["version"]
