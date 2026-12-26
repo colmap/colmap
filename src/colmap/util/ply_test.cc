@@ -347,6 +347,27 @@ TEST(Ply, ReadHeaderWithTabsAndRepeatedSpaces) {
   ASSERT_EQ(mesh.faces.size(), 1);
 }
 
+TEST(Ply, RejectsInvalidHeaders) {
+  const auto path = CreateTestDir() / "invalid_header.ply";
+  constexpr const char* kProperties =
+      "property float x\nproperty float y\nproperty float z\n";
+  const auto ExpectRejected = [&](const char* declarations,
+                                  const char* end = "end_header\n") {
+    SCOPED_TRACE(declarations);
+    std::ofstream(path) << declarations << kProperties << end;
+    EXPECT_ANY_THROW(ReadPly(path));
+    EXPECT_ANY_THROW(ReadPlyMesh(path));
+  };
+
+  ExpectRejected("format ascii 1.0\nelement vertex 0\n");
+  ExpectRejected("not_ply\nformat ascii 1.0\nelement vertex 0\n");
+  ExpectRejected("ply\nelement vertex 0\n");
+  ExpectRejected("ply\nformat invalid 1.0\nelement vertex 0\n");
+  ExpectRejected("ply\nformat ascii 2.0\nelement vertex 0\n");
+  ExpectRejected("ply\nformat ascii 1.0\nelement vertex 0\n", "");
+  ExpectRejected("ply\nformat ascii 1.0\nformat ascii 1.0\nelement vertex 0\n");
+}
+
 TEST(Ply, ReadTextZeroVerticesIgnoresFollowingElements) {
   const auto test_file = CreateTestDir() / "empty.ply";
   std::ofstream file(test_file);

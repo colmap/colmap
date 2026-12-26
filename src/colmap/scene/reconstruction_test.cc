@@ -14,6 +14,7 @@
 #include "colmap/util/ply.h"
 #include "colmap/util/testing.h"
 
+#include <fstream>
 #include <sstream>
 
 #include <gmock/gmock.h>
@@ -1433,6 +1434,30 @@ INSTANTIATE_TEST_SUITE_P(AllSources,
                          testing::Values(ImportPLYSource::kVector,
                                          ImportPLYSource::kBinaryFile,
                                          ImportPLYSource::kTextFile));
+
+TEST(Reconstruction, ImportPLYRejectsElementBeforeFormat) {
+  Reconstruction reconstruction;
+  GenerateReconstruction(2, &reconstruction);
+  Track track;
+  track.AddElement(1, 0);
+  track.AddElement(2, 1);
+  const point3D_t point3D_id =
+      reconstruction.AddPoint3D(Eigen::Vector3d(1, 2, 3), track);
+
+  const auto path = CreateTestDir() / "element_before_format.ply";
+  std::ofstream file(path);
+  file << "ply\nelement vertex 0\nformat ascii 1.0\n"
+          "property float x\nproperty float y\n"
+          "property float z\nend_header\n";
+  file.close();
+  ASSERT_TRUE(file);
+
+  EXPECT_ANY_THROW(reconstruction.ImportPLY(path));
+  EXPECT_TRUE(reconstruction.ExistsPoint3D(point3D_id));
+  EXPECT_EQ(reconstruction.Image(1).Point2D(0).point3D_id, point3D_id);
+  EXPECT_EQ(reconstruction.Image(2).Point2D(1).point3D_id, point3D_id);
+  EXPECT_ANY_THROW(ReadPlyMesh(path));
+}
 
 TEST(Reconstruction, Point3DIds) {
   Reconstruction reconstruction;
