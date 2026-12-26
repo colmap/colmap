@@ -313,7 +313,7 @@ jobs:
   pypi-publish:
     name: Publish wheels to PyPI
     needs: [build, build-gated]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment:
       name: pypi
       # This URL is only for display in the GitHub UI
@@ -345,6 +345,8 @@ jobs:
     name: Build and deploy documentation
     needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7   # conf.py's get_git_revision() needs a git checkout
 
@@ -356,7 +358,8 @@ jobs:
             docs:
               - 'doc/**'
               - 'CHANGELOG.rst'
-              - 'python/**'   # pycolmap bindings feed the autodoc API pages
+              - 'python/**'
+              - 'src/pycolmap/**'   # pycolmap bindings feed the autodoc API pages
 
       - uses: actions/setup-python@v7
         with:

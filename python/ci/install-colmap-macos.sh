@@ -4,9 +4,6 @@
 set -x -e
 CURRDIR=$(pwd)
 
-# Fix `brew link` error.
-find /usr/local/bin -lname '*/Library/Frameworks/Python.framework/*' -delete
-
 brew uninstall cmake  # Workaround for CI failures.
 brew install git cmake ninja gfortran ccache libomp
 brew link --force libomp
@@ -15,7 +12,10 @@ ccache --zero-stats
 sudo xcode-select --reset
 
 # When building lapack-reference, vcpkg/cmake looks for gfortran.
-ln -sf $(which gfortran-14) "$(dirname $(which gfortran-14))/gfortran"
+if ! command -v gfortran >/dev/null 2>&1; then
+    gfortran_bin=$(compgen -c gfortran- | sort -V | tail -n 1)
+    ln -sf "$(command -v "$gfortran_bin")" "$(dirname "$(command -v "$gfortran_bin")")/gfortran"
+fi
 
 # Setup vcpkg
 VCPKG_COMMIT=$(sed -n 's/.*"baseline":[[:space:]]*"\([^"]*\)".*/\1/p' "${CURRDIR}/vcpkg-configuration.json" | head -n 1)
