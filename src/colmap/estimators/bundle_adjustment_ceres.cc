@@ -77,9 +77,6 @@ CeresBundleAdjustmentOptions::CeresBundleAdjustmentOptions() {
   // low-parallax problems.
   solver_options.max_trust_region_radius = 1e8;
   solver_options.num_threads = -1;
-#if CERES_VERSION_MAJOR < 2
-  solver_options.num_linear_solver_threads = -1;
-#endif  // CERES_VERSION_MAJOR
 }
 
 ceres::Solver::Options CeresBundleAdjustmentOptions::CreateSolverOptions(
@@ -177,16 +174,9 @@ ceres::Solver::Options CeresBundleAdjustmentOptions::CreateSolverOptions(
 
   if (problem.NumResiduals() < min_num_residuals_for_cpu_multi_threading) {
     custom_solver_options.num_threads = 1;
-#if CERES_VERSION_MAJOR < 2
-    custom_solver_options.num_linear_solver_threads = 1;
-#endif  // CERES_VERSION_MAJOR
   } else {
     custom_solver_options.num_threads =
         GetEffectiveNumThreads(custom_solver_options.num_threads);
-#if CERES_VERSION_MAJOR < 2
-    custom_solver_options.num_linear_solver_threads =
-        GetEffectiveNumThreads(custom_solver_options.num_linear_solver_threads);
-#endif  // CERES_VERSION_MAJOR
   }
 
   std::string solver_error;

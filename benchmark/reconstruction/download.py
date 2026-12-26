@@ -12,6 +12,7 @@ from pathlib import Path
 import py7zr
 import requests
 from evaluation import package_eth3d_undistorted
+from evaluation import smerf as smerf_dataset
 from evaluation.eth3d import check_no_old_eth3d_folder
 from evaluation.tartanair.tartanair_v2 import (
     MANIFEST_PATH,
@@ -288,6 +289,47 @@ def download_tartanair_v2(
         _extract_tar_safely(target, data_path)
 
 
+def download_smerf(data_path: Path, scenes: list[str] | None = None) -> None:
+    """Downloads the SMERF captures shared by the smerf-* variants."""
+    manifest = smerf_dataset.load_manifest()
+    all_captures = manifest["source"]["captures"]
+    selected_captures = (
+        [capture for capture in all_captures if capture in scenes]
+        if scenes
+        else list(all_captures)
+    )
+    if not selected_captures:
+        pycolmap.logging.warning("No SMERF scenes matched the filters")
+        return
+
+    data_path.mkdir(parents=True, exist_ok=True)
+    release = manifest["release"]
+    base_url = (
+        f"https://github.com/{release['repository']}/releases/download/"
+        f"{release['tag']}"
+    )
+    checksums = json.loads(smerf_dataset.CHECKSUMS_PATH.read_text())
+    for capture in selected_captures:
+        filename = smerf_dataset.archive_name(manifest, capture)
+        archive_path = data_path / filename
+        if (
+            (data_path / capture / "images").is_dir()
+            and (data_path / capture / "sparse" / "0").is_dir()
+            and not archive_path.exists()
+        ):
+            pycolmap.logging.info(f"Skipping extracted SMERF {capture}")
+            continue
+        expected = checksums.get(filename)
+        if expected is None:
+            raise RuntimeError(f"Missing release checksum for {filename}")
+        _download_verified_file(
+            f"{base_url}/{filename}", archive_path, expected
+        )
+        pycolmap.logging.info(f"Extracting SMERF {filename}")
+        _extract_tar_safely(archive_path, data_path)
+        archive_path.unlink()
+
+
 DOWNLOADERS = {
     "eth3d-undistorted": download_eth3d_undistorted,
     "eth3d-undistorted-legacy": download_eth3d_undistorted_legacy,
@@ -296,6 +338,7 @@ DOWNLOADERS = {
     "imc2024": download_imc2024,
     "imc2025": download_imc2025,
     "blended-mvs": download_blended_mvs,
+    "smerf": download_smerf,
     "tartanair-v2": download_tartanair_v2,
 }
 DEFAULT_DATASETS = [
@@ -332,7 +375,7 @@ def parse_args() -> argparse.Namespace:
         "--scenes",
         nargs="+",
         default=[],
-        help="TartanAir scenes to download; empty downloads all.",
+        help="TartanAir or SMERF scenes to download; empty downloads all.",
     )
     return parser.parse_args()
 
@@ -347,6 +390,8 @@ def main() -> None:
             download_tartanair_v2(
                 args.data_path / dataset, args.categories, args.scenes
             )
+        elif dataset == "smerf":
+            download_smerf(args.data_path / dataset, args.scenes)
         else:
             DOWNLOADERS[dataset](args.data_path / dataset)
 

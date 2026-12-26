@@ -110,7 +110,7 @@ class CachedWorkspace : public Workspace {
  private:
   class CachedImage {
    public:
-    CachedImage() {}
+    CachedImage() = default;
     inline size_t NumBytes() const { return num_bytes; }
     size_t num_bytes = 0;
     std::mutex mutex;

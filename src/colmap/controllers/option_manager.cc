@@ -284,11 +284,24 @@ void OptionManager::AddFeatureExtractionOptions() {
   AddDefaultOption("ImageReader.camera_model",
                    &image_reader->camera_model,
                    MakeCameraModelsHelpText());
-  AddDefaultOption("ImageReader.single_camera", &image_reader->single_camera);
-  AddDefaultOption("ImageReader.single_camera_per_folder",
-                   &image_reader->single_camera_per_folder);
-  AddDefaultOption("ImageReader.single_camera_per_image",
-                   &image_reader->single_camera_per_image);
+  AddDefaultEnumOption("ImageReader.camera_mode",
+                       &image_reader->camera_mode,
+                       CameraModeToString,
+                       CameraModeFromString,
+                       EnumHelpText(CameraModeStrings()));
+  // Deprecated CLI/INI aliases (not registered for Write()).
+  desc_->add_options()(
+      "ImageReader.single_camera",
+      config::value<bool>(&legacy_single_camera_)->default_value(false),
+      "Deprecated: use --ImageReader.camera_mode SINGLE")(
+      "ImageReader.single_camera_per_folder",
+      config::value<bool>(&legacy_single_camera_per_folder_)
+          ->default_value(false),
+      "Deprecated: use --ImageReader.camera_mode PER_FOLDER")(
+      "ImageReader.single_camera_per_image",
+      config::value<bool>(&legacy_single_camera_per_image_)
+          ->default_value(false),
+      "Deprecated: use --ImageReader.camera_mode PER_IMAGE");
   AddDefaultOption("ImageReader.existing_camera_id",
                    &image_reader->existing_camera_id);
   AddDefaultOption("ImageReader.camera_params", &image_reader->camera_params);
@@ -1342,6 +1355,10 @@ void OptionManager::AddRenderOptions() {
 }
 
 void OptionManager::Reset(bool reset_logging) {
+  legacy_single_camera_ = false;
+  legacy_single_camera_per_folder_ = false;
+  legacy_single_camera_per_image_ = false;
+  legacy_image_reader_options_valid_ = true;
   // BaseOptionManager::Reset() clears the shared set of added option groups.
   BaseOptionManager::Reset(reset_logging);
 }
@@ -1381,7 +1398,7 @@ bool OptionManager::Check() {
     return false;
   }
 
-  bool success = true;
+  bool success = legacy_image_reader_options_valid_;
 
   if (image_reader) success = success && image_reader->Check();
   if (single_view_calibration)
@@ -1417,14 +1434,20 @@ bool OptionManager::Check() {
 
 bool OptionManager::Read(const std::filesystem::path& path,
                          bool allow_unregistered) {
+  legacy_single_camera_ = false;
+  legacy_single_camera_per_folder_ = false;
+  legacy_single_camera_per_image_ = false;
+  legacy_image_reader_options_valid_ = true;
   if (!BaseOptionManager::Read(path, allow_unregistered)) {
     return false;
   }
+  ApplyLegacyImageReaderOptions();
   SetDefaultFlexGlueImagePath();
   return Check();
 }
 
 void OptionManager::PostParse() {
+  ApplyLegacyImageReaderOptions();
   if (!mapper_image_list_path_.empty()) {
     mapper->image_names = ReadTextFileLines(mapper_image_list_path_);
   }
@@ -1445,6 +1468,75 @@ void OptionManager::PostParse() {
     }
   }
   SetDefaultFlexGlueImagePath();
+}
+
+bool ResolveLegacyCameraModeFlags(
+    const BaseOptionManager& options,
+    const std::string& camera_mode_option,
+    const std::vector<LegacyCameraModeFlag>& legacy_flags,
+    CameraMode* camera_mode) {
+  const auto camera_mode_src = options.GetOptionSource(camera_mode_option);
+  auto max_src = camera_mode_src;
+  for (const auto& flag : legacy_flags) {
+    max_src = std::max(max_src, options.GetOptionSource(flag.name));
+  }
+  if (max_src == BaseOptionManager::OptionSource::DEFAULT) {
+    return true;
+  }
+
+  // Only inspect options from the highest-precedence source so CLI flags
+  // cleanly override a --project_path config file.
+  std::optional<CameraMode> legacy_mode;
+  for (const auto& flag : legacy_flags) {
+    if (options.GetOptionSource(flag.name) != max_src || !flag.value) {
+      continue;
+    }
+    LOG(WARNING) << "--" << flag.name << " is deprecated; use --"
+                 << camera_mode_option << " " << CameraModeToString(flag.mode)
+                 << " instead.";
+    if (legacy_mode.has_value()) {
+      LOG(ERROR) << "Cannot combine multiple deprecated single_camera* "
+                    "options; use --"
+                 << camera_mode_option << ".";
+      return false;
+    }
+    legacy_mode = flag.mode;
+  }
+
+  if (legacy_mode.has_value()) {
+    if (camera_mode_src == max_src && *camera_mode != *legacy_mode) {
+      LOG(ERROR) << "Conflicting --" << camera_mode_option << " ("
+                 << CameraModeToString(*camera_mode)
+                 << ") and deprecated single_camera* option ("
+                 << CameraModeToString(*legacy_mode) << ").";
+      return false;
+    }
+    *camera_mode = *legacy_mode;
+  } else if (camera_mode_src != max_src) {
+    // Only legacy single_camera* options were set at `max_src` and all are
+    // false (e.g. a legacy .ini across ReRead() or `--ImageReader.single_camera
+    // 0` overriding a config file).
+    *camera_mode = CameraMode::AUTO;
+  }
+  return true;
+}
+
+void OptionManager::ApplyLegacyImageReaderOptions() {
+  legacy_image_reader_options_valid_ = true;
+  if (!HasOptionGroup("feature_extraction") || !image_reader) {
+    return;
+  }
+  legacy_image_reader_options_valid_ = ResolveLegacyCameraModeFlags(
+      *this,
+      "ImageReader.camera_mode",
+      {{"ImageReader.single_camera", legacy_single_camera_, CameraMode::SINGLE},
+       {"ImageReader.single_camera_per_folder",
+        legacy_single_camera_per_folder_,
+        CameraMode::PER_FOLDER},
+       {"ImageReader.single_camera_per_image",
+        legacy_single_camera_per_image_,
+        CameraMode::PER_IMAGE}},
+      &image_reader->camera_mode);
 }
 
 void OptionManager::SetDefaultFlexGlueImagePath() {

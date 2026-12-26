@@ -406,5 +406,191 @@ TEST(OptionManager, WriteAfterResetOptions) {
   EXPECT_TRUE(ExistsFile(config_path));
 }
 
+TEST(OptionManager, ImageReaderCameraModeAndLegacyAliases) {
+  const auto test_dir = CreateTestDir();
+  const auto database_path = test_dir / "database.db";
+  const auto image_path = test_dir / "images";
+  CreateDirIfNotExists(image_path);
+
+  auto parse_args = [&](OptionManager& options,
+                        const std::vector<std::string>& extra_args) {
+    options.AddDatabaseOptions();
+    options.AddImageOptions();
+    options.AddFeatureExtractionOptions();
+    std::vector<std::string> args = {
+        "colmap",
+        "--database_path",
+        database_path.string(),
+        "--image_path",
+        image_path.string(),
+    };
+    args.insert(args.end(), extra_args.begin(), extra_args.end());
+    std::vector<char*> argv;
+    argv.reserve(args.size());
+    for (auto& arg : args) {
+      argv.push_back(const_cast<char*>(arg.c_str()));
+    }
+    return options.Parse(argv.size(), argv.data());
+  };
+
+  // Canonical enum option.
+  {
+    OptionManager options;
+    ASSERT_TRUE(parse_args(
+        options, {"--ImageReader.camera_mode", "PER_FOLDER_AND_RESOLUTION"}));
+    EXPECT_EQ(options.image_reader->camera_mode,
+              CameraMode::PER_FOLDER_AND_RESOLUTION);
+  }
+
+  // Deprecated CLI flags map to CameraMode.
+  for (const auto& [flag, expected_mode] :
+       std::vector<std::pair<std::string, CameraMode>>{
+           {"--ImageReader.single_camera", CameraMode::SINGLE},
+           {"--ImageReader.single_camera_per_folder", CameraMode::PER_FOLDER},
+           {"--ImageReader.single_camera_per_image", CameraMode::PER_IMAGE},
+       }) {
+    SCOPED_TRACE(flag);
+    OptionManager options;
+    ASSERT_TRUE(parse_args(options, {flag, "1"}));
+    EXPECT_EQ(options.image_reader->camera_mode, expected_mode);
+  }
+
+  // Conflicting deprecated flags or conflicting camera_mode fail.
+  {
+    OptionManager options;
+    EXPECT_FALSE(parse_args(options,
+                            {"--ImageReader.single_camera",
+                             "1",
+                             "--ImageReader.single_camera_per_folder",
+                             "1"}));
+  }
+  {
+    OptionManager options;
+    EXPECT_FALSE(parse_args(options,
+                            {"--ImageReader.camera_mode",
+                             "PER_RESOLUTION",
+                             "--ImageReader.single_camera",
+                             "1"}));
+  }
+  {
+    OptionManager options;
+    EXPECT_FALSE(parse_args(options,
+                            {"--ImageReader.camera_mode",
+                             "AUTO",
+                             "--ImageReader.single_camera",
+                             "1"}));
+  }
+
+  // Reset() clears failed legacy state for subsequent unrelated parses.
+  {
+    OptionManager options;
+    EXPECT_FALSE(parse_args(options,
+                            {"--ImageReader.single_camera",
+                             "1",
+                             "--ImageReader.single_camera_per_folder",
+                             "1"}));
+    options.Reset(/*reset_logging=*/false);
+    options.AddDatabaseOptions();
+    std::vector<std::string> db_args = {
+        "colmap", "--database_path", database_path.string()};
+    std::vector<char*> argv;
+    argv.reserve(db_args.size());
+    for (auto& arg : db_args) {
+      argv.push_back(const_cast<char*>(arg.c_str()));
+    }
+    EXPECT_TRUE(options.Parse(argv.size(), argv.data()));
+  }
+
+  // Legacy .ini file maps on Read() and Write() emits only camera_mode.
+  const auto legacy_ini = test_dir / "legacy.ini";
+  {
+    std::ofstream file(legacy_ini);
+    file << "database_path=" << database_path.string() << "\n"
+         << "image_path=" << image_path.string() << "\n"
+         << "[ImageReader]\n"
+         << "single_camera_per_folder=true\n";
+  }
+  OptionManager options_read;
+  options_read.AddDatabaseOptions();
+  options_read.AddImageOptions();
+  options_read.AddFeatureExtractionOptions();
+  ASSERT_TRUE(options_read.Read(legacy_ini));
+  EXPECT_EQ(options_read.image_reader->camera_mode, CameraMode::PER_FOLDER);
+
+  const auto saved_ini = test_dir / "saved.ini";
+  options_read.Write(saved_ini);
+  std::ifstream saved_file(saved_ini);
+  const std::string saved_contents((std::istreambuf_iterator<char>(saved_file)),
+                                   std::istreambuf_iterator<char>());
+  EXPECT_NE(saved_contents.find("camera_mode=PER_FOLDER"), std::string::npos);
+  EXPECT_EQ(saved_contents.find("single_camera"), std::string::npos);
+
+  // ReRead() switching between legacy .ini files (and back to all-false AUTO)
+  // must not leak or conflict with the previously loaded camera_mode.
+  const auto legacy_single_ini = test_dir / "legacy_single.ini";
+  {
+    std::ofstream file(legacy_single_ini);
+    file << "database_path=" << database_path.string() << "\n"
+         << "image_path=" << image_path.string() << "\n"
+         << "[ImageReader]\n"
+         << "single_camera=true\n";
+  }
+  const auto legacy_auto_ini = test_dir / "legacy_auto.ini";
+  {
+    std::ofstream file(legacy_auto_ini);
+    file << "database_path=" << database_path.string() << "\n"
+         << "image_path=" << image_path.string() << "\n"
+         << "[ImageReader]\n"
+         << "single_camera=false\n"
+         << "single_camera_per_folder=false\n"
+         << "single_camera_per_image=false\n";
+  }
+  ASSERT_TRUE(options_read.ReRead(legacy_single_ini, /*reset_logging=*/false));
+  EXPECT_EQ(options_read.image_reader->camera_mode, CameraMode::SINGLE);
+  ASSERT_TRUE(options_read.ReRead(legacy_ini, /*reset_logging=*/false));
+  EXPECT_EQ(options_read.image_reader->camera_mode, CameraMode::PER_FOLDER);
+  ASSERT_TRUE(options_read.ReRead(legacy_auto_ini, /*reset_logging=*/false));
+  EXPECT_EQ(options_read.image_reader->camera_mode, CameraMode::AUTO);
+
+  // CLI flags must cleanly override --project_path config files even when CLI
+  // and .ini use different (new vs. deprecated) flag names.
+  {
+    OptionManager options;
+    ASSERT_TRUE(parse_args(options,
+                           {"--project_path",
+                            saved_ini.string(),
+                            "--ImageReader.single_camera",
+                            "1"}));
+    EXPECT_EQ(options.image_reader->camera_mode, CameraMode::SINGLE);
+  }
+  {
+    OptionManager options;
+    ASSERT_TRUE(parse_args(options,
+                           {"--project_path",
+                            legacy_single_ini.string(),
+                            "--ImageReader.camera_mode",
+                            "PER_FOLDER"}));
+    EXPECT_EQ(options.image_reader->camera_mode, CameraMode::PER_FOLDER);
+  }
+  {
+    OptionManager options;
+    ASSERT_TRUE(parse_args(options,
+                           {"--project_path",
+                            legacy_single_ini.string(),
+                            "--ImageReader.single_camera_per_folder",
+                            "1"}));
+    EXPECT_EQ(options.image_reader->camera_mode, CameraMode::PER_FOLDER);
+  }
+  {
+    OptionManager options;
+    ASSERT_TRUE(parse_args(options,
+                           {"--project_path",
+                            saved_ini.string(),
+                            "--ImageReader.single_camera",
+                            "0"}));
+    EXPECT_EQ(options.image_reader->camera_mode, CameraMode::AUTO);
+  }
+}
+
 }  // namespace
 }  // namespace colmap

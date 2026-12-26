@@ -160,7 +160,7 @@ TEST(ImageReaderTest, SingleCamera) {
 
   ImageReaderOptions options;
   options.image_path = test_dir / "images";
-  options.single_camera = true;
+  options.camera_mode = CameraMode::SINGLE;
   CreateDirIfNotExists(options.image_path);
 
   // Create 3 test images with same dimensions
@@ -195,7 +195,7 @@ TEST(ImageReaderTest, SingleCameraDimensionError) {
 
   ImageReaderOptions options;
   options.image_path = test_dir / "images";
-  options.single_camera = true;
+  options.camera_mode = CameraMode::SINGLE;
   CreateDirIfNotExists(options.image_path);
 
   // Create images with different dimensions
@@ -230,7 +230,7 @@ TEST(ImageReaderTest, SingleCameraPerFolder) {
 
   ImageReaderOptions options;
   options.image_path = test_dir / "images";
-  options.single_camera_per_folder = true;
+  options.camera_mode = CameraMode::PER_FOLDER;
   CreateDirIfNotExists(options.image_path);
   CreateDirIfNotExists(options.image_path / "folder1");
   CreateDirIfNotExists(options.image_path / "folder2");
@@ -275,7 +275,7 @@ TEST(ImageReaderTest, SingleCameraPerImage) {
 
   ImageReaderOptions options;
   options.image_path = test_dir / "images";
-  options.single_camera_per_image = true;
+  options.camera_mode = CameraMode::PER_IMAGE;
   CreateDirIfNotExists(options.image_path);
 
   // Create 3 images with same dimensions
@@ -506,6 +506,579 @@ TEST(ImageReaderTest, MaskErrorInvalid) {
   const auto status =
       image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
   EXPECT_EQ(status, ImageReader::Status::MASK_ERROR);
+}
+
+TEST(ImageReaderTest, SingleCameraPerFolderNested) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const auto test_dir = CreateTestDir();
+
+  ImageReaderOptions options;
+  options.image_path = test_dir / "images";
+  options.camera_mode = CameraMode::PER_FOLDER;
+  CreateDirIfNotExists(options.image_path / "orbit" / "detail",
+                       /*recursive=*/true);
+
+  // Sorted order visits orbit/a.png, orbit/detail/m.png, orbit/z.png.
+  Bitmap parent_bitmap(80, 60, /*as_rgb=*/true);
+  Bitmap child_bitmap(120, 90, /*as_rgb=*/true);
+  parent_bitmap.Write(options.image_path / "orbit" / "a.png");
+  child_bitmap.Write(options.image_path / "orbit" / "detail" / "m.png");
+  parent_bitmap.Write(options.image_path / "orbit" / "z.png");
+  child_bitmap.Write(options.image_path / "orbit" / "zz_bad_dim.png");
+
+  ImageReader image_reader(options, database.get());
+  ASSERT_EQ(image_reader.NumImages(), 4);
+
+  Rig rig;
+  Camera camera;
+  Image image;
+  PosePrior pose_prior;
+  Bitmap bitmap;
+  Bitmap mask;
+  FlatHashMap<std::string, camera_t> cam_by_name;
+
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_EQ(
+        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ImageReader::Status::SUCCESS);
+    cam_by_name[image.Name()] = camera.camera_id;
+  }
+  EXPECT_EQ(database->NumCameras(), 2);
+  EXPECT_EQ(cam_by_name["orbit/a.png"], cam_by_name["orbit/z.png"]);
+  EXPECT_NE(cam_by_name["orbit/a.png"], cam_by_name["orbit/detail/m.png"]);
+
+  // A parent-folder image with mismatched dimensions must fail even after
+  // visiting a nested folder with those dimensions.
+  EXPECT_EQ(
+      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+      ImageReader::Status::CAMERA_SINGLE_DIM_ERROR);
+}
+
+TEST(ImageReaderTest, ExistingCameraIdAfterReprocessingExistingImage) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const auto test_dir = CreateTestDir();
+
+  const auto image_path = test_dir / "images";
+  CreateDirIfNotExists(image_path);
+
+  Bitmap test_bitmap(10, 20, /*as_rgb=*/true);
+  test_bitmap.Write(image_path / "b.png");
+  test_bitmap.Write(image_path / "c.png");
+
+  const camera_t cam1_id = database->WriteCamera(Camera::CreateFromModelName(
+      kInvalidCameraId, "SIMPLE_RADIAL", /*focal_length=*/50.0, 10, 20));
+  const camera_t cam2_id = database->WriteCamera(Camera::CreateFromModelName(
+      kInvalidCameraId, "SIMPLE_RADIAL", /*focal_length=*/30.0, 10, 20));
+
+  // b.png exists in the database with cam2_id, but has no features yet.
+  Image image_b;
+  image_b.SetName("b.png");
+  image_b.SetCameraId(cam2_id);
+  database->WriteImage(image_b);
+
+  ImageReaderOptions options;
+  options.image_path = image_path;
+  options.image_names = {"b.png", "c.png"};
+  options.existing_camera_id = cam1_id;
+
+  ImageReader image_reader(options, database.get());
+  Rig rig;
+  Camera camera;
+  Image image;
+  PosePrior pose_prior;
+  Bitmap bitmap;
+  Bitmap mask;
+
+  // b.png keeps its existing camera.
+  ASSERT_EQ(
+      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+      ImageReader::Status::SUCCESS);
+  EXPECT_EQ(image.Name(), "b.png");
+  EXPECT_EQ(camera.camera_id, cam2_id);
+
+  // c.png is new and must use existing_camera_id (cam1_id), not cam2_id.
+  ASSERT_EQ(
+      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+      ImageReader::Status::SUCCESS);
+  EXPECT_EQ(image.Name(), "c.png");
+  EXPECT_EQ(camera.camera_id, cam1_id);
+  EXPECT_EQ(image.CameraId(), cam1_id);
+  EXPECT_EQ(database->NumCameras(), 2);
+}
+
+TEST(ImageReaderTest, ExistingCameraIdDimensionError) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const auto test_dir = CreateTestDir();
+
+  const camera_t existing_camera_id =
+      database->WriteCamera(Camera::CreateFromModelName(
+          kInvalidCameraId, "SIMPLE_RADIAL", /*focal_length=*/10.0, 10, 20));
+
+  ImageReaderOptions options;
+  options.image_path = test_dir / "images";
+  options.existing_camera_id = existing_camera_id;
+  CreateDirIfNotExists(options.image_path);
+
+  Bitmap wrong_size(30, 40, /*as_rgb=*/true);
+  wrong_size.Write(options.image_path / "0.png");
+
+  ImageReader image_reader(options, database.get());
+  Rig rig;
+  Camera camera;
+  Image image;
+  PosePrior pose_prior;
+  Bitmap bitmap;
+  Bitmap mask;
+  EXPECT_EQ(
+      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+      ImageReader::Status::CAMERA_SINGLE_DIM_ERROR);
+}
+
+TEST(ImageReaderTest, ResumePopulatesCameraGroup) {
+  enum class Mode { kSingle, kPerFolder, kAutoExif };
+  for (const Mode mode : {Mode::kSingle, Mode::kPerFolder, Mode::kAutoExif}) {
+    SCOPED_TRACE(static_cast<int>(mode));
+    auto database = Database::Open(kInMemorySqliteDatabasePath);
+    const auto test_dir =
+        CreateTestDir() / ("mode_" + std::to_string(static_cast<int>(mode)));
+
+    ImageReaderOptions options;
+    options.image_path = test_dir / "images";
+    if (mode == Mode::kSingle) {
+      options.camera_mode = CameraMode::SINGLE;
+    } else if (mode == Mode::kPerFolder) {
+      options.camera_mode = CameraMode::PER_FOLDER;
+    }
+    const auto folder = (mode == Mode::kPerFolder)
+                            ? (options.image_path / "cam0")
+                            : options.image_path;
+    CreateDirIfNotExists(folder, /*recursive=*/true);
+
+    Bitmap src(16, 12, /*as_rgb=*/true);
+    if (mode == Mode::kAutoExif) {
+      src.SetMetaData("Make", "Canon");
+      src.SetMetaData("Model", "EOS 5D");
+      const int focal_35mm = 35;
+      src.SetMetaData("Exif:FocalLengthIn35mmFilm", "int", &focal_35mm);
+    }
+    const std::string ext = (mode == Mode::kAutoExif) ? ".jpg" : ".png";
+    ASSERT_TRUE(src.Write(folder / ("0" + ext)));
+
+    camera_t initial_camera_id = kInvalidCameraId;
+    {
+      ImageReader reader(options, database.get());
+      Rig rig;
+      Camera camera;
+      Image image;
+      PosePrior pose_prior;
+      Bitmap bitmap;
+      Bitmap mask;
+      ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+                ImageReader::Status::SUCCESS);
+      initial_camera_id = camera.camera_id;
+      const image_t image_id = database->WriteImage(image);
+      database->WriteKeypoints(image_id, FeatureKeypoints(1));
+      database->WriteDescriptors(
+          image_id,
+          FeatureDescriptors(FeatureExtractorType::SIFT,
+                             FeatureDescriptorsData::Zero(1, 128)));
+    }
+
+    ASSERT_TRUE(src.Write(folder / ("1" + ext)));
+    {
+      ImageReader reader(options, database.get());
+      Rig rig;
+      Camera camera;
+      Image image;
+      PosePrior pose_prior;
+      Bitmap bitmap;
+      Bitmap mask;
+      ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+                ImageReader::Status::IMAGE_EXISTS);
+      ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+                ImageReader::Status::SUCCESS);
+      EXPECT_EQ(camera.camera_id, initial_camera_id);
+    }
+    EXPECT_EQ(database->NumCameras(), 1);
+  }
+}
+
+TEST(ImageReaderTest, ReprocessingGroupDimensionConflict) {
+  for (const bool per_folder : {false, true}) {
+    SCOPED_TRACE(per_folder);
+    auto database = Database::Open(kInMemorySqliteDatabasePath);
+    const auto test_dir =
+        CreateTestDir() / (per_folder ? "per_folder" : "single");
+
+    ImageReaderOptions options;
+    options.image_path = test_dir / "images";
+    options.camera_mode =
+        per_folder ? CameraMode::PER_FOLDER : CameraMode::SINGLE;
+    const auto folder =
+        per_folder ? (options.image_path / "cam0") : options.image_path;
+    const std::string prefix = per_folder ? "cam0/" : "";
+    CreateDirIfNotExists(folder, /*recursive=*/true);
+
+    // 0.png establishes the group camera with dimensions 16x12.
+    Bitmap bitmap_a(16, 12, /*as_rgb=*/true);
+    ASSERT_TRUE(bitmap_a.Write(folder / "0.png"));
+
+    // 1.png already exists in the DB (without features) with a different
+    // camera of dimensions 24x18.
+    Bitmap bitmap_b(24, 18, /*as_rgb=*/true);
+    ASSERT_TRUE(bitmap_b.Write(folder / "1.png"));
+    const camera_t cam_b_id = database->WriteCamera(Camera::CreateFromModelName(
+        kInvalidCameraId, "SIMPLE_RADIAL", /*focal_length=*/30.0, 24, 18));
+    Image image_b;
+    image_b.SetName(prefix + "1.png");
+    image_b.SetCameraId(cam_b_id);
+    database->WriteImage(image_b);
+
+    ImageReader reader(options, database.get());
+    Rig rig;
+    Camera camera;
+    Image image;
+    PosePrior pose_prior;
+    Bitmap bitmap;
+    Bitmap mask;
+    ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+              ImageReader::Status::SUCCESS);
+    EXPECT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+              ImageReader::Status::CAMERA_SINGLE_DIM_ERROR);
+  }
+}
+
+TEST(ImageReaderTest, SingleCameraPerResolution) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const auto test_dir = CreateTestDir();
+
+  ImageReaderOptions options;
+  options.image_path = test_dir / "images";
+  options.camera_mode = CameraMode::PER_RESOLUTION;
+  CreateDirIfNotExists(options.image_path);
+
+  // Interleaved EXIF-less resolutions so reuse cannot depend on adjacent order.
+  Bitmap bitmap_a(10, 20, /*as_rgb=*/true);
+  Bitmap bitmap_b(30, 40, /*as_rgb=*/true);
+  bitmap_a.Write(options.image_path / "0.png");
+  bitmap_b.Write(options.image_path / "1.png");
+  bitmap_a.Write(options.image_path / "2.png");
+  bitmap_b.Write(options.image_path / "3.png");
+
+  ImageReader image_reader(options, database.get());
+  ASSERT_EQ(image_reader.NumImages(), 4);
+
+  Rig rig;
+  Camera camera;
+  Image image;
+  PosePrior pose_prior;
+  Bitmap bitmap;
+  Bitmap mask;
+  FlatHashMap<std::string, std::pair<camera_t, rig_t>> seen;
+  for (int i = 0; i < 4; ++i) {
+    ASSERT_EQ(
+        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ImageReader::Status::SUCCESS);
+    seen[image.Name()] = {camera.camera_id, rig.RigId()};
+  }
+
+  EXPECT_EQ(database->NumCameras(), 2);
+  EXPECT_EQ(database->NumRigs(), 2);
+  EXPECT_EQ(seen["0.png"], seen["2.png"]);
+  EXPECT_EQ(seen["1.png"], seen["3.png"]);
+  EXPECT_NE(seen["0.png"].first, seen["1.png"].first);
+}
+
+TEST(ImageReaderTest, SingleCameraPerResolutionRespectsExif) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const auto test_dir = CreateTestDir();
+
+  ImageReaderOptions options;
+  options.image_path = test_dir / "images";
+  options.camera_mode = CameraMode::PER_RESOLUTION;
+  CreateDirIfNotExists(options.image_path);
+
+  // All images share the exact same resolution (20x16), but differ in EXIF:
+  // - 0.png, 1.png: no EXIF -> grouped together
+  // - 2.jpg, 3.jpg: full EXIF (Canon EOS 5D, 35mm in 35mm equiv; 3.jpg also
+  //   sets a physical FocalLength) -> grouped together (matching AUTO), never
+  //   merged with EXIF-less images
+  // - 4.jpg: full EXIF (Canon EOS 5D, 85mm) -> separate camera
+  // - 5.jpg, 6.jpg: partial EXIF (Make/Model missing, 50mm) -> grouped together
+  // - 7.jpg, 8.jpg: partial EXIF (Canon EOS 5D, focal missing) -> grouped
+  //   together, separate from EXIF-less
+  Bitmap no_exif(20, 16, /*as_rgb=*/true);
+  ASSERT_TRUE(no_exif.Write(options.image_path / "0.png"));
+  ASSERT_TRUE(no_exif.Write(options.image_path / "1.png"));
+
+  Bitmap exif_35mm(20, 16, /*as_rgb=*/true);
+  exif_35mm.SetMetaData("Make", "Canon");
+  exif_35mm.SetMetaData("Model", "EOS 5D");
+  const int focal_35 = 35;
+  exif_35mm.SetMetaData("Exif:FocalLengthIn35mmFilm", "int", &focal_35);
+  ASSERT_TRUE(exif_35mm.Write(options.image_path / "2.jpg"));
+  const float phys_focal_22 = 22.f;
+  exif_35mm.SetMetaData("Exif:FocalLength", "float", &phys_focal_22);
+  ASSERT_TRUE(exif_35mm.Write(options.image_path / "3.jpg"));
+
+  Bitmap exif_85mm(20, 16, /*as_rgb=*/true);
+  exif_85mm.SetMetaData("Make", "Canon");
+  exif_85mm.SetMetaData("Model", "EOS 5D");
+  const int focal_85 = 85;
+  exif_85mm.SetMetaData("Exif:FocalLengthIn35mmFilm", "int", &focal_85);
+  ASSERT_TRUE(exif_85mm.Write(options.image_path / "4.jpg"));
+
+  Bitmap focal_only(20, 16, /*as_rgb=*/true);
+  const int focal_50 = 50;
+  focal_only.SetMetaData("Exif:FocalLengthIn35mmFilm", "int", &focal_50);
+  ASSERT_TRUE(focal_only.Write(options.image_path / "5.jpg"));
+  ASSERT_TRUE(focal_only.Write(options.image_path / "6.jpg"));
+
+  Bitmap make_model_only(20, 16, /*as_rgb=*/true);
+  make_model_only.SetMetaData("Make", "Canon");
+  make_model_only.SetMetaData("Model", "EOS 5D");
+  ASSERT_TRUE(make_model_only.Write(options.image_path / "7.jpg"));
+  ASSERT_TRUE(make_model_only.Write(options.image_path / "8.jpg"));
+
+  ImageReader image_reader(options, database.get());
+  ASSERT_EQ(image_reader.NumImages(), 9);
+
+  Rig rig;
+  Camera camera;
+  Image image;
+  PosePrior pose_prior;
+  Bitmap bitmap;
+  Bitmap mask;
+  FlatHashMap<std::string, camera_t> cam_by_name;
+  for (int i = 0; i < 9; ++i) {
+    ASSERT_EQ(
+        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ImageReader::Status::SUCCESS);
+    cam_by_name[image.Name()] = camera.camera_id;
+  }
+
+  EXPECT_EQ(database->NumCameras(), 5);
+  EXPECT_EQ(cam_by_name["0.png"], cam_by_name["1.png"]);
+  EXPECT_EQ(cam_by_name["2.jpg"], cam_by_name["3.jpg"]);
+  EXPECT_EQ(cam_by_name["5.jpg"], cam_by_name["6.jpg"]);
+  EXPECT_EQ(cam_by_name["7.jpg"], cam_by_name["8.jpg"]);
+  const FlatHashSet<camera_t> distinct_cams = {cam_by_name["0.png"],
+                                               cam_by_name["2.jpg"],
+                                               cam_by_name["4.jpg"],
+                                               cam_by_name["5.jpg"],
+                                               cam_by_name["7.jpg"]};
+  EXPECT_EQ(distinct_cams.size(), 5);
+}
+
+TEST(ImageReaderTest, SingleCameraPerFolderAndResolution) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const auto test_dir = CreateTestDir();
+
+  ImageReaderOptions options;
+  options.image_path = test_dir / "images";
+  options.camera_mode = CameraMode::PER_FOLDER_AND_RESOLUTION;
+  CreateDirIfNotExists(options.image_path / "folder1", /*recursive=*/true);
+  CreateDirIfNotExists(options.image_path / "folder2", /*recursive=*/true);
+
+  Bitmap bitmap_a(10, 20, /*as_rgb=*/true);
+  Bitmap bitmap_b(30, 40, /*as_rgb=*/true);
+  bitmap_a.Write(options.image_path / "folder1" / "0.png");
+  bitmap_b.Write(options.image_path / "folder1" / "1.png");
+  bitmap_a.Write(options.image_path / "folder1" / "2.png");
+  bitmap_a.Write(options.image_path / "folder2" / "0.png");
+  bitmap_a.Write(options.image_path / "folder2" / "1.png");
+
+  ImageReader image_reader(options, database.get());
+  ASSERT_EQ(image_reader.NumImages(), 5);
+
+  Rig rig;
+  Camera camera;
+  Image image;
+  PosePrior pose_prior;
+  Bitmap bitmap;
+  Bitmap mask;
+  FlatHashMap<std::string, camera_t> cam_by_name;
+  for (int i = 0; i < 5; ++i) {
+    ASSERT_EQ(
+        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ImageReader::Status::SUCCESS);
+    cam_by_name[image.Name()] = camera.camera_id;
+  }
+
+  // folder1 has 2 resolutions, folder2 has 1 resolution -> 3 cameras total.
+  EXPECT_EQ(database->NumCameras(), 3);
+  EXPECT_EQ(cam_by_name["folder1/0.png"], cam_by_name["folder1/2.png"]);
+  EXPECT_NE(cam_by_name["folder1/0.png"], cam_by_name["folder1/1.png"]);
+  EXPECT_EQ(cam_by_name["folder2/0.png"], cam_by_name["folder2/1.png"]);
+  EXPECT_NE(cam_by_name["folder1/0.png"], cam_by_name["folder2/0.png"]);
+}
+
+TEST(ImageReaderTest, SingleCameraPerResolutionResumeMixedExif) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const auto test_dir = CreateTestDir();
+
+  ImageReaderOptions options;
+  options.image_path = test_dir / "images";
+  options.camera_mode = CameraMode::PER_RESOLUTION;
+  CreateDirIfNotExists(options.image_path);
+
+  Bitmap no_exif(16, 12, /*as_rgb=*/true);
+  Bitmap with_exif(16, 12, /*as_rgb=*/true);
+  with_exif.SetMetaData("Make", "Canon");
+  with_exif.SetMetaData("Model", "EOS 5D");
+  const int focal_35 = 35;
+  with_exif.SetMetaData("Exif:FocalLengthIn35mmFilm", "int", &focal_35);
+
+  ASSERT_TRUE(no_exif.Write(options.image_path / "0_no_exif.png"));
+  ASSERT_TRUE(with_exif.Write(options.image_path / "1_exif.jpg"));
+
+  // Pass 1: extract both and write keypoints/descriptors.
+  FlatHashMap<std::string, camera_t> pass1_cams;
+  {
+    ImageReader reader(options, database.get());
+    Rig rig;
+    Camera camera;
+    Image image;
+    PosePrior pose_prior;
+    Bitmap bitmap;
+    Bitmap mask;
+    for (int i = 0; i < 2; ++i) {
+      ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+                ImageReader::Status::SUCCESS);
+      pass1_cams[image.Name()] = camera.camera_id;
+      const image_t image_id = database->WriteImage(image);
+      database->WriteKeypoints(image_id, FeatureKeypoints(1));
+      database->WriteDescriptors(
+          image_id,
+          FeatureDescriptors(FeatureExtractorType::SIFT,
+                             FeatureDescriptorsData::Zero(1, 128)));
+    }
+  }
+  ASSERT_EQ(database->NumCameras(), 2);
+  ASSERT_NE(pass1_cams["0_no_exif.png"], pass1_cams["1_exif.jpg"]);
+
+  // Pass 2: add another EXIF-less and EXIF image at the same resolution.
+  ASSERT_TRUE(no_exif.Write(options.image_path / "2_no_exif.png"));
+  ASSERT_TRUE(with_exif.Write(options.image_path / "3_exif.jpg"));
+  {
+    ImageReader reader(options, database.get());
+    Rig rig;
+    Camera camera;
+    Image image;
+    PosePrior pose_prior;
+    Bitmap bitmap;
+    Bitmap mask;
+    ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+              ImageReader::Status::IMAGE_EXISTS);
+    ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+              ImageReader::Status::IMAGE_EXISTS);
+    ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+              ImageReader::Status::SUCCESS);
+    EXPECT_EQ(image.Name(), "2_no_exif.png");
+    EXPECT_EQ(camera.camera_id, pass1_cams["0_no_exif.png"]);
+    ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+              ImageReader::Status::SUCCESS);
+    EXPECT_EQ(image.Name(), "3_exif.jpg");
+    EXPECT_EQ(camera.camera_id, pass1_cams["1_exif.jpg"]);
+  }
+  EXPECT_EQ(database->NumCameras(), 2);
+}
+
+TEST(ImageReaderTest, ExistingCameraIdCheckModeCombinations) {
+  ImageReaderOptions options;
+  options.existing_camera_id = 1;
+
+  options.camera_mode = CameraMode::AUTO;
+  EXPECT_TRUE(options.Check());
+
+  options.camera_mode = CameraMode::SINGLE;
+  EXPECT_TRUE(options.Check());
+
+  options.camera_mode = CameraMode::PER_FOLDER;
+  EXPECT_FALSE(options.Check());
+
+  options.camera_mode = CameraMode::PER_IMAGE;
+  EXPECT_FALSE(options.Check());
+
+  options.camera_mode = CameraMode::PER_RESOLUTION;
+  EXPECT_FALSE(options.Check());
+
+  options.camera_mode = CameraMode::PER_FOLDER_AND_RESOLUTION;
+  EXPECT_FALSE(options.Check());
+}
+
+TEST(ImageReaderTest, AutoModeExifGrouping) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const auto test_dir = CreateTestDir();
+
+  ImageReaderOptions options;
+  options.image_path = test_dir / "images";
+  CreateDirIfNotExists(options.image_path);
+
+  // Partial EXIF (Make+Model without focal, or focal without Make/Model) must
+  // stay per-image in AUTO mode.
+  Bitmap make_model_only(20, 16, /*as_rgb=*/true);
+  make_model_only.SetMetaData("Make", "Canon");
+  make_model_only.SetMetaData("Model", "EOS 5D");
+  ASSERT_TRUE(make_model_only.Write(options.image_path / "0_mm_a.jpg"));
+  ASSERT_TRUE(make_model_only.Write(options.image_path / "1_mm_b.jpg"));
+
+  Bitmap focal_only(20, 16, /*as_rgb=*/true);
+  const float focal_50 = 50.f;
+  focal_only.SetMetaData("Exif:FocalLength", "float", &focal_50);
+  ASSERT_TRUE(focal_only.Write(options.image_path / "2_f_a.jpg"));
+  ASSERT_TRUE(focal_only.Write(options.image_path / "3_f_b.jpg"));
+
+  // Full EXIF with physical Exif:FocalLength only groups together.
+  Bitmap phys_focal(20, 16, /*as_rgb=*/true);
+  phys_focal.SetMetaData("Make", "Canon");
+  phys_focal.SetMetaData("Model", "EOS 5D");
+  const float focal_24 = 24.f;
+  phys_focal.SetMetaData("Exif:FocalLength", "float", &focal_24);
+  ASSERT_TRUE(phys_focal.Write(options.image_path / "4_phys_a.jpg"));
+  ASSERT_TRUE(phys_focal.Write(options.image_path / "5_phys_b.jpg"));
+
+  // Full EXIF with identical FocalLengthIn35mmFilm groups together even if
+  // physical Exif:FocalLength differs/is absent (matches ExifCameraModel()).
+  Bitmap f35_a(20, 16, /*as_rgb=*/true);
+  f35_a.SetMetaData("Make", "Canon");
+  f35_a.SetMetaData("Model", "EOS 5D");
+  const int focal_35 = 35;
+  f35_a.SetMetaData("Exif:FocalLengthIn35mmFilm", "int", &focal_35);
+  ASSERT_TRUE(f35_a.Write(options.image_path / "6_f35_a.jpg"));
+
+  Bitmap f35_b(20, 16, /*as_rgb=*/true);
+  f35_b.SetMetaData("Make", "Canon");
+  f35_b.SetMetaData("Model", "EOS 5D");
+  f35_b.SetMetaData("Exif:FocalLengthIn35mmFilm", "int", &focal_35);
+  const float focal_22 = 22.f;
+  f35_b.SetMetaData("Exif:FocalLength", "float", &focal_22);
+  ASSERT_TRUE(f35_b.Write(options.image_path / "7_f35_b.jpg"));
+
+  ImageReader image_reader(options, database.get());
+  ASSERT_EQ(image_reader.NumImages(), 8);
+
+  Rig rig;
+  Camera camera;
+  Image image;
+  PosePrior pose_prior;
+  Bitmap bitmap;
+  Bitmap mask;
+  FlatHashMap<std::string, camera_t> cam_by_name;
+  for (int i = 0; i < 8; ++i) {
+    ASSERT_EQ(
+        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ImageReader::Status::SUCCESS);
+    cam_by_name[image.Name()] = camera.camera_id;
+  }
+
+  // 4 partial-EXIF images (4 cams) + 1 phys-focal cam + 1 f35 cam = 6 cameras.
+  EXPECT_EQ(database->NumCameras(), 6);
+  EXPECT_NE(cam_by_name["0_mm_a.jpg"], cam_by_name["1_mm_b.jpg"]);
+  EXPECT_NE(cam_by_name["2_f_a.jpg"], cam_by_name["3_f_b.jpg"]);
+  EXPECT_EQ(cam_by_name["4_phys_a.jpg"], cam_by_name["5_phys_b.jpg"]);
+  EXPECT_EQ(cam_by_name["6_f35_a.jpg"], cam_by_name["7_f35_b.jpg"]);
+  EXPECT_NE(cam_by_name["4_phys_a.jpg"], cam_by_name["6_f35_a.jpg"]);
 }
 
 }  // namespace

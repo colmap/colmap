@@ -42,7 +42,7 @@ class COLMAPUndistorter : public BaseController {
                     const std::filesystem::path& image_path,
                     const std::filesystem::path& output_path);
 
-  void Run();
+  void Run() override;
 
  private:
   bool Undistort(image_t image_id) const;
@@ -76,7 +76,7 @@ class PMVSUndistorter : public BaseController {
                   const std::filesystem::path& image_path,
                   const std::filesystem::path& output_path);
 
-  void Run();
+  void Run() override;
 
  private:
   bool Undistort(size_t reg_image_idx) const;
@@ -113,7 +113,7 @@ class CMPMVSUndistorter : public BaseController {
                     const std::filesystem::path& image_path,
                     const std::filesystem::path& output_path);
 
-  void Run();
+  void Run() override;
 
  private:
   bool Undistort(size_t reg_image_idx) const;
@@ -152,7 +152,7 @@ class StandaloneImageUndistorter : public BaseController {
                              const std::filesystem::path& image_path,
                              const std::filesystem::path& output_path);
 
-  void Run();
+  void Run() override;
 
  private:
   bool Undistort(size_t image_idx) const;
@@ -185,7 +185,7 @@ class StereoImageRectifier : public BaseController {
                        const std::filesystem::path& image_path,
                        const std::filesystem::path& output_path);
 
-  void Run();
+  void Run() override;
 
  private:
   void Rectify(image_t image_id1, image_t image_id2) const;

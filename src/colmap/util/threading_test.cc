@@ -55,7 +55,7 @@ TEST(Thread, Wait) {
     Barrier startBarrier;
     Barrier endBarrier;
 
-    void Run() {
+    void Run() override {
       startBarrier.Wait();
       endBarrier.Wait();
     }
@@ -183,7 +183,7 @@ TEST(Thread, Pause) {
     Barrier resumedBarrier;
     Barrier endBarrier;
 
-    void Run() {
+    void Run() override {
       startBarrier.Wait();
       pauseBarrier.Wait();
       pausedBarrier.Wait();
@@ -250,7 +250,7 @@ TEST(Thread, PauseStop) {
     Barrier stoppedBarrier;
     Barrier endBarrier;
 
-    void Run() {
+    void Run() override {
       startBarrier.Wait();
       pauseBarrier.Wait();
       pausedBarrier.Wait();
@@ -328,7 +328,7 @@ TEST(Thread, Restart) {
     Barrier startBarrier;
     Barrier endBarrier;
 
-    void Run() {
+    void Run() override {
       startBarrier.Wait();
       endBarrier.Wait();
     }
@@ -368,7 +368,7 @@ TEST(Thread, ValidSetup) {
     Barrier signalBarrier;
     Barrier endBarrier;
 
-    void Run() {
+    void Run() override {
       startBarrier.Wait();
       SignalValidSetup();
       signalBarrier.Wait();
@@ -411,7 +411,7 @@ TEST(Thread, InvalidSetup) {
     Barrier signalBarrier;
     Barrier endBarrier;
 
-    void Run() {
+    void Run() override {
       startBarrier.Wait();
       SignalInvalidSetup();
       signalBarrier.Wait();
@@ -461,7 +461,7 @@ TEST(Thread, Callback) {
     }
 
    private:
-    void Run() {
+    void Run() override {
       Callback(CALLBACK1);
       Callback(CALLBACK2);
     }
@@ -517,7 +517,7 @@ TEST(Thread, DefaultCallback) {
     Barrier signalBarrier;
     Barrier endBarrier;
 
-    void Run() {
+    void Run() override {
       startBarrier.Wait();
       endBarrier.Wait();
     }
@@ -547,7 +547,7 @@ TEST(Thread, DefaultCallback) {
 }
 
 TEST(ThreadPool, NoArgNoReturn) {
-  std::function<void(void)> Func = []() {
+  std::function<void()> Func = []() {
     std::this_thread::sleep_for(std::chrono::microseconds(1));
   };
 
@@ -583,7 +583,7 @@ TEST(ThreadPool, ArgNoReturn) {
 }
 
 TEST(ThreadPool, NoArgReturn) {
-  std::function<int(void)> Func = []() { return 0; };
+  std::function<int()> Func = []() { return 0; };
 
   ThreadPool pool(4);
   std::vector<std::shared_future<int>> futures;
