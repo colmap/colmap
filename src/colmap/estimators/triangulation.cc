@@ -138,22 +138,24 @@ bool EstimateTriangulation(const EstimateTriangulationOptions& options,
   options.Check();
 
   std::vector<TriangulationEstimator::PointData> point_data;
-  point_data.resize(points.size());
+  point_data.reserve(points.size());
   std::vector<TriangulationEstimator::PoseData> pose_data;
-  pose_data.resize(points.size());
+  pose_data.reserve(points.size());
+  std::vector<size_t> valid_indices;
+  valid_indices.reserve(points.size());
   for (size_t i = 0; i < points.size(); ++i) {
-    point_data[i].img_point = points[i];
-    // Unit bearing in the camera frame. CamRayFromImg yields a valid ray for
-    // any camera model, including omnidirectional (EQUIRECTANGULAR)
-    // back-hemisphere observations that CamFromImg cannot represent. Fall back
-    // to a defined forward bearing (+Z) if unprojection fails, so downstream
-    // normalize() in the DLT never sees a zero vector (which would produce
-    // NaNs).
-    point_data[i].cam_ray =
-        cameras[i]->CamRayFromImg(points[i]).value_or(Eigen::Vector3d::UnitZ());
-    pose_data[i].cam_from_world = cams_from_world[i].ToMatrix();
-    pose_data[i].proj_center = cams_from_world[i].TgtOriginInSrc();
-    pose_data[i].camera = cameras[i];
+    const auto cam_ray = cameras[i]->CamRayFromImg(points[i]);
+    if (!cam_ray) {
+      continue;
+    }
+    valid_indices.push_back(i);
+    point_data.push_back({points[i], *cam_ray});
+    pose_data.emplace_back(cams_from_world[i].ToMatrix(),
+                           cams_from_world[i].TgtOriginInSrc(),
+                           cameras[i]);
+  }
+  if (point_data.size() < TriangulationEstimator::kMinNumSamples) {
+    return false;
   }
 
   // Robustly estimate track using LORANSAC.
@@ -170,7 +172,14 @@ bool EstimateTriangulation(const EstimateTriangulationOptions& options,
     return false;
   }
 
-  *inlier_mask = std::move(report.inlier_mask);
+  if (valid_indices.size() == points.size()) {
+    *inlier_mask = std::move(report.inlier_mask);
+  } else {
+    inlier_mask->assign(points.size(), false);
+    for (size_t i = 0; i < valid_indices.size(); ++i) {
+      (*inlier_mask)[valid_indices[i]] = report.inlier_mask[i];
+    }
+  }
   *xyz = report.model;
 
   return report.success;
