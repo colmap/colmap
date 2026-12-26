@@ -36,7 +36,7 @@ jobs:
     strategy:
       matrix:
         config: [
-          {os: ubuntu-24.04, cudaEnabled: false, ccacheMaxSize: 800M},
+          {os: ubuntu-24.04, cudaEnabled: false, onnxEnabled: true, ccacheMaxSize: 800M},
         ]
     env: &build-env
       COMPILER_CACHE_DIR: ${{ github.workspace }}/compiler-cache
@@ -151,6 +151,7 @@ jobs:
           $CCACHE_DIR = "${env:CCACHE_DIR}".replace('\', '/')
           $CCACHE_BASEDIR = "${env:CCACHE_BASEDIR}".replace('\', '/')
           $CIBW_ENVIRONMENT = "BUILD_CUDA_ENABLED=${{ matrix.config.cudaEnabled }}"
+          $CIBW_ENVIRONMENT = "${CIBW_ENVIRONMENT} BUILD_ONNX_ENABLED=${{ matrix.config.onnxEnabled }}"
           $CIBW_ENVIRONMENT = "${CIBW_ENVIRONMENT} CCACHE_DIR=${CCACHE_DIR}"
           $CIBW_ENVIRONMENT = "${CIBW_ENVIRONMENT} CCACHE_BASEDIR=${CCACHE_BASEDIR}"
           $CIBW_ENVIRONMENT = "${CIBW_ENVIRONMENT} CCACHE_NOHASHDIR=${env:CCACHE_NOHASHDIR}"
@@ -238,6 +239,7 @@ jobs:
           CIBW_ARCHS_MACOS: ${{ matrix.config.arch }}
           CIBW_ENVIRONMENT:  >
             BUILD_CUDA_ENABLED=${{ matrix.config.cudaEnabled }}
+            BUILD_ONNX_ENABLED=${{ matrix.config.onnxEnabled }}
 
       - name: Show compiler cache stats (Linux/macOS)
         if: always() && runner.os != 'Windows'
@@ -303,9 +305,9 @@ jobs:
     strategy:
       matrix:
         config: [
-          {os: macos-15, arch: arm64, deploymentTarget: 15.0, cudaEnabled: false, ccacheMaxSize: 350M},
-          {os: windows-2025-vs2026, cudaEnabled: false, ccacheMaxSize: 1000M},
-          {os: ubuntu-24.04, cudaEnabled: true, ccacheMaxSize: 850M},
+          {os: macos-15, arch: arm64, deploymentTarget: 15.0, cudaEnabled: false, onnxEnabled: true, ccacheMaxSize: 350M},
+          {os: windows-2025-vs2026, cudaEnabled: false, onnxEnabled: true, ccacheMaxSize: 1000M},
+          {os: ubuntu-24.04, cudaEnabled: true, onnxEnabled: false, ccacheMaxSize: 850M},
         ]
     env: *build-env
     steps: *build-steps
