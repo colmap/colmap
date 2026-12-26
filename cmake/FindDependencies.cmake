@@ -58,7 +58,6 @@ endif()
 # there they have to be named one by one. COLMAP_BOOST_HEADER_LIBS below is what
 # the targets link against.
 set(COLMAP_BOOST_HEADER_COMPONENTS
-    algorithm
     container_hash
     heap
     preprocessor
@@ -70,9 +69,7 @@ set(COLMAP_BOOST_HEADER_COMPONENTS
 if(COLMAP_BOOST_FROM_SYSTEM)
     find_package(Boost ${COLMAP_FIND_TYPE} COMPONENTS
                  graph
-                 program_options
-                 OPTIONAL_COMPONENTS
-                 system)
+                 program_options)
     set(COLMAP_BOOST_HEADER_LIBS Boost::headers)
     if("${Boost_VERSION_STRING}" VERSION_LESS "${COLMAP_MIN_BOOST_VERSION}")
         message(FATAL_ERROR
