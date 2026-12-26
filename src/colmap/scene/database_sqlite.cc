@@ -1826,7 +1826,8 @@ class SqliteDatabase : public Database {
                                    sqlite3_stmt** sql_stmt) {
       THROW_CHECK_NOTNULL(database_);
       VLOG(3) << "Preparing SQL statement: " << sql;
-      SQLITE3_CALL(sqlite3_prepare_v2(database_, sql.c_str(), -1, sql_stmt, 0));
+      SQLITE3_CALL(
+          sqlite3_prepare_v2(database_, sql.c_str(), -1, sql_stmt, nullptr));
       sql_stmts_.push_back(sql_stmt);
     };
 
@@ -2486,7 +2487,7 @@ class SqliteDatabase : public Database {
           "pose_priors_old.image_id = images.image_id;",
           -1,
           &sql_stmt,
-          0));
+          nullptr));
 
       SQLITE3_CALL(sqlite3_bind_int64(
           sql_stmt, 1, static_cast<sqlite3_int64>(SensorType::CAMERA)));
@@ -2565,7 +2566,7 @@ class SqliteDatabase : public Database {
 
     sqlite3_stmt* sql_stmt;
     SQLITE3_CALL(sqlite3_prepare_v2(
-        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, 0));
+        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, nullptr));
 
     SQLITE3_CALL(sqlite3_bind_text(sql_stmt,
                                    1,
@@ -2587,7 +2588,7 @@ class SqliteDatabase : public Database {
 
     sqlite3_stmt* sql_stmt;
     SQLITE3_CALL(sqlite3_prepare_v2(
-        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, 0));
+        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, nullptr));
 
     bool exists_column = false;
     while (SQLITE3_CALL(sqlite3_step(sql_stmt)) == SQLITE_ROW) {
@@ -2628,7 +2629,7 @@ class SqliteDatabase : public Database {
 
     sqlite3_stmt* sql_stmt;
     SQLITE3_CALL(sqlite3_prepare_v2(
-        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, 0));
+        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, nullptr));
 
     size_t count = 0;
     const int rc = SQLITE3_CALL(sqlite3_step(sql_stmt));
@@ -2657,7 +2658,7 @@ class SqliteDatabase : public Database {
 
     sqlite3_stmt* sql_stmt;
     SQLITE3_CALL(sqlite3_prepare_v2(
-        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, 0));
+        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, nullptr));
 
     size_t sum = 0;
     const int rc = SQLITE3_CALL(sqlite3_step(sql_stmt));
@@ -2676,7 +2677,7 @@ class SqliteDatabase : public Database {
 
     sqlite3_stmt* sql_stmt;
     SQLITE3_CALL(sqlite3_prepare_v2(
-        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, 0));
+        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, nullptr));
 
     size_t max = 0;
     const int rc = SQLITE3_CALL(sqlite3_step(sql_stmt));

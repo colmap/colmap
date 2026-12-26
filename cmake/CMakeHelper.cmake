@@ -105,7 +105,7 @@ macro(COLMAP_ADD_LIBRARY)
             ${COLMAP_TARGETS_ROOT_FOLDER}/${FOLDER_NAME})
         if(CLANG_TIDY_EXE)
             set_target_properties(${COLMAP_ADD_LIBRARY_NAME}
-                PROPERTIES CXX_CLANG_TIDY "${CLANG_TIDY_EXE};-header-filter=.*")
+                PROPERTIES CXX_CLANG_TIDY "${CLANG_TIDY_EXE};-header-filter=src/colmap/.*")
         endif()
         target_link_libraries(${COLMAP_ADD_LIBRARY_NAME}
             PRIVATE ${COLMAP_ADD_LIBRARY_PRIVATE_LINK_LIBS}
@@ -133,7 +133,7 @@ macro(COLMAP_ADD_EXECUTABLE)
     endif()
     if(CLANG_TIDY_EXE)
         set_target_properties(${COLMAP_ADD_EXECUTABLE_NAME}
-            PROPERTIES CXX_CLANG_TIDY "${CLANG_TIDY_EXE};-header-filter=.*")
+            PROPERTIES CXX_CLANG_TIDY "${CLANG_TIDY_EXE};-header-filter=src/colmap/.*")
     endif()
     target_compile_definitions(${COLMAP_ADD_EXECUTABLE_NAME} PRIVATE ${COLMAP_COMPILE_DEFINITIONS})
 endmacro(COLMAP_ADD_EXECUTABLE)
@@ -153,7 +153,7 @@ macro(COLMAP_ADD_TEST)
             OUTPUT_NAME "${COLMAP_ADD_TEST_NAME}")
         if(CLANG_TIDY_EXE)
             set_target_properties(${COLMAP_ADD_TEST_TARGET}
-                PROPERTIES CXX_CLANG_TIDY "${CLANG_TIDY_EXE};-header-filter=.*")
+                PROPERTIES CXX_CLANG_TIDY "${CLANG_TIDY_EXE};-header-filter=src/colmap/.*")
         endif()
         target_link_libraries(${COLMAP_ADD_TEST_TARGET}
             ${COLMAP_ADD_TEST_LINK_LIBS}
