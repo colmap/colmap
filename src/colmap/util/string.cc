@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <cstdarg>
+#include <cstdio>
 #include <locale>
+#include <memory>
 #include <sstream>
 
 #ifdef _WIN32
