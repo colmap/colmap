@@ -976,5 +976,29 @@ TEST(IncrementalPipelineOptions, PropagatesCameraBounds) {
   EXPECT_FALSE(options.Check());
 }
 
+TEST(IncrementalPipelineOptions, PropagatesCameraPriors) {
+  IncrementalPipelineOptions options;
+  EXPECT_FALSE(options.LocalBundleAdjustment().camera_prior.HasAnyPrior());
+  EXPECT_FALSE(options.GlobalBundleAdjustment().camera_prior.HasAnyPrior());
+
+  options.ba_prior_focal_length_stddev = 0.1;
+  options.ba_prior_principal_point_stddev = 0.05;
+  options.ba_prior_extra_params_stddev = 0.2;
+  EXPECT_TRUE(options.Check());
+
+  for (const BundleAdjustmentOptions& ba_options :
+       {options.LocalBundleAdjustment(), options.GlobalBundleAdjustment()}) {
+    EXPECT_DOUBLE_EQ(ba_options.camera_prior.focal_length_stddev, 0.1);
+    EXPECT_DOUBLE_EQ(ba_options.camera_prior.principal_point_stddev, 0.05);
+    EXPECT_DOUBLE_EQ(ba_options.camera_prior.extra_params_stddev, 0.2);
+  }
+
+  options.ba_local_backend = BundleAdjustmentBackend::CASPAR;
+  EXPECT_FALSE(options.Check());
+  options.ba_local_backend = BundleAdjustmentBackend::CERES;
+  options.ba_global_backend = BundleAdjustmentBackend::CASPAR;
+  EXPECT_FALSE(options.Check());
+}
+
 }  // namespace
 }  // namespace colmap

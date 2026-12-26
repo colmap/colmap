@@ -32,6 +32,13 @@ struct CeresBundleAdjustmentOptions {
   // (sqrt of chi-square 95% quantile for 3 DOF = 2.795).
   double prior_position_loss_scale = std::sqrt(kChiSquare95ThreeDof);
 
+  // Loss function for prior camera intrinsics residuals.
+  CeresLossFunctionType prior_camera_loss_function_type =
+      CeresLossFunctionType::TRIVIAL;
+
+  // Threshold on the whitened residual for the robust camera prior loss.
+  double prior_camera_loss_scale = 1.0;
+
   // Whether to use Ceres' CUDA linear algebra library, if available.
   bool use_gpu = false;
   std::string gpu_index = "-1";

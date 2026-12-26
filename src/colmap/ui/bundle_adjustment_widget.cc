@@ -58,6 +58,25 @@ BundleAdjustmentWidget::BundleAdjustmentWidget(MainWindow* main_window,
                 "refine_extra_params");
   AddOptionBool(&options->bundle_adjustment->camera_bounds.enabled,
                 "bound_camera_params");
+  AddOptionDouble(&options->bundle_adjustment->camera_prior.focal_length_stddev,
+                  "prior_focal_length_stddev",
+                  /*min=*/0.0,
+                  /*max=*/1e7,
+                  /*step=*/0.01,
+                  /*decimals=*/6);
+  AddOptionDouble(
+      &options->bundle_adjustment->camera_prior.principal_point_stddev,
+      "prior_principal_point_stddev",
+      /*min=*/0.0,
+      /*max=*/1e7,
+      /*step=*/0.01,
+      /*decimals=*/6);
+  AddOptionDouble(&options->bundle_adjustment->camera_prior.extra_params_stddev,
+                  "prior_extra_params_stddev",
+                  /*min=*/0.0,
+                  /*max=*/1e7,
+                  /*step=*/0.01,
+                  /*decimals=*/6);
   AddOptionBool(&options->bundle_adjustment->refine_rig_from_world,
                 "refine_rig_from_world");
   AddOptionBool(&options->bundle_adjustment->refine_sensor_from_rig,

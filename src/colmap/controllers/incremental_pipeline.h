@@ -86,6 +86,12 @@ struct IncrementalPipelineOptions {
   // min_focal_length_ratio, max_focal_length_ratio, and max_extra_param.
   bool ba_bound_camera_params = false;
 
+  // Soft prior standard deviations for camera intrinsics during bundle
+  // adjustment (0 disables the prior). See BundleAdjustmentCameraPriorOptions.
+  double ba_prior_focal_length_stddev = 0.0;
+  double ba_prior_principal_point_stddev = 0.0;
+  double ba_prior_extra_params_stddev = 0.0;
+
   // Whether to optimize rig poses during the reconstruction.
   bool ba_refine_sensor_from_rig = true;
 

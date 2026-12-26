@@ -27,6 +27,9 @@ class CasparBundleAdjuster : public BundleAdjuster {
     VLOG(2) << "Creating Caspar bundle adjuster";
     THROW_CHECK(!options_.camera_bounds.enabled)
         << "Caspar bundle adjustment does not support camera parameter bounds.";
+    THROW_CHECK(!options_.camera_prior.HasAnyPrior())
+        << "Caspar bundle adjustment does not support camera intrinsics "
+           "priors.";
 
     LogUnsupportedOptions();
     BuildObservationCounts();
@@ -864,6 +867,7 @@ class CasparBundleAdjuster : public BundleAdjuster {
 
     auto summary = CasparBundleAdjustmentSummary::Create(result);
     summary->num_residuals = ComputeTotalResiduals();
+    summary->num_reprojection_observations = summary->num_residuals / 2;
     return summary;
   }
 

@@ -38,6 +38,10 @@ struct BundleAdjustmentSummary {
   // Excludes residuals where all connected parameters are constant.
   int num_residuals = 0;
 
+  // Number of 2D reprojection observations connected to at least one variable
+  // parameter block (excludes non-reprojection prior residuals).
+  int num_reprojection_observations = 0;
+
   bool IsSolutionUsable() const;
   virtual std::string BriefReport() const;
 
@@ -149,6 +153,32 @@ struct BundleAdjustmentCameraBoundsOptions {
   bool Check() const;
 };
 
+// Solver-agnostic camera intrinsics prior options for bundle adjustment.
+// Each parameter group is disabled when its standard deviation is 0.
+struct BundleAdjustmentCameraPriorOptions {
+  // Relative focal length prior standard deviation (dimensionless fraction of
+  // the prior focal length, e.g. 0.1 = 10% stddev). Applied only when a prior
+  // camera with HasPriorFocalLength() is supplied in
+  // BundleAdjustmentPriors::camera_priors. 0 disables the prior.
+  double focal_length_stddev = 0.0;
+
+  // Relative principal point prior standard deviation (dimensionless fraction
+  // of max(width, height) from image center). 0 disables the prior.
+  double principal_point_stddev = 0.0;
+
+  // Extra parameter prior standard deviation (dimensionless units around model
+  // defaults; for SKEWED_PINHOLE, dimensionless shear s / f). 0 disables the
+  // prior.
+  double extra_params_stddev = 0.0;
+
+  bool HasAnyPrior() const {
+    return focal_length_stddev > 0.0 || principal_point_stddev > 0.0 ||
+           extra_params_stddev > 0.0;
+  }
+
+  bool Check() const;
+};
+
 // Solver-agnostic pose-prior options for bundle adjustment.
 struct BundleAdjustmentPosePriorOptions {
   // Whether to use position priors on camera projection centers.
@@ -203,6 +233,9 @@ struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
   // Camera parameter bounds options.
   BundleAdjustmentCameraBoundsOptions camera_bounds;
 
+  // Camera intrinsics prior options.
+  BundleAdjustmentCameraPriorOptions camera_prior;
+
   // Pose-prior options.
   BundleAdjustmentPosePriorOptions pose_prior;
 
@@ -224,6 +257,11 @@ struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
 // anchored at the first finite WGS84 position in `pose_priors`.
 struct BundleAdjustmentPriors {
   std::vector<PosePrior> pose_priors;
+
+  // Optional prior cameras keyed by camera_id (e.g. from
+  // DatabaseCache::Cameras()). Used to anchor focal-length priors when
+  // BundleAdjustmentCameraPriorOptions::focal_length_stddev > 0.
+  FlatHashMap<camera_t, Camera> camera_priors;
 };
 
 // Abstract base class for bundle adjustment, independent of solver backend.

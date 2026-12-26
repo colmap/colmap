@@ -19,8 +19,22 @@
 namespace colmap {
 namespace {
 
+BundleAdjustmentPriors CreateBundleAdjustmentPriors(
+    const BundleAdjustmentOptions& options,
+    const DatabaseCache& database_cache) {
+  BundleAdjustmentPriors priors;
+  if (options.refine_focal_length &&
+      options.camera_prior.focal_length_stddev > 0) {
+    const auto& cameras = database_cache.Cameras();
+    priors.camera_priors.reserve(cameras.size());
+    priors.camera_priors.insert(cameras.begin(), cameras.end());
+  }
+  return priors;
+}
+
 bool RunBundleAdjustment(const BundleAdjustmentOptions& options,
-                         Reconstruction& reconstruction) {
+                         Reconstruction& reconstruction,
+                         const BundleAdjustmentPriors& priors = {}) {
   if (reconstruction.NumImages() == 0) {
     LOG(ERROR) << "Cannot run bundle adjustment: no registered images";
     return false;
@@ -37,7 +51,8 @@ bool RunBundleAdjustment(const BundleAdjustmentOptions& options,
     }
   }
 
-  auto ba = CreateDefaultBundleAdjuster(options, ba_config, reconstruction);
+  auto ba =
+      CreateDefaultBundleAdjuster(options, ba_config, reconstruction, priors);
 
   return ba->Solve()->IsSolutionUsable();
 }
@@ -396,6 +411,8 @@ bool GlobalMapper::IterativeBundleAdjustment(
     bool skip_fixed_rotation_stage,
     bool skip_joint_optimization_stage,
     const std::function<bool()>& on_progress) {
+  const BundleAdjustmentPriors priors =
+      CreateBundleAdjustmentPriors(options, *database_cache_);
   for (int ite = 0; ite < num_iterations; ite++) {
     // Optional fixed-rotation stage: optimize positions only
     if (!skip_fixed_rotation_stage) {
@@ -408,7 +425,7 @@ bool GlobalMapper::IterativeBundleAdjustment(
       if (opts_position_only.backend == BundleAdjustmentBackend::CASPAR) {
         opts_position_only.backend = BundleAdjustmentBackend::CERES;
       }
-      if (!RunBundleAdjustment(opts_position_only, *reconstruction_)) {
+      if (!RunBundleAdjustment(opts_position_only, *reconstruction_, priors)) {
         return false;
       }
       LOG(INFO) << "Global bundle adjustment iteration " << ite + 1 << " / "
@@ -417,7 +434,7 @@ bool GlobalMapper::IterativeBundleAdjustment(
 
     // Joint optimization stage: default BA
     if (!skip_joint_optimization_stage) {
-      if (!RunBundleAdjustment(options, *reconstruction_)) {
+      if (!RunBundleAdjustment(options, *reconstruction_, priors)) {
         return false;
       }
     }
@@ -520,7 +537,10 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
       reconstruction_->Point3DIds(),
       ReprojectionErrorType::NORMALIZED);
 
-  if (!RunBundleAdjustment(ba_options, *reconstruction_)) {
+  const BundleAdjustmentPriors priors =
+      CreateBundleAdjustmentPriors(ba_options, *database_cache_);
+
+  if (!RunBundleAdjustment(ba_options, *reconstruction_, priors)) {
     return false;
   }
 
@@ -529,7 +549,7 @@ bool GlobalMapper::IterativeRetriangulateAndRefine(
       reconstruction_->Point3DIds(),
       ReprojectionErrorType::NORMALIZED);
 
-  if (!RunBundleAdjustment(ba_options, *reconstruction_)) {
+  if (!RunBundleAdjustment(ba_options, *reconstruction_, priors)) {
     return false;
   }
 
