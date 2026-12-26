@@ -461,14 +461,18 @@ if(ONNX_ENABLED)
         set(_onnx_base_url
             "https://github.com/colmap/colmap/releases/download/deps-onnxruntime-v${ONNX_VERSION}")
         # ONNX Runtime ships separate GPU binaries per CUDA major version
-        # (gpu_cuda12 / gpu_cuda13). We consume the CUDA 12 build below, so CUDA
-        # >= 12 is required for the GPU execution provider.
+        # (gpu_cuda12 / gpu_cuda13). Select the matching build when CUDA >= 12.
         if(CUDA_ENABLED AND CUDA_FOUND AND CUDAToolkit_VERSION VERSION_LESS "12.0")
             message(WARNING
                 "ONNX Runtime ${ONNX_VERSION} GPU binary is built with CUDA >= 12, "
                 "but CUDA ${CUDAToolkit_VERSION} was detected. The ONNX Runtime CUDA "
                 "execution provider may fail at runtime, CPU execution will continue to work. "
                 "Consider upgrading CUDA to >= 12 or using a source-built onnxruntime.")
+        endif()
+
+        set(_onnx_use_cuda13 FALSE)
+        if(CUDA_ENABLED AND CUDA_FOUND AND CUDAToolkit_VERSION VERSION_GREATER_EQUAL "13.0")
+            set(_onnx_use_cuda13 TRUE)
         endif()
 
         if(IS_MACOS)
@@ -486,6 +490,9 @@ if(ONNX_ENABLED)
             if(IS_ARM64)
                 set(_onnx_archive "onnxruntime-linux-aarch64-${ONNX_VERSION}.tgz")
                 set(_onnx_sha256 "19eca8c4a541089421e29d8b4818a631c615ec484ca7a41591b32ddfe276bf58")
+            elseif(_onnx_use_cuda13)
+                set(_onnx_archive "onnxruntime-linux-x64-gpu_cuda13-${ONNX_VERSION}.tgz")
+                set(_onnx_sha256 "335f58026f622ef733e5b13ca5d023e84678194efe44f6e79d60327584d69aa6")
             elseif(CUDA_ENABLED)
                 set(_onnx_archive "onnxruntime-linux-x64-gpu_cuda12-${ONNX_VERSION}.tgz")
                 set(_onnx_sha256 "f87f984fa2d10052b9933fbd37ca465836167a6e4452d219e24e44def720324f")
@@ -494,7 +501,10 @@ if(ONNX_ENABLED)
                 set(_onnx_sha256 "b7fa2a77d6781ebc9aca9efd90fd8efe7729fbefd3f484a9ba9a09f22ac4cc38")
             endif()
         elseif(IS_WINDOWS)
-            if(CUDA_ENABLED)
+            if(_onnx_use_cuda13)
+                set(_onnx_archive "onnxruntime-win-x64-gpu_cuda13-${ONNX_VERSION}.zip")
+                set(_onnx_sha256 "56ea6384c60660b53462d57489ffd71f6ae4564cca09e6108e21a9ac9bc0a095")
+            elseif(CUDA_ENABLED)
                 set(_onnx_archive "onnxruntime-win-x64-gpu_cuda12-${ONNX_VERSION}.zip")
                 set(_onnx_sha256 "1a0fd941cb36410eb2dd33afd2132012b16aeb912890430de53bdf533e44f47d")
             else()

@@ -34,19 +34,38 @@ yum install -y \
     mesa-libGL-devel \
     mesa-libGLU-devel
 
+CUDA_ARCHITECTURES="all-major"
 if [ "${BUILD_CUDA_ENABLED}" = "true" ] || [ "${BUILD_CUDA_ENABLED}" = "ON" ]; then
+    CUDA_MAJOR="${BUILD_CUDA_VERSION:-12}"
+    case "${CUDA_MAJOR}" in
+        12)
+            CUDA_PKG_VERSION="12-9"
+            CUDA_DIR_VERSION="12.9"
+            ;;
+        13)
+            CUDA_PKG_VERSION="13-5"
+            CUDA_DIR_VERSION="13.5"
+            # AlmaLinux 8 ships CMake 3.26, which predates CUDA 13 and would
+            # expand "all-major" to include compute_50/60/70 (removed in CUDA 13).
+            CUDA_ARCHITECTURES="75-real;80-real;90-real;100-real;120"
+            ;;
+        *)
+            echo "Unsupported BUILD_CUDA_VERSION: ${CUDA_MAJOR}" >&2
+            exit 1
+            ;;
+    esac
     yum config-manager --add-repo \
         https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
     yum install -y \
-        cuda-minimal-build-12-9 \
-        libcurand-devel-12-9
+        "cuda-minimal-build-${CUDA_PKG_VERSION}" \
+        "libcurand-devel-${CUDA_PKG_VERSION}"
 fi
 
 source scl_source enable gcc-toolset-12
 
 CUDA_HOME="/usr/local/cuda"
-if [ ! -d "${CUDA_HOME}" ] && [ -d "${CUDA_HOME}-12.9" ]; then
-    ln -s "${CUDA_HOME}-12.9" "${CUDA_HOME}"
+if [ ! -d "${CUDA_HOME}" ] && [ -n "${CUDA_DIR_VERSION:-}" ] && [ -d "${CUDA_HOME}-${CUDA_DIR_VERSION}" ]; then
+    ln -s "${CUDA_HOME}-${CUDA_DIR_VERSION}" "${CUDA_HOME}"
 fi
 if [ -d "${CUDA_HOME}" ]; then
     export PATH="${CUDA_HOME}/bin:${PATH}"
@@ -77,7 +96,7 @@ git checkout "${VCPKG_COMMIT}"
 ./vcpkg integrate install
 
 if [ -z "${BUILD_ONNX_ENABLED:-}" ]; then
-    if [ "${BUILD_CUDA_ENABLED}" = "true" ] || [ "${BUILD_CUDA_ENABLED}" = "ON" ]; then
+    if ([ "${BUILD_CUDA_ENABLED}" = "true" ] || [ "${BUILD_CUDA_ENABLED}" = "ON" ]) && [ "${CUDA_MAJOR:-12}" = "12" ]; then
         BUILD_ONNX_ENABLED=OFF
     else
         BUILD_ONNX_ENABLED=ON
@@ -89,7 +108,7 @@ cd ${CURRDIR}
 mkdir build && cd build
 cmake3 .. -GNinja \
     -DCUDA_ENABLED="${BUILD_CUDA_ENABLED}" \
-    -DCMAKE_CUDA_ARCHITECTURES="all-major" \
+    -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHITECTURES}" \
     -DONNX_ENABLED="${BUILD_ONNX_ENABLED}" \
     -DGUI_ENABLED=OFF \
     -DCGAL_ENABLED=OFF \
