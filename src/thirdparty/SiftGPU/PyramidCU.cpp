@@ -237,7 +237,6 @@ void PyramidCU::ResizePyramid(int w, int h)
 			if(	j >= 1 && j < 1 + param._dog_level_num)
 			{
 				got->InitTexture(wa, h, 2); //2 * nlev - 6
-				got->InitTexture2D();
 			}
 			if(j > 1 && j < nlev -1)	key->InitTexture(wa, h, 4); // nlev -3 ; 4 * nlev - 12
 		}
@@ -296,7 +295,6 @@ void PyramidCU::FitPyramid(int w, int h)
 			if(	j >= 1 && j < 1 + param._dog_level_num)
 			{
 				got->InitTexture(wa, h, 2); //2 * nlev - 6
-				got->InitTexture2D();
 			}
 			if(j > 1 && j < nlev -1)	key->InitTexture(wa, h, 4); // nlev -3 ; 4 * nlev - 12
 		}
@@ -843,9 +841,6 @@ void PyramidCU::GenerateFeatureList()
 			std::cout << "| \t" << int(ocount) << " :\t(" << (t2 - t1) << ")\n";
 		}
 	}
-	/////
-	CopyGradientTex();
-	/////
 	if(GlobalUtil::_timingS)ProgramCU::FinishCUDA();
 
 	if(GlobalUtil::_verbose)
