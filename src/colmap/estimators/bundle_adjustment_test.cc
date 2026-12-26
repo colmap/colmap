@@ -73,6 +73,10 @@ TEST(BundleAdjustmentOptions, Copy) {
   options.refine_focal_length = false;
   options.refine_principal_point = true;
   options.min_track_length = 5;
+  options.camera_bounds.mode = CameraParamBoundsMode::ON;
+  options.camera_bounds.min_focal_length_ratio = 0.2;
+  options.camera_bounds.max_focal_length_ratio = 5.0;
+  options.camera_bounds.max_extra_param = 0.5;
   options.ceres->solver_options.max_num_iterations = 42;
 
   BundleAdjustmentOptions copy = options;
@@ -81,6 +85,10 @@ TEST(BundleAdjustmentOptions, Copy) {
   EXPECT_EQ(copy.refine_focal_length, false);
   EXPECT_EQ(copy.refine_principal_point, true);
   EXPECT_EQ(copy.min_track_length, 5);
+  EXPECT_EQ(copy.camera_bounds.mode, CameraParamBoundsMode::ON);
+  EXPECT_EQ(copy.camera_bounds.min_focal_length_ratio, 0.2);
+  EXPECT_EQ(copy.camera_bounds.max_focal_length_ratio, 5.0);
+  EXPECT_EQ(copy.camera_bounds.max_extra_param, 0.5);
   EXPECT_EQ(copy.ceres->solver_options.max_num_iterations, 42);
 
   // Verify deep copy of shared_ptr (different pointer instances)
@@ -852,6 +860,45 @@ TEST_P(BundleAdjusterBackendTest, IgnorePoint) {
 INSTANTIATE_TEST_SUITE_P(BundleAdjusterBackends,
                          BundleAdjusterBackendTest,
                          ::testing::ValuesIn(BundleAdjustmentBackends()));
+
+TEST(BundleAdjustmentOptions, BoundsCheck) {
+  BundleAdjustmentOptions options;
+  EXPECT_TRUE(options.Check());
+
+  options.camera_bounds.min_focal_length_ratio =
+      std::numeric_limits<double>::infinity();
+  EXPECT_FALSE(options.Check());
+  options.camera_bounds.min_focal_length_ratio = 0.1;
+
+  options.camera_bounds.max_focal_length_ratio = 0.05;
+  EXPECT_FALSE(options.Check());
+  options.camera_bounds.max_focal_length_ratio = 10.0;
+
+  options.camera_bounds.max_extra_param =
+      std::numeric_limits<double>::quiet_NaN();
+  EXPECT_FALSE(options.Check());
+  options.camera_bounds.max_extra_param = 1.0;
+
+  // AUTO enables bounds only for EUCM; ON enables for all perspective models.
+  EXPECT_FALSE(ShouldBoundCameraParams(CameraParamBoundsMode::OFF,
+                                       EUCMCameraModel::model_id));
+  EXPECT_FALSE(ShouldBoundCameraParams(CameraParamBoundsMode::AUTO,
+                                       SimpleRadialCameraModel::model_id));
+  EXPECT_TRUE(ShouldBoundCameraParams(CameraParamBoundsMode::AUTO,
+                                      EUCMCameraModel::model_id));
+  EXPECT_TRUE(ShouldBoundCameraParams(CameraParamBoundsMode::ON,
+                                      SimpleRadialCameraModel::model_id));
+  EXPECT_FALSE(ShouldBoundCameraParams(CameraParamBoundsMode::ON,
+                                       EquirectangularCameraModel::model_id));
+
+  options.backend = BundleAdjustmentBackend::CASPAR;
+  options.camera_bounds.mode = CameraParamBoundsMode::OFF;
+  EXPECT_TRUE(options.Check());
+  options.camera_bounds.mode = CameraParamBoundsMode::AUTO;
+  EXPECT_TRUE(options.Check());
+  options.camera_bounds.mode = CameraParamBoundsMode::ON;
+  EXPECT_FALSE(options.Check());
+}
 
 }  // namespace
 }  // namespace colmap

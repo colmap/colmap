@@ -100,8 +100,25 @@ BundleAdjustmentOptions GlobalMapperOptions::BundleAdjustment() const {
   return opts;
 }
 
-IncrementalTriangulator::Options GlobalMapperOptions::Retriangulation() const {
+IncrementalTriangulator::Options GlobalMapperOptions::Retriangulation(
+    const class Reconstruction* reconstruction) const {
   IncrementalTriangulator::Options opts = retriangulation;
+  const CameraParamBoundsMode mode = bundle_adjustment.camera_bounds.mode;
+  const bool sync_bounds =
+      mode == CameraParamBoundsMode::ON ||
+      (mode == CameraParamBoundsMode::AUTO && reconstruction != nullptr &&
+       std::any_of(reconstruction->Cameras().begin(),
+                   reconstruction->Cameras().end(),
+                   [mode](const auto& item) {
+                     return ShouldBoundCameraParams(mode, item.second.model_id);
+                   }));
+  if (sync_bounds) {
+    opts.min_focal_length_ratio =
+        bundle_adjustment.camera_bounds.min_focal_length_ratio;
+    opts.max_focal_length_ratio =
+        bundle_adjustment.camera_bounds.max_focal_length_ratio;
+    opts.max_extra_param = bundle_adjustment.camera_bounds.max_extra_param;
+  }
   if (random_seed >= 0) {
     opts.random_seed = random_seed;
   }
@@ -630,10 +647,11 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
     LOG_HEADING1("Running iterative retriangulation and refinement");
     Timer run_timer;
     run_timer.Start();
-    if (!IterativeRetriangulateAndRefine(options.Retriangulation(),
-                                         options.BundleAdjustment(),
-                                         options.max_normalized_reproj_error,
-                                         options.min_tri_angle_deg)) {
+    if (!IterativeRetriangulateAndRefine(
+            options.Retriangulation(reconstruction_.get()),
+            options.BundleAdjustment(),
+            options.max_normalized_reproj_error,
+            options.min_tri_angle_deg)) {
       return false;
     }
     LOG(INFO) << "Iterative retriangulation and refinement done in "

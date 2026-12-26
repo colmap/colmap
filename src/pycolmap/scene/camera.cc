@@ -162,6 +162,23 @@ void BindCamera(py::module& m) {
            "max_focal_length_ratio"_a,
            "max_extra_param"_a,
            "Check whether camera has bogus parameters.")
+      .def(
+          "params_bounds",
+          [](const Camera& self,
+             double min_focal_length_ratio,
+             double max_focal_length_ratio,
+             double max_extra_param) {
+            const CameraParamBounds bounds =
+                self.ParamsBounds(min_focal_length_ratio,
+                                  max_focal_length_ratio,
+                                  max_extra_param);
+            return std::make_pair(bounds.lower, bounds.upper);
+          },
+          "min_focal_length_ratio"_a,
+          "max_focal_length_ratio"_a,
+          "max_extra_param"_a,
+          "Return (lower, upper) per-parameter bounds consistent with "
+          "has_bogus_params.")
       .def("is_undistorted",
            &Camera::IsUndistorted,
            "Check whether camera is already undistorted.")

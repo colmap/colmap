@@ -246,6 +246,10 @@ void OptionsWidget::ReadOptions() {
     option.first->setChecked(*option.second);
   }
 
+  for (auto& option : options_enum_) {
+    option.first();
+  }
+
   for (auto& option : options_text_) {
     option.first->setText(QString::fromStdString(*option.second));
   }
@@ -274,6 +278,10 @@ void OptionsWidget::WriteOptions() {
 
   for (auto& option : options_bool_) {
     *option.second = option.first->isChecked();
+  }
+
+  for (auto& option : options_enum_) {
+    option.second();
   }
 
   for (auto& option : options_text_) {

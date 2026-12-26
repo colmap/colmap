@@ -29,6 +29,14 @@ MAKE_ENUM_CLASS_OVERLOAD_STREAM(BundleAdjustmentTerminationType,
 
 // Backend for bundle adjustment solver.
 MAKE_ENUM_CLASS_OVERLOAD_STREAM(BundleAdjustmentBackend, 0, CERES, CASPAR);
+MAKE_ENUM_CLASS_OVERLOAD_STREAM(CameraParamBoundsMode, 0, OFF, ON, AUTO);
+
+// Returns whether camera parameter bounds should be applied for the given
+// camera model under the selected mode. AUTO targets models whose ImgFromCam
+// can fail outside a parameter domain (returning false and yielding zero
+// reprojection residual — currently EUCM with alpha in [0, 1], beta > 0).
+bool ShouldBoundCameraParams(CameraParamBoundsMode mode,
+                             CameraModelId model_id);
 
 // Summary of bundle adjustment results, independent of solver backend.
 struct BundleAdjustmentSummary {
@@ -37,6 +45,10 @@ struct BundleAdjustmentSummary {
   // Number of residuals connected to at least one variable parameter block.
   // Excludes residuals where all connected parameters are constant.
   int num_residuals = 0;
+  // Number of active 2D-3D reprojection observations connected to at least one
+  // variable parameter block (excludes non-reprojection prior/buffer
+  // residuals).
+  int num_reprojection_observations = 0;
 
   bool IsSolutionUsable() const;
   virtual std::string BriefReport() const;
@@ -157,6 +169,24 @@ struct BundleAdjustmentPosePriorOptions {
   bool Check() const;
 };
 
+// Camera parameter bounds options for bundle adjustment.
+struct BundleAdjustmentCameraBoundsOptions {
+  // Whether to constrain refined camera parameters to bounds consistent with
+  // Camera::HasBogusParams. AUTO targets models whose ImgFromCam can fail
+  // outside a parameter domain (returning false and yielding zero reprojection
+  // residual — currently EUCM with alpha in [0, 1], beta > 0) and leaves other
+  // models unbounded to avoid box-constrained solver overhead.
+  CameraParamBoundsMode mode = CameraParamBoundsMode::AUTO;
+
+  // Bounds for the camera parameters, used when mode is active.
+  // The focal length bounds are relative to the maximum image dimension.
+  double min_focal_length_ratio = kDefaultMinFocalLengthRatio;
+  double max_focal_length_ratio = kDefaultMaxFocalLengthRatio;
+  double max_extra_param = kDefaultMaxExtraParam;
+
+  bool Check() const;
+};
+
 // Solver-agnostic bundle adjustment options.
 struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
   // Whether to refine the focal length parameter group.
@@ -192,6 +222,9 @@ struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
 
   // Whether to print a final summary.
   bool print_summary = true;
+
+  // Camera parameter bounds options.
+  BundleAdjustmentCameraBoundsOptions camera_bounds;
 
   // Solver backend to use for bundle adjustment.
   BundleAdjustmentBackend backend = BundleAdjustmentBackend::CERES;

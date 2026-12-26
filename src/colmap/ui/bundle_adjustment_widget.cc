@@ -56,6 +56,9 @@ BundleAdjustmentWidget::BundleAdjustmentWidget(MainWindow* main_window,
                 "refine_principal_point");
   AddOptionBool(&options->bundle_adjustment->refine_extra_params,
                 "refine_extra_params");
+  AddOptionEnum(&options->bundle_adjustment->camera_bounds.mode,
+                "bound_camera_params",
+                CameraParamBoundsModeStrings());
   AddOptionBool(&options->bundle_adjustment->refine_rig_from_world,
                 "refine_rig_from_world");
   AddOptionBool(&options->bundle_adjustment->refine_sensor_from_rig,

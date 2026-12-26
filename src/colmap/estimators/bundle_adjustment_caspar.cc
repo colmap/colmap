@@ -40,6 +40,26 @@ class CasparBundleAdjuster : public BundleAdjuster {
              "The option will be ignored and eligible rig rotations will be "
              "refined.";
     }
+    const bool refine_intrinsics = options_.refine_focal_length ||
+                                   options_.refine_principal_point ||
+                                   options_.refine_extra_params;
+    if (refine_intrinsics &&
+        options_.camera_bounds.mode != CameraParamBoundsMode::OFF) {
+      for (const image_t image_id : config_.Images()) {
+        if (!reconstruction_.ExistsImage(image_id)) {
+          continue;
+        }
+        const Camera& camera = *reconstruction_.Image(image_id).CameraPtr();
+        if (!config_.HasConstantCamIntrinsics(camera.camera_id) &&
+            ShouldBoundCameraParams(options_.camera_bounds.mode,
+                                    camera.model_id)) {
+          LOG_FIRST_N(WARNING, 1)
+              << "Caspar does not support camera_bounds. Camera parameter "
+                 "bounds will be ignored.";
+          break;
+        }
+      }
+    }
   }
 
   ICasparModelAdapter* GetAdapter(const CameraModelId model_id) {
@@ -862,6 +882,7 @@ class CasparBundleAdjuster : public BundleAdjuster {
 
     auto summary = CasparBundleAdjustmentSummary::Create(result);
     summary->num_residuals = ComputeTotalResiduals();
+    summary->num_reprojection_observations = summary->num_residuals / 2;
     return summary;
   }
 

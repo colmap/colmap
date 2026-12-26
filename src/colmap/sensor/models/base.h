@@ -42,6 +42,12 @@ inline double GetScalarValue(const ceres::Jet<T, N>& x) {
   return static_cast<double>(x.a);
 }
 
+// Per-parameter lower and upper bounds for a camera model.
+struct CameraParamBounds {
+  std::vector<double> lower;
+  std::vector<double> upper;
+};
+
 MAKE_ENUM_CLASS_OVERLOAD_STREAM(CameraModelId,
                                 -1,
                                 kInvalid,                 // = -1
@@ -285,12 +291,15 @@ struct BasePerspectiveCameraModel : public BaseCameraModel<CameraModel> {
                                          const size_t height,
                                          const T min_focal_length_ratio,
                                          const T max_focal_length_ratio) {
-    const T inv_max_size = 1.0 / std::max(width, height);
+    // Compare in pixel units using the same multiplication order as
+    // ParamsBounds so values clamped to the exact bounds never read as bogus.
+    const T max_size = static_cast<T>(std::max(width, height));
+    const T min_focal_length = min_focal_length_ratio * max_size;
+    const T max_focal_length = max_focal_length_ratio * max_size;
     for (const size_t idx : CameraModel::focal_length_idxs) {
-      const T focal_length_ratio = params[idx] * inv_max_size;
-      // Negated range check, so that NaN ratios read as bogus.
-      if (!(focal_length_ratio >= min_focal_length_ratio &&
-            focal_length_ratio <= max_focal_length_ratio)) {
+      // Negated range check, so that NaN values read as bogus.
+      if (!(params[idx] >= min_focal_length &&
+            params[idx] <= max_focal_length)) {
         return true;
       }
     }
@@ -319,6 +328,41 @@ struct BasePerspectiveCameraModel : public BaseCameraModel<CameraModel> {
     }
 
     return false;
+  }
+
+  // Lower and upper plausibility bounds for the parameters, consistent with
+  // HasBogusParams: a parameter vector inside these bounds is never rejected by
+  // HasBogusParams (this guarantees consistency with COLMAP's intrinsics
+  // filter, not universal projectability or invertibility for models such as
+  // FOV or Division). Unconstrained parameters are bounded by +/- infinity.
+  static inline CameraParamBounds ParamsBounds(
+      const size_t width,
+      const size_t height,
+      const double min_focal_length_ratio,
+      const double max_focal_length_ratio,
+      const double max_extra_param) {
+    CameraParamBounds bounds;
+    bounds.lower.assign(CameraModel::num_params,
+                        -std::numeric_limits<double>::infinity());
+    bounds.upper.assign(CameraModel::num_params,
+                        std::numeric_limits<double>::infinity());
+
+    const double max_size = std::max(width, height);
+    for (const size_t idx : CameraModel::focal_length_idxs) {
+      bounds.lower[idx] = min_focal_length_ratio * max_size;
+      bounds.upper[idx] = max_focal_length_ratio * max_size;
+    }
+
+    bounds.lower[CameraModel::principal_point_idxs[0]] = 0;
+    bounds.upper[CameraModel::principal_point_idxs[0]] = width;
+    bounds.lower[CameraModel::principal_point_idxs[1]] = 0;
+    bounds.upper[CameraModel::principal_point_idxs[1]] = height;
+
+    for (const size_t idx : CameraModel::extra_params_idxs) {
+      bounds.lower[idx] = -max_extra_param;
+      bounds.upper[idx] = max_extra_param;
+    }
+    return bounds;
   }
 
   template <typename T>
@@ -531,6 +575,22 @@ struct BasePerspectiveCameraModel : public BaseCameraModel<CameraModel> {
 
 template <typename CameraModel>
 struct BaseSphericalCameraModel : public BaseCameraModel<CameraModel> {
+  // Spherical models are fully specified by their metadata parameters, so no
+  // parameter is constrained. See HasBogusParams, which only checks finiteness.
+  static inline CameraParamBounds ParamsBounds(
+      const size_t /*width*/,
+      const size_t /*height*/,
+      const double /*min_focal_length_ratio*/,
+      const double /*max_focal_length_ratio*/,
+      const double /*max_extra_param*/) {
+    CameraParamBounds bounds;
+    bounds.lower.assign(CameraModel::num_params,
+                        -std::numeric_limits<double>::infinity());
+    bounds.upper.assign(CameraModel::num_params,
+                        std::numeric_limits<double>::infinity());
+    return bounds;
+  }
+
   // Rescale the parameters in-place for a new image resolution. Only the image
   // dimensions (w, h), carried by the metadata group, track the rescaled image;
   // any extra parameters are resolution independent and left untouched.
