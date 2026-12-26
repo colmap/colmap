@@ -122,13 +122,16 @@ class ONNXModel {
   // memory after a run when less than a third of the device memory is free.
   // For models whose input shapes change from run to run, whose arena
   // otherwise only grows (see CreateRunOptions).
+  // allow_cpu_intra_op_spinning controls waiting worker threads for explicitly
+  // CPU-requested sessions.
   ONNXModel(const std::string& model_path,
             int num_threads,
             bool use_gpu,
             const std::string& gpu_index,
             std::shared_ptr<ONNXInferenceLimiter> inference_limiter = nullptr,
             bool allow_session_replicas = true,
-            bool shrink_arena_when_memory_low = false);
+            bool shrink_arena_when_memory_low = false,
+            bool allow_cpu_intra_op_spinning = true);
 
   std::vector<Ort::Value> Run(
       const std::vector<Ort::Value>& input_tensors) const;
@@ -161,7 +164,8 @@ class ONNXModel {
   void InitializeSession(const std::string& model_path,
                          int num_threads,
                          bool use_gpu,
-                         const std::string& gpu_index);
+                         const std::string& gpu_index,
+                         bool allow_cpu_intra_op_spinning);
 
   // Apply the common, provider-independent session options (threading,
   // execution mode, graph optimization). Resets any previously appended

@@ -22,12 +22,12 @@
 
 namespace colmap {
 
-#ifdef COLMAP_CUDA_ENABLED
 struct FeatureMatcherControllerTestPeer {
   struct Worker {
     std::string gpu_index;
     const SharedFeatureMatcher* group;
     bool creator;
+    int num_threads;
   };
 
   static std::vector<Worker> Workers(
@@ -37,12 +37,12 @@ struct FeatureMatcherControllerTestPeer {
     for (const auto& worker : controller.matchers_) {
       workers.push_back({worker->matching_options_.gpu_index,
                          worker->shared_matcher_.get(),
-                         worker->is_shared_creator_});
+                         worker->is_shared_creator_,
+                         worker->matching_options_.num_threads});
     }
     return workers;
   }
 };
-#endif
 
 namespace {
 
@@ -214,6 +214,24 @@ TEST(FeatureMatcherController, FlexGlueSharesDeviceAliases) {
   EXPECT_FALSE(workers[2].creator);
 }
 #endif  // COLMAP_CUDA_ENABLED
+
+TEST(FeatureMatcherController, AlikedLightGlueCPUUsesOneWorker) {
+  for (const auto type : {FeatureMatcherType::ALIKED_LIGHTGLUE,
+                          FeatureMatcherType::SIFT_LIGHTGLUE}) {
+    FeatureMatchingOptions options(type);
+    options.use_gpu = false;
+    options.num_threads = 8;
+    // Inspect the worker configuration without starting or loading models.
+    FeatureMatcherController controller(
+        options, TwoViewGeometryOptions(), nullptr);
+    const auto workers = FeatureMatcherControllerTestPeer::Workers(controller);
+    const bool is_aliked = type == FeatureMatcherType::ALIKED_LIGHTGLUE;
+    ASSERT_EQ(workers.size(), is_aliked ? 1 : 8);
+    for (const auto& worker : workers) {
+      EXPECT_EQ(worker.num_threads, is_aliked ? 8 : 1);
+    }
+  }
+}
 
 TEST(FeatureMatcherController, MatchEmptyPairs) {
   auto data = CreateTestData(3);

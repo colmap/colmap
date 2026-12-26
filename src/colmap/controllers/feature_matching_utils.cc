@@ -409,10 +409,11 @@ FeatureMatcherController::FeatureMatcherController(
     auto worker_matching_options = matching_options_;
     // The first matching is always without guided matching.
     worker_matching_options.guided_matching = false;
-    // FlexGlue loads large models and caches dense features per matcher, so a
-    // single worker runs them with all threads instead of one copy per thread.
+    // Use one CPU matcher for FlexGlue and ALIKED LightGlue to avoid
+    // duplicating model sessions and large feature or inference buffers.
     int num_workers = 1;
-    if (matching_options_.type != FeatureMatcherType::FLEXGLUE) {
+    if (matching_options_.type != FeatureMatcherType::FLEXGLUE &&
+        matching_options_.type != FeatureMatcherType::ALIKED_LIGHTGLUE) {
       // Prevent nested threading.
       worker_matching_options.num_threads = 1;
       num_workers = num_threads;
