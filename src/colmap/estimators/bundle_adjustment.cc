@@ -292,6 +292,11 @@ bool BundleAdjustmentPosePriorOptions::Check() const {
   return true;
 }
 
+bool BundleAdjustmentCameraPriorOptions::Check() const {
+  CHECK_OPTION(std::isfinite(extra_params_weight) && extra_params_weight >= 0);
+  return true;
+}
+
 bool BundleAdjustmentCameraBoundsOptions::Check() const {
   CHECK_OPTION(std::isfinite(min_focal_length_ratio) &&
                min_focal_length_ratio > 0);
@@ -303,6 +308,7 @@ bool BundleAdjustmentCameraBoundsOptions::Check() const {
 
 bool BundleAdjustmentOptions::Check() const {
   CHECK_OPTION(pose_prior.Check());
+  CHECK_OPTION(camera_prior.Check());
   CHECK_OPTION(camera_bounds.Check());
   CHECK_OPTION(!pose_prior.use_position ||
                backend != BundleAdjustmentBackend::CASPAR);

@@ -161,6 +161,7 @@ BundleAdjustmentOptions IncrementalPipelineOptions::LocalBundleAdjustment()
   options.refine_principal_point = ba_refine_principal_point;
   options.refine_extra_params = ba_refine_extra_params;
   options.refine_sensor_from_rig = ba_refine_sensor_from_rig;
+  options.camera_prior.extra_params_weight = ba_extra_params_prior_weight;
   options.camera_bounds.mode = ba_bound_camera_params;
   options.camera_bounds.min_focal_length_ratio = min_focal_length_ratio;
   options.camera_bounds.max_focal_length_ratio = max_focal_length_ratio;
@@ -214,6 +215,7 @@ BundleAdjustmentOptions IncrementalPipelineOptions::GlobalBundleAdjustment()
   options.refine_principal_point = ba_refine_principal_point;
   options.refine_extra_params = ba_refine_extra_params;
   options.refine_sensor_from_rig = ba_refine_sensor_from_rig;
+  options.camera_prior.extra_params_weight = ba_extra_params_prior_weight;
   options.camera_bounds.mode = ba_bound_camera_params;
   options.camera_bounds.min_focal_length_ratio = min_focal_length_ratio;
   options.camera_bounds.max_focal_length_ratio = max_focal_length_ratio;
@@ -302,6 +304,8 @@ bool IncrementalPipelineOptions::Check() const {
   CHECK_OPTION(std::isfinite(max_focal_length_ratio) &&
                max_focal_length_ratio >= min_focal_length_ratio);
   CHECK_OPTION(std::isfinite(max_extra_param) && max_extra_param >= 0);
+  CHECK_OPTION(std::isfinite(ba_extra_params_prior_weight) &&
+               ba_extra_params_prior_weight >= 0);
   CHECK_OPTION_GE(ba_local_max_num_iterations, -1);
   CHECK_OPTION_GT(ba_global_frames_ratio, 1.0);
   CHECK_OPTION_GT(ba_global_points_ratio, 1.0);

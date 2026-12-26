@@ -73,6 +73,7 @@ TEST(BundleAdjustmentOptions, Copy) {
   options.refine_focal_length = false;
   options.refine_principal_point = true;
   options.min_track_length = 5;
+  options.camera_prior.extra_params_weight = 3.5;
   options.camera_bounds.mode = CameraParamBoundsMode::ON;
   options.camera_bounds.min_focal_length_ratio = 0.2;
   options.camera_bounds.max_focal_length_ratio = 5.0;
@@ -85,6 +86,7 @@ TEST(BundleAdjustmentOptions, Copy) {
   EXPECT_EQ(copy.refine_focal_length, false);
   EXPECT_EQ(copy.refine_principal_point, true);
   EXPECT_EQ(copy.min_track_length, 5);
+  EXPECT_EQ(copy.camera_prior.extra_params_weight, 3.5);
   EXPECT_EQ(copy.camera_bounds.mode, CameraParamBoundsMode::ON);
   EXPECT_EQ(copy.camera_bounds.min_focal_length_ratio, 0.2);
   EXPECT_EQ(copy.camera_bounds.max_focal_length_ratio, 5.0);
@@ -451,7 +453,7 @@ TEST_P(BundleAdjusterBackendTest, TwoView) {
   const auto summary =
       CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
-  EXPECT_EQ(summary->num_residuals, 400);
+  EXPECT_EQ(2 * summary->num_reprojection_observations, 400);
 
   ExpectVariableCamFromWorld(reconstruction.Image(1),
                              orig_reconstruction.Image(1));
@@ -487,7 +489,7 @@ TEST_P(BundleAdjusterBackendTest, TwoViewConstantCamera) {
   const auto summary =
       CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
-  EXPECT_EQ(summary->num_residuals, 400);
+  EXPECT_EQ(2 * summary->num_reprojection_observations, 400);
 
   ExpectConstantCamera(reconstruction.Camera(1), orig_reconstruction.Camera(1));
   ExpectVariableCamera(reconstruction.Camera(2), orig_reconstruction.Camera(2));
@@ -528,7 +530,7 @@ TEST_P(BundleAdjusterBackendTest, PartiallyContainedTracks) {
   const auto summary =
       CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
-  EXPECT_EQ(summary->num_residuals, 400);
+  EXPECT_EQ(2 * summary->num_reprojection_observations, 400);
 
   ExpectVariableCamera(reconstruction.Camera(1), orig_reconstruction.Camera(1));
   ExpectVariableCamera(reconstruction.Camera(2), orig_reconstruction.Camera(2));
@@ -573,7 +575,7 @@ TEST_P(BundleAdjusterBackendTest, MinimumTrackLength) {
 
   // 99 points x 3 observations x 2 residuals per observation. The point with
   // a two-observation track is excluded.
-  EXPECT_EQ(summary->num_residuals, 594);
+  EXPECT_EQ(2 * summary->num_reprojection_observations, 594);
 }
 
 TEST_P(BundleAdjusterBackendTest, MinimumTrackLengthWithExternalObservations) {
@@ -610,7 +612,7 @@ TEST_P(BundleAdjusterBackendTest, MinimumTrackLengthWithExternalObservations) {
   // 99 points x 3 observations x 2 residuals per observation. The point with
   // a two-observation track is excluded from both configured and external
   // images.
-  EXPECT_EQ(summary->num_residuals, 594);
+  EXPECT_EQ(2 * summary->num_reprojection_observations, 594);
 }
 
 TEST_P(BundleAdjusterBackendTest, ConstantPoints) {
@@ -640,7 +642,7 @@ TEST_P(BundleAdjusterBackendTest, ConstantPoints) {
   const auto summary =
       CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
-  EXPECT_EQ(summary->num_residuals, 400);
+  EXPECT_EQ(2 * summary->num_reprojection_observations, 400);
 
   for (const auto& [point3D_id, point3D] : reconstruction.Points3D()) {
     if (point3D_id == constant_point3D_id1 ||
@@ -676,7 +678,7 @@ TEST_P(BundleAdjusterBackendTest, ConstantPoints3D) {
   const auto summary =
       CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
-  EXPECT_EQ(summary->num_residuals, 80);
+  EXPECT_EQ(2 * summary->num_reprojection_observations, 80);
 
   for (const auto& [point3D_id, point3D] : reconstruction.Points3D()) {
     ExpectConstantPoint(point3D, original_reconstruction.Point3D(point3D_id));
@@ -707,7 +709,7 @@ TEST_P(BundleAdjusterBackendTest, VariableImage) {
   const auto summary =
       CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
-  EXPECT_EQ(summary->num_residuals, 600);
+  EXPECT_EQ(2 * summary->num_reprojection_observations, 600);
 
   ExpectConstantCamFromWorld(reconstruction.Image(1),
                              orig_reconstruction.Image(1));
@@ -744,7 +746,7 @@ TEST_P(BundleAdjusterBackendTest, ConstantRigFromWorld) {
   const auto summary =
       CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
-  EXPECT_EQ(summary->num_residuals, 600);
+  EXPECT_EQ(2 * summary->num_reprojection_observations, 600);
 
   for (const image_t image_id : {1, 2, 3}) {
     ExpectConstantCamFromWorld(reconstruction.Image(image_id),
@@ -779,7 +781,7 @@ TEST_P(BundleAdjusterBackendTest, ConstantFocalLengthAndExtraParams) {
   const auto summary =
       CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
-  EXPECT_EQ(summary->num_residuals, 400);
+  EXPECT_EQ(2 * summary->num_reprojection_observations, 400);
 
   const size_t focal_length_idx = SimpleRadialCameraModel::focal_length_idxs[0];
   const size_t extra_param_idx = SimpleRadialCameraModel::extra_params_idxs[0];
@@ -815,7 +817,7 @@ TEST_P(BundleAdjusterBackendTest, VariablePrincipalPoint) {
   const auto summary =
       CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
-  EXPECT_EQ(summary->num_residuals, 400);
+  EXPECT_EQ(2 * summary->num_reprojection_observations, 400);
 
   const size_t principal_point_idx_x =
       SimpleRadialCameraModel::principal_point_idxs[0];
@@ -854,7 +856,7 @@ TEST_P(BundleAdjusterBackendTest, IgnorePoint) {
   ASSERT_TRUE(summary->IsSolutionUsable());
 
   // 99 points (point 42 ignored), 2 images, 2 residuals per observation.
-  EXPECT_EQ(summary->num_residuals, 396);
+  EXPECT_EQ(2 * summary->num_reprojection_observations, 396);
 }
 
 INSTANTIATE_TEST_SUITE_P(BundleAdjusterBackends,
@@ -898,6 +900,21 @@ TEST(BundleAdjustmentOptions, BoundsCheck) {
   EXPECT_TRUE(options.Check());
   options.camera_bounds.mode = CameraParamBoundsMode::ON;
   EXPECT_FALSE(options.Check());
+  options.camera_bounds.mode = CameraParamBoundsMode::OFF;
+  options.backend = BundleAdjustmentBackend::CERES;
+
+  options.camera_prior.extra_params_weight = -1.0;
+  EXPECT_FALSE(options.Check());
+  options.camera_prior.extra_params_weight =
+      std::numeric_limits<double>::infinity();
+  EXPECT_FALSE(options.Check());
+  options.camera_prior.extra_params_weight = 5.0;
+  EXPECT_TRUE(options.Check());
+
+  // Caspar accepts default camera_prior.extra_params_weight (warns and ignores
+  // it).
+  options.backend = BundleAdjustmentBackend::CASPAR;
+  EXPECT_TRUE(options.Check());
 }
 
 }  // namespace
