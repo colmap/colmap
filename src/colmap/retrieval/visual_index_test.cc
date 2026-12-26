@@ -4,11 +4,19 @@
 
 #include "colmap/feature/types.h"
 #include "colmap/math/random_eigen.h"
+#include "colmap/retrieval/inverted_index.h"
 #include "colmap/util/file.h"
 #include "colmap/util/testing.h"
 
+#include <fstream>
 #include <sstream>
+#include <utility>
+#include <vector>
 
+#include <faiss/IndexFlat.h>
+#include <faiss/IndexIVFFlat.h>
+#include <faiss/impl/io.h>
+#include <faiss/index_io.h>
 #include <gtest/gtest.h>
 
 namespace colmap {
@@ -21,6 +29,116 @@ FeatureDescriptorsFloat CreateRandomDescriptors(int num_rows,
                                                 FeatureExtractorType type) {
   return FeatureDescriptorsFloat(
       type, FeatureDescriptorsFloatData::Random(num_rows, desc_dim));
+}
+
+FeatureDescriptorsFloat CreateScalarDescriptors(
+    const std::vector<float>& values) {
+  FeatureDescriptorsFloatData descriptors =
+      FeatureDescriptorsFloatData::Zero(values.size(), 128);
+  for (size_t i = 0; i < values.size(); ++i) {
+    descriptors(i, 0) = values[i];
+  }
+  return FeatureDescriptorsFloat(FeatureExtractorType::SIFT,
+                                 std::move(descriptors));
+}
+
+void WriteExactVocabulary(const std::filesystem::path& path) {
+  using Index = InvertedIndex<float, 128, 64>;
+  // H/L/M come first; each remaining triple isolates one anchor feature.
+  const std::vector<float> centers = {
+      100, 200, 300, 1000, 1010, 1020, 2000, 2010, 2020, 3000, 3010, 3020};
+  std::vector<float> samples;
+  Index::WordIds word_ids(5 * centers.size(), 1);
+  for (size_t word = 0; word < centers.size(); ++word) {
+    for (int i = 0; i < 5; ++i) {
+      word_ids(samples.size(), 0) = word;
+      samples.push_back(centers[word]);
+    }
+  }
+  const Index::DescType training = CreateScalarDescriptors(samples).data;
+  const Index::DescType words = CreateScalarDescriptors(centers).data;
+  faiss::IndexFlatL2 quantizer(128);
+  // Borrow the quantizer, which outlives the IVF index. One flat list gives
+  // exact word routing without depending on spectral-hash ordering.
+  faiss::IndexIVFFlat vocabulary(&quantizer, 128, 1);
+  vocabulary.train(training.rows(), training.data());
+  vocabulary.add(words.rows(), words.data());
+  Index inverted;
+  inverted.Initialize(centers.size());
+  inverted.GenerateHammingEmbeddingProjection();
+  inverted.ComputeHammingEmbedding(training, word_ids);
+  faiss::VectorIOWriter serialized;
+  faiss::write_index(&vocabulary, &serialized);
+  std::ofstream file(path, std::ios::binary);
+  ASSERT_TRUE(file);
+  const int metadata[] = {
+      2, 128, 64, static_cast<int>(FeatureExtractorType::SIFT)};
+  file.write(reinterpret_cast<const char*>(metadata), sizeof(metadata));
+  file.write(reinterpret_cast<const char*>(serialized.data.data()),
+             serialized.data.size());
+  inverted.Write(&file);
+  file.close();
+  ASSERT_TRUE(file);
+}
+
+TEST(VisualIndex, MultiwordMatchesRetainMaximumScore) {
+  const auto path = CreateTestDir() / "multiword.bin";
+  ASSERT_NO_FATAL_FAILURE(WriteExactVocabulary(path));
+  auto index = VisualIndex::Read(path);
+  const FeatureKeypoints query_keypoints = {{120, 100, 1, 0},
+                                            {1000, 180, 1, 0},
+                                            {180, 1100, 1, 0},
+                                            {1150, 950, 1, 0},
+                                            {650, 500, 1, 0}};
+  FeatureKeypoints target_keypoints = query_keypoints;
+  std::swap(target_keypoints[2], target_keypoints[3]);
+  VisualIndex::IndexOptions indexing;
+  indexing.num_threads = 1;
+  indexing.num_neighbors = 2;
+  // The competing features route to words {100, 200} and {200, 300}.
+  // The first must keep its stronger match at 100 when 200 is seen first.
+  index->Add(indexing,
+             0,
+             target_keypoints,
+             CreateScalarDescriptors({1003, 2003, 160, 240, 3003}));
+  indexing.num_neighbors = 1;
+  // Keep the high, low and middle word document counts at 4, 7 and 5.
+  const std::vector<std::vector<float>> filler_words = {{100, 300, 200},
+                                                        {100, 300, 200},
+                                                        {100, 300, 200},
+                                                        {300, 200},
+                                                        {200},
+                                                        {200},
+                                                        {1003}};
+  for (size_t i = 0; i < filler_words.size(); ++i) {
+    const auto& words = filler_words[i];
+    index->Add(indexing,
+               static_cast<int>(i + 1),
+               FeatureKeypoints(words.size(), FeatureKeypoint(0, 0, 1, 0)),
+               CreateScalarDescriptors(words));
+  }
+  index->Prepare();
+  VisualIndex::QueryOptions query;
+  query.num_threads = 1;
+  query.num_neighbors = 3;
+  query.image_id_filter = [](const int image) { return image == 0; };
+  const auto scoring_query = query;
+  query.num_images_after_verification = 1;
+  // Encounter the lower score before the higher score, and then reverse that
+  // order. Both queries must retain the strongest word-specific match.
+  for (const float value : {175, 125}) {
+    SCOPED_TRACE(value);
+    const auto ordered_descriptors =
+        CreateScalarDescriptors({1003, 2003, value, value, 3003});
+    std::vector<ImageScore> plain, verified;
+    index->Query(scoring_query, query_keypoints, ordered_descriptors, &plain);
+    index->Query(query, query_keypoints, ordered_descriptors, &verified);
+    ASSERT_EQ(plain.size(), 1);
+    ASSERT_EQ(verified.size(), 1);
+    EXPECT_EQ(verified[0].image_id, 0);
+    // The target keypoints are a permutation of all five query keypoints.
+    EXPECT_NEAR(verified[0].score - plain[0].score, 5, 1e-5);
+  }
 }
 
 class ParameterizedVisualIndexTests
