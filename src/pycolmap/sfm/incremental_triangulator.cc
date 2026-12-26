@@ -33,11 +33,13 @@ void BindIncrementalTriangulator(py::module& m) {
       .def_readwrite(
           "merge_max_reproj_error",
           &Opts::merge_max_reproj_error,
-          "Maximum reprojection error in pixels to merge triangulations.")
+          "Maximum reprojection error to merge triangulations (scaled by each "
+          "image's keypoint scale).")
       .def_readwrite(
           "complete_max_reproj_error",
           &Opts::complete_max_reproj_error,
-          "Maximum reprojection error to complete an existing triangulation.")
+          "Maximum reprojection error to complete an existing triangulation "
+          "(scaled by each image's keypoint scale).")
       .def_readwrite("complete_max_transitivity",
                      &Opts::complete_max_transitivity,
                      "Maximum transitivity for track completion.")

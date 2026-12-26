@@ -10,6 +10,8 @@
 #include "pycolmap/pybind11_extension.h"
 #include "pycolmap/utils.h"
 
+#include <optional>
+
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/pytypes.h>
@@ -23,12 +25,18 @@ py::typing::Optional<py::dict> PyEstimateTriangulation(
     const std::vector<Eigen::Vector2d>& points,
     const std::vector<Rigid3d>& cams_from_world,
     const std::vector<Camera const*>& cameras,
-    const EstimateTriangulationOptions& options) {
+    const EstimateTriangulationOptions& options,
+    const std::optional<std::vector<double>>& scales) {
   py::gil_scoped_release release;
   Eigen::Vector3d xyz;
   std::vector<char> inlier_mask;
-  const bool success = EstimateTriangulation(
-      options, points, cams_from_world, cameras, &inlier_mask, &xyz);
+  const bool success = EstimateTriangulation(options,
+                                             points,
+                                             cams_from_world,
+                                             cameras,
+                                             &inlier_mask,
+                                             &xyz,
+                                             scales ? &*scales : nullptr);
 
   py::gil_scoped_acquire acquire;
   if (success) {
@@ -67,6 +75,7 @@ void BindTriangulationEstimator(py::module& m) {
         py::arg_v("options",
                   EstimateTriangulationOptions(),
                   "EstimateTriangulationOptions()"),
+        "scales"_a = py::none(),
         "Robustly estimate 3D point from observations in multiple views using "
         "LO-RANSAC");
 }
