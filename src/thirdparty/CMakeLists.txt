@@ -70,17 +70,23 @@ if(FETCH_FAISS)
     set(FAISS_ENABLE_MKL OFF)
     set(BUILD_TESTING OFF)
     FetchContent_MakeAvailable(faiss)
-    # faiss v1.15 dynamic dispatch unconditionally compiles AVX512 sources,
-    # two of which need newer compilers than our minimum (GCC 10, used for
-    # CUDA builds on Ubuntu 22.04):
+    set(FAISS_SOURCE_DIR "${faiss_SOURCE_DIR}")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/patch_faiss.cmake")
+    unset(FAISS_SOURCE_DIR)
+    # faiss dynamic dispatch unconditionally compiles AVX512 sources, some of
+    # which need newer compilers than our minimum (GCC 10, used for CUDA builds
+    # on Ubuntu 22.04):
     # - impl/scalar_quantizer/sq-avx512.cpp uses _mm256_loadu_epi8, which
     #   requires GCC 11+. Without it, drop the AVX512, AVX512_VPOPCNT, and
-    #   AVX512_SPR dispatch levels; the sources are fully guarded by their
-    #   COMPILE_SIMD_* macros, so dispatch falls back to AVX2.
+    #   AVX512_SPR dispatch levels and their sources so dispatch falls back to
+    #   AVX2.
     # - impl/scalar_quantizer/sq-avx512-spr.cpp is compiled with the Sapphire
     #   Rapids flag set, including -mavx512fp16, which requires GCC 12+
     #   (Ubuntu 22.04 ships GCC 11). Without that flag, drop only the SPR
-    #   dispatch level, falling back to AVX512_VPOPCNT.
+    #   dispatch level and its sources, falling back to AVX512_VPOPCNT.
+    # Since faiss v1.16 (#5793), per-level SIMD .cpp files no longer carry
+    # whole-file #ifdef COMPILE_SIMD_* guards, so disabled sources must be
+    # removed from the faiss target's SOURCES property.
     # MSVC needs no handling (/arch:AVX512 has no per-feature flags and its
     # headers provide the intrinsics).
     if(IS_X86 AND NOT WIN32 AND TARGET faiss AND FAISS_OPT_LEVEL STREQUAL "dd")
@@ -102,6 +108,20 @@ if(FETCH_FAISS)
         unset(CMAKE_REQUIRED_FLAGS)
 
         set(_faiss_disabled_simd_levels "")
+        set(_faiss_disabled_simd_srcs "")
+        get_directory_property(
+            _faiss_avx512_src
+            DIRECTORY "${faiss_SOURCE_DIR}/faiss"
+            DEFINITION FAISS_SIMD_AVX512_SRC)
+        get_directory_property(
+            _faiss_avx512_vpopcnt_src
+            DIRECTORY "${faiss_SOURCE_DIR}/faiss"
+            DEFINITION FAISS_SIMD_AVX512_VPOPCNT_SRC)
+        get_directory_property(
+            _faiss_avx512_spr_src
+            DIRECTORY "${faiss_SOURCE_DIR}/faiss"
+            DEFINITION FAISS_SIMD_AVX512_SPR_SRC)
+
         if(NOT COLMAP_COMPILER_SUPPORTS_AVX512_LOADU_EPI8)
             message(
                 STATUS
@@ -113,12 +133,19 @@ if(FETCH_FAISS)
                 COMPILE_SIMD_AVX512
                 COMPILE_SIMD_AVX512_VPOPCNT
                 COMPILE_SIMD_AVX512_SPR)
+            list(
+                APPEND
+                _faiss_disabled_simd_srcs
+                ${_faiss_avx512_src}
+                ${_faiss_avx512_vpopcnt_src}
+                ${_faiss_avx512_spr_src})
         elseif(NOT COLMAP_COMPILER_SUPPORTS_AVX512FP16)
             message(
                 STATUS
                 "Compiler lacks -mavx512fp16, disabling faiss AVX512_SPR dispatch"
             )
             list(APPEND _faiss_disabled_simd_levels COMPILE_SIMD_AVX512_SPR)
+            list(APPEND _faiss_disabled_simd_srcs ${_faiss_avx512_spr_src})
         endif()
 
         if(_faiss_disabled_simd_levels)
@@ -130,17 +157,25 @@ if(FETCH_FAISS)
             endif()
         endif()
 
-        # The SPR source is compiled with -mavx512fp16, which an unsupported
-        # compiler rejects outright (even for the now-empty TU), so give it
-        # AVX2 flags whenever the flag is unsupported.
-        if(NOT COLMAP_COMPILER_SUPPORTS_AVX512FP16)
-            set_source_files_properties(
-                "${faiss_SOURCE_DIR}/faiss/impl/scalar_quantizer/sq-avx512-spr.cpp"
-                TARGET_DIRECTORY faiss
-                PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c;-mpopcnt")
+        if(_faiss_disabled_simd_srcs)
+            get_target_property(_faiss_sources faiss SOURCES)
+            if(_faiss_sources)
+                foreach(_src IN LISTS _faiss_disabled_simd_srcs)
+                    list(REMOVE_ITEM _faiss_sources
+                         "${_src}"
+                         "${faiss_SOURCE_DIR}/faiss/${_src}")
+                endforeach()
+                set_target_properties(
+                    faiss PROPERTIES SOURCES "${_faiss_sources}")
+            endif()
         endif()
+        unset(_faiss_avx512_src)
+        unset(_faiss_avx512_vpopcnt_src)
+        unset(_faiss_avx512_spr_src)
         unset(_faiss_disabled_simd_levels)
+        unset(_faiss_disabled_simd_srcs)
         unset(_faiss_defs)
+        unset(_faiss_sources)
     endif()
     # Fix MSVC linker warning LNK4286: faiss headers use FAISS_API which
     # defaults to dllimport on Windows, but we build faiss as a static library.
