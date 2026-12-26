@@ -27,6 +27,9 @@ inline int SQLite3CallHelper(int result_code,
   }
 }
 
+// Maximum time to wait for a lock held by another connection.
+constexpr int kSqliteBusyTimeoutMs = 10000;
+
 #define SQLITE3_CALL(func) SQLite3CallHelper(func, __FILE__, __LINE__)
 
 #define SQLITE3_EXEC(database, sql, callback)                               \
@@ -546,6 +549,12 @@ class SqliteDatabase : public Database {
       SQLITE3_CALL(sqlite3_close_v2(database->database_));
       throw;
     }
+
+    // Wait for locks held by other connections instead of failing immediately
+    // with "database is locked". Such locks are taken briefly even by readers,
+    // e.g., when recovering or checkpointing the write-ahead log.
+    SQLITE3_CALL(
+        sqlite3_busy_timeout(database->database_, kSqliteBusyTimeoutMs));
 
     // Don't wait for the operating system to write the changes to disk
     SQLITE3_EXEC(database->database_, "PRAGMA synchronous=OFF", nullptr);
