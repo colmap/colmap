@@ -104,6 +104,8 @@ class FeatureMatcher {
     std::string_view name;
   };
 
+  static bool IsSupported(FeatureMatcherType type);
+
   static std::unique_ptr<FeatureMatcher> Create(
       const FeatureMatchingOptions& options);
 

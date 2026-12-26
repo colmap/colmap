@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
+from pathlib import Path
+
+import pytest
+
 import pycolmap
 
 
@@ -77,3 +81,48 @@ def test_feature_matching_options_check() -> None:
 def test_feature_matcher_create() -> None:
     matcher = pycolmap.FeatureMatcher.create(device=pycolmap.Device.cpu)
     assert matcher is not None
+
+
+def test_feature_matcher_is_supported_and_options(tmp_path: Path) -> None:
+    assert not pycolmap.FeatureMatcher.is_supported(
+        pycolmap.FeatureMatcherType.UNDEFINED
+    )
+    assert pycolmap.FeatureMatcher.is_supported(
+        pycolmap.FeatureMatcherType.SIFT_BRUTEFORCE
+    )
+    options = pycolmap.FeatureMatchingOptions()
+    options.use_gpu = False
+    assert isinstance(
+        options.sift.lightglue, pycolmap.LightGlueONNXMatchingOptions
+    )
+    assert isinstance(options.aliked, pycolmap.AlikedMatchingOptions)
+    assert isinstance(options.loma, pycolmap.LomaMatchingOptions)
+    assert isinstance(options.flexglue, pycolmap.FlexGlueMatchingOptions)
+    for matcher_type in (
+        pycolmap.FeatureMatcherType.SIFT_BRUTEFORCE,
+        pycolmap.FeatureMatcherType.SIFT_LIGHTGLUE,
+        pycolmap.FeatureMatcherType.ALIKED_BRUTEFORCE,
+        pycolmap.FeatureMatcherType.ALIKED_LIGHTGLUE,
+        pycolmap.FeatureMatcherType.LOMA_BRUTEFORCE,
+        pycolmap.FeatureMatcherType.LOMA_B,
+        pycolmap.FeatureMatcherType.LOMA_B128,
+        pycolmap.FeatureMatcherType.LOMA_R,
+        pycolmap.FeatureMatcherType.LOMA_L,
+        pycolmap.FeatureMatcherType.LOMA_G,
+    ):
+        options.type = matcher_type
+        supported = pycolmap.FeatureMatcher.is_supported(matcher_type)
+        assert isinstance(supported, bool)
+        assert options.check() is supported
+        if not supported:
+            with pytest.raises(RuntimeError):
+                pycolmap.FeatureMatcher.create(options, pycolmap.Device.cpu)
+    options.type = pycolmap.FeatureMatcherType.FLEXGLUE
+    options.flexglue.image_path = str(tmp_path)
+    flexglue_supported = pycolmap.FeatureMatcher.is_supported(
+        pycolmap.FeatureMatcherType.FLEXGLUE
+    )
+    assert options.check() is flexglue_supported
+    if not flexglue_supported:
+        with pytest.raises(RuntimeError):
+            pycolmap.FeatureMatcher.create(options, pycolmap.Device.cpu)
