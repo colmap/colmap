@@ -18,6 +18,14 @@ void ThrowUnknownFeatureMatcherType(FeatureMatcherType type) {
   throw std::runtime_error(error.str());
 }
 
+bool CheckFeatureMatcherSupported(FeatureMatcherType type) {
+  if (!FeatureMatcher::IsSupported(type)) {
+    LOG(ERROR) << type << " feature matching requires ONNX support.";
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 FeatureMatchingTypeOptions::FeatureMatchingTypeOptions()
@@ -91,18 +99,24 @@ bool FeatureMatchingOptions::Check() const {
   switch (type) {
     case FeatureMatcherType::SIFT_BRUTEFORCE:
     case FeatureMatcherType::SIFT_LIGHTGLUE:
-      return THROW_CHECK_NOTNULL(sift)->Check();
+      return CheckFeatureMatcherSupported(type) &&
+             THROW_CHECK_NOTNULL(sift)->Check();
     case FeatureMatcherType::ALIKED_BRUTEFORCE:
     case FeatureMatcherType::ALIKED_LIGHTGLUE:
-      return THROW_CHECK_NOTNULL(aliked)->Check();
+      return CheckFeatureMatcherSupported(type) &&
+             THROW_CHECK_NOTNULL(aliked)->Check();
     case FeatureMatcherType::LOMA_BRUTEFORCE:
     case FeatureMatcherType::LOMA_B:
     case FeatureMatcherType::LOMA_B128:
     case FeatureMatcherType::LOMA_R:
     case FeatureMatcherType::LOMA_L:
     case FeatureMatcherType::LOMA_G:
-      return THROW_CHECK_NOTNULL(loma)->Check();
+      return CheckFeatureMatcherSupported(type) &&
+             THROW_CHECK_NOTNULL(loma)->Check();
     case FeatureMatcherType::FLEXGLUE:
+      if (!CheckFeatureMatcherSupported(type)) {
+        return false;
+      }
       // Not supported by FlexGlue. Fail before loading the models.
       CHECK_OPTION(!guided_matching);
       return THROW_CHECK_NOTNULL(flexglue)->Check();
@@ -111,6 +125,27 @@ bool FeatureMatchingOptions::Check() const {
       return false;
   }
   return true;
+}
+
+bool FeatureMatcher::IsSupported(FeatureMatcherType type) {
+  switch (type) {
+    case FeatureMatcherType::SIFT_BRUTEFORCE:
+#ifdef COLMAP_ONNX_ENABLED
+    case FeatureMatcherType::SIFT_LIGHTGLUE:
+    case FeatureMatcherType::ALIKED_BRUTEFORCE:
+    case FeatureMatcherType::ALIKED_LIGHTGLUE:
+    case FeatureMatcherType::LOMA_BRUTEFORCE:
+    case FeatureMatcherType::LOMA_B:
+    case FeatureMatcherType::LOMA_B128:
+    case FeatureMatcherType::LOMA_R:
+    case FeatureMatcherType::LOMA_L:
+    case FeatureMatcherType::LOMA_G:
+    case FeatureMatcherType::FLEXGLUE:
+#endif
+      return true;
+    default:
+      return false;
+  }
 }
 
 std::unique_ptr<FeatureMatcher> FeatureMatcher::Create(

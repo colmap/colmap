@@ -16,6 +16,14 @@ void ThrowUnknownFeatureExtractorType(FeatureExtractorType type) {
   throw std::runtime_error(error.str());
 }
 
+bool CheckFeatureExtractorSupported(FeatureExtractorType type) {
+  if (!FeatureExtractor::IsSupported(type)) {
+    LOG(ERROR) << type << " feature extraction requires ONNX support.";
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 FeatureExtractionTypeOptions::FeatureExtractionTypeOptions()
@@ -117,12 +125,29 @@ bool FeatureExtractionOptions::Check() const {
       return THROW_CHECK_NOTNULL(sift)->Check();
     case FeatureExtractorType::ALIKED_N16ROT:
     case FeatureExtractorType::ALIKED_N32:
-      return THROW_CHECK_NOTNULL(aliked)->Check();
+      return CheckFeatureExtractorSupported(type) &&
+             THROW_CHECK_NOTNULL(aliked)->Check();
     case FeatureExtractorType::LOMA_B:
     case FeatureExtractorType::LOMA_B128:
-      return THROW_CHECK_NOTNULL(loma)->Check();
+      return CheckFeatureExtractorSupported(type) &&
+             THROW_CHECK_NOTNULL(loma)->Check();
     default:
       LOG(ERROR) << "Unknown feature extractor type: " << type;
+      return false;
+  }
+}
+
+bool FeatureExtractor::IsSupported(FeatureExtractorType type) {
+  switch (type) {
+    case FeatureExtractorType::SIFT:
+#ifdef COLMAP_ONNX_ENABLED
+    case FeatureExtractorType::ALIKED_N16ROT:
+    case FeatureExtractorType::ALIKED_N32:
+    case FeatureExtractorType::LOMA_B:
+    case FeatureExtractorType::LOMA_B128:
+#endif
+      return true;
+    default:
       return false;
   }
 }

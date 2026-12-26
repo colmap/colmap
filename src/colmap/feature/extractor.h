@@ -70,6 +70,8 @@ class FeatureExtractor {
  public:
   virtual ~FeatureExtractor() = default;
 
+  static bool IsSupported(FeatureExtractorType type);
+
   static std::unique_ptr<FeatureExtractor> Create(
       const FeatureExtractionOptions& options);
 
