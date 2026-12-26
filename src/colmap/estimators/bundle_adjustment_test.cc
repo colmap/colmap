@@ -114,6 +114,48 @@ TEST(BundleAdjustmentOptions, PriorCheck) {
   EXPECT_FALSE(options.Check());
 }
 
+TEST(BundleAdjustmentOptions, CameraBoundsCheck) {
+  BundleAdjustmentOptions options;
+  EXPECT_FALSE(options.camera_bounds.enabled);
+  EXPECT_DOUBLE_EQ(options.camera_bounds.min_focal_length_ratio,
+                   kDefaultMinFocalLengthRatio);
+  EXPECT_DOUBLE_EQ(options.camera_bounds.max_focal_length_ratio,
+                   kDefaultMaxFocalLengthRatio);
+  EXPECT_DOUBLE_EQ(options.camera_bounds.max_extra_param,
+                   kDefaultMaxExtraParam);
+  EXPECT_TRUE(options.Check());
+
+  options.camera_bounds.min_focal_length_ratio = 0.0;
+  EXPECT_FALSE(options.camera_bounds.Check());
+  EXPECT_FALSE(options.Check());
+  options.camera_bounds.min_focal_length_ratio =
+      std::numeric_limits<double>::infinity();
+  EXPECT_FALSE(options.camera_bounds.Check());
+  options.camera_bounds.min_focal_length_ratio = kDefaultMinFocalLengthRatio;
+
+  options.camera_bounds.max_focal_length_ratio = 0.05;
+  EXPECT_FALSE(options.camera_bounds.Check());
+  options.camera_bounds.max_focal_length_ratio =
+      std::numeric_limits<double>::quiet_NaN();
+  EXPECT_FALSE(options.camera_bounds.Check());
+  options.camera_bounds.max_focal_length_ratio = kDefaultMaxFocalLengthRatio;
+
+  options.camera_bounds.max_extra_param = -0.1;
+  EXPECT_FALSE(options.camera_bounds.Check());
+  options.camera_bounds.max_extra_param =
+      std::numeric_limits<double>::infinity();
+  EXPECT_FALSE(options.camera_bounds.Check());
+  options.camera_bounds.max_extra_param = 0.0;
+  EXPECT_TRUE(options.camera_bounds.Check());
+  options.camera_bounds.max_extra_param = kDefaultMaxExtraParam;
+
+  options.camera_bounds.enabled = true;
+  options.backend = BundleAdjustmentBackend::CASPAR;
+  EXPECT_FALSE(options.Check());
+  options.backend = BundleAdjustmentBackend::CERES;
+  EXPECT_TRUE(options.Check());
+}
+
 TEST(BundleAdjustmentSummary, IsSolutionUsable) {
   BundleAdjustmentSummary summary;
 

@@ -948,5 +948,33 @@ TEST(IncrementalPipelineOptions, EffBaMaxNumIterations) {
   EXPECT_EQ(options.EffBaGlobalMaxNumIterations(), 13);
 }
 
+TEST(IncrementalPipelineOptions, PropagatesCameraBounds) {
+  IncrementalPipelineOptions options;
+  EXPECT_FALSE(options.ba_bound_camera_params);
+  EXPECT_FALSE(options.LocalBundleAdjustment().camera_bounds.enabled);
+  EXPECT_FALSE(options.GlobalBundleAdjustment().camera_bounds.enabled);
+
+  options.ba_bound_camera_params = true;
+  options.min_focal_length_ratio = 0.2;
+  options.max_focal_length_ratio = 5.0;
+  options.max_extra_param = 0.5;
+  EXPECT_TRUE(options.Check());
+
+  for (const BundleAdjustmentOptions& ba_options :
+       {options.LocalBundleAdjustment(), options.GlobalBundleAdjustment()}) {
+    EXPECT_TRUE(ba_options.camera_bounds.enabled);
+    EXPECT_DOUBLE_EQ(ba_options.camera_bounds.min_focal_length_ratio, 0.2);
+    EXPECT_DOUBLE_EQ(ba_options.camera_bounds.max_focal_length_ratio, 5.0);
+    EXPECT_DOUBLE_EQ(ba_options.camera_bounds.max_extra_param, 0.5);
+  }
+
+  // Caspar does not support camera bounds in either local or global BA.
+  options.ba_local_backend = BundleAdjustmentBackend::CASPAR;
+  EXPECT_FALSE(options.Check());
+  options.ba_local_backend = BundleAdjustmentBackend::CERES;
+  options.ba_global_backend = BundleAdjustmentBackend::CASPAR;
+  EXPECT_FALSE(options.Check());
+}
+
 }  // namespace
 }  // namespace colmap

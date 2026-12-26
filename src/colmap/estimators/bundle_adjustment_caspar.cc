@@ -25,6 +25,8 @@ class CasparBundleAdjuster : public BundleAdjuster {
                        Reconstruction& reconstruction)
       : BundleAdjuster(options, config), reconstruction_(reconstruction) {
     VLOG(2) << "Creating Caspar bundle adjuster";
+    THROW_CHECK(!options_.camera_bounds.enabled)
+        << "Caspar bundle adjustment does not support camera parameter bounds.";
 
     LogUnsupportedOptions();
     BuildObservationCounts();

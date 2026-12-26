@@ -82,6 +82,10 @@ struct IncrementalPipelineOptions {
   bool ba_refine_principal_point = false;
   bool ba_refine_extra_params = true;
 
+  // Whether to bound camera parameters during bundle adjustment using
+  // min_focal_length_ratio, max_focal_length_ratio, and max_extra_param.
+  bool ba_bound_camera_params = false;
+
   // Whether to optimize rig poses during the reconstruction.
   bool ba_refine_sensor_from_rig = true;
 

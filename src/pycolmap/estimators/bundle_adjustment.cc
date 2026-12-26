@@ -309,6 +309,29 @@ void BindBundleAdjuster(py::module& m) {
                          "Which GPU to use for solving the problem.");
   MakeDataclass(PyCasparBundleAdjustmentOptions);
 
+  // Solver-agnostic camera parameter bounds options for bundle adjustment
+  using BACameraBoundsOpts = BundleAdjustmentCameraBoundsOptions;
+  auto PyBundleAdjustmentCameraBoundsOptions =
+      py::classh<BACameraBoundsOpts>(m, "BundleAdjustmentCameraBoundsOptions")
+          .def(py::init<>())
+          .def_readwrite("enabled",
+                         &BACameraBoundsOpts::enabled,
+                         "Whether to bound camera parameters to prevent "
+                         "degenerate intrinsics.")
+          .def_readwrite("min_focal_length_ratio",
+                         &BACameraBoundsOpts::min_focal_length_ratio,
+                         "Minimum focal length ratio relative to max(width, "
+                         "height).")
+          .def_readwrite("max_focal_length_ratio",
+                         &BACameraBoundsOpts::max_focal_length_ratio,
+                         "Maximum focal length ratio relative to max(width, "
+                         "height).")
+          .def_readwrite("max_extra_param",
+                         &BACameraBoundsOpts::max_extra_param,
+                         "Maximum magnitude of extra camera parameters.")
+          .def("check", &BACameraBoundsOpts::Check);
+  MakeDataclass(PyBundleAdjustmentCameraBoundsOptions);
+
   // Solver-agnostic pose-prior options for bundle adjustment
   using BAPosePriorOpts = BundleAdjustmentPosePriorOptions;
   auto PyBundleAdjustmentPosePriorOptions =
@@ -371,6 +394,9 @@ void BindBundleAdjuster(py::module& m) {
           .def_readwrite("min_track_length",
                          &BAOpts::min_track_length,
                          "Minimum track length for a 3D point.")
+          .def_readwrite("camera_bounds",
+                         &BAOpts::camera_bounds,
+                         "Camera parameter bounds bundle adjustment options.")
           .def_readwrite("pose_prior",
                          &BAOpts::pose_prior,
                          "Pose-prior bundle adjustment options.")

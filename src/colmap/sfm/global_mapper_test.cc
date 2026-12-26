@@ -212,5 +212,28 @@ TEST(GlobalMapperOptions, RefineSensorFromRigPropagatesToSubOptions) {
   EXPECT_FALSE(options.BundleAdjustment().refine_sensor_from_rig);
 }
 
+TEST(GlobalMapperOptions, CameraBoundsPropagateToRetriangulation) {
+  GlobalMapperOptions options;
+  options.bundle_adjustment.camera_bounds.min_focal_length_ratio = 0.25;
+  options.bundle_adjustment.camera_bounds.max_focal_length_ratio = 4.0;
+  options.bundle_adjustment.camera_bounds.max_extra_param = 0.5;
+
+  // Disabled bounds leave retriangulation thresholds untouched.
+  const IncrementalTriangulator::Options unbounded = options.Retriangulation();
+  EXPECT_DOUBLE_EQ(unbounded.min_focal_length_ratio,
+                   options.retriangulation.min_focal_length_ratio);
+  EXPECT_DOUBLE_EQ(unbounded.max_focal_length_ratio,
+                   options.retriangulation.max_focal_length_ratio);
+  EXPECT_DOUBLE_EQ(unbounded.max_extra_param,
+                   options.retriangulation.max_extra_param);
+
+  // Enabled bounds synchronize retriangulation thresholds with BA bounds.
+  options.bundle_adjustment.camera_bounds.enabled = true;
+  const IncrementalTriangulator::Options bounded = options.Retriangulation();
+  EXPECT_DOUBLE_EQ(bounded.min_focal_length_ratio, 0.25);
+  EXPECT_DOUBLE_EQ(bounded.max_focal_length_ratio, 4.0);
+  EXPECT_DOUBLE_EQ(bounded.max_extra_param, 0.5);
+}
+
 }  // namespace
 }  // namespace colmap
