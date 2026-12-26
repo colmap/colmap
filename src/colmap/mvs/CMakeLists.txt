@@ -108,6 +108,7 @@ if(CUDA_ENABLED)
         SRCS
             gpu_mat_prng.h gpu_mat_prng.cu
             gpu_mat_ref_image.h gpu_mat_ref_image.cu
+            packed_consistency_mask.h
             patch_match.h patch_match.cc
             patch_match_cuda.h patch_match_cuda.cu
         PUBLIC_LINK_LIBS
@@ -267,6 +268,7 @@ if(HIP_ENABLED)
         SRCS
             gpu_mat_prng.h gpu_mat_prng.cu
             gpu_mat_ref_image.h gpu_mat_ref_image.cu
+            packed_consistency_mask.h
             patch_match.h patch_match.cc
             patch_match_cuda.h patch_match_cuda.cu
         PUBLIC_LINK_LIBS
@@ -289,4 +291,15 @@ if(HIP_ENABLED)
         LINK_LIBS colmap_mvs_cuda
     )
     set_source_files_properties(gpu_mat_test.cu PROPERTIES LANGUAGE HIP)
+endif()
+
+if(CUDA_ENABLED OR HIP_ENABLED)
+    COLMAP_ADD_TEST(
+        NAME packed_consistency_mask_test
+        SRCS packed_consistency_mask_test.cu
+        LINK_LIBS colmap_mvs_cuda
+    )
+    if(HIP_ENABLED)
+        set_source_files_properties(packed_consistency_mask_test.cu PROPERTIES LANGUAGE HIP)
+    endif()
 endif()
