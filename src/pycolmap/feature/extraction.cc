@@ -165,6 +165,11 @@ void BindFeatureExtraction(py::module& m) {
                          "filtered resize. ~2-3x faster on high-resolution "
                          "images, at a small AUC cost visible only at the "
                          "tightest rotation-error thresholds.")
+          .def_readwrite("shrink_cuda_arenas",
+                         &LomaExtractionOptions::shrink_cuda_arenas,
+                         "Release unused CUDA memory after each LOMA_B "
+                         "detector and descriptor run. This can reduce peak "
+                         "memory use but may slow down extraction.")
           .def_readwrite("detector_model_path",
                          &LomaExtractionOptions::detector_model_path,
                          "Path to the ONNX model file for the LoMa detector "
