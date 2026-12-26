@@ -49,6 +49,8 @@ using cudaDeviceProp = hipDeviceProp_t;
 #define cudaSetDevice hipSetDevice
 #define cudaGetDeviceCount hipGetDeviceCount
 #define cudaGetDeviceProperties hipGetDeviceProperties
+using cudaFuncAttributes = hipFuncAttributes;
+#define cudaFuncGetAttributes hipFuncGetAttributes
 
 // Memory
 #define cudaMalloc hipMalloc
