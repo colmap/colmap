@@ -267,6 +267,12 @@ def test_camera_has_bogus_params(simple_camera: pycolmap.Camera) -> None:
     assert isinstance(result, bool)
 
 
+def test_camera_params_bounds(simple_camera: pycolmap.Camera) -> None:
+    lower, upper = simple_camera.params_bounds(0.1, 10.0, 1.0)
+    assert lower == [102.4, 102.4, 0.0, 0.0]
+    assert upper == [10240.0, 10240.0, 1024.0, 768.0]
+
+
 def test_camera_rescale_factor(simple_camera: pycolmap.Camera) -> None:
     simple_camera.rescale(2.0)
     assert simple_camera.width == 2048

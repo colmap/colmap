@@ -253,6 +253,16 @@ TEST(Camera, HasBogusParams) {
   EXPECT_TRUE(camera.HasBogusParams(0.1, 1.1, 1.0));
 }
 
+TEST(Camera, ParamsBounds) {
+  Camera camera;
+  EXPECT_THROW(camera.ParamsBounds(0.1, 10.0, 1.0), std::domain_error);
+  camera = Camera::CreateFromModelId(
+      1, SimpleRadialCameraModel::model_id, 1000.0, 1600, 1200);
+  const CameraParamBounds bounds = camera.ParamsBounds(0.1, 10.0, 1.0);
+  EXPECT_EQ(bounds.lower, (std::vector<double>{160.0, 0.0, 0.0, -1.0}));
+  EXPECT_EQ(bounds.upper, (std::vector<double>{16000.0, 1600.0, 1200.0, 1.0}));
+}
+
 TEST(Camera, CreateFromModelId) {
   Camera camera = Camera::CreateFromModelId(
       1, SimplePinholeCameraModel::model_id, 1.0, 1, 1);

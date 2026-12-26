@@ -189,6 +189,12 @@ struct Camera {
                              double max_focal_length_ratio,
                              double max_extra_param) const;
 
+  // Get lower and upper bounds for the parameters consistent with
+  // HasBogusParams.
+  inline CameraParamBounds ParamsBounds(double min_focal_length_ratio,
+                                        double max_focal_length_ratio,
+                                        double max_extra_param) const;
+
   // Project point in image plane to camera ray (not unit normalized).
   inline std::optional<Eigen::Vector2d> CamFromImg(
       const Eigen::Vector2d& image_point) const;
@@ -363,6 +369,17 @@ bool Camera::HasBogusParams(const double min_focal_length_ratio,
                                    min_focal_length_ratio,
                                    max_focal_length_ratio,
                                    max_extra_param);
+}
+
+CameraParamBounds Camera::ParamsBounds(const double min_focal_length_ratio,
+                                       const double max_focal_length_ratio,
+                                       const double max_extra_param) const {
+  return CameraModelParamsBounds(model_id,
+                                 width,
+                                 height,
+                                 min_focal_length_ratio,
+                                 max_focal_length_ratio,
+                                 max_extra_param);
 }
 
 std::optional<Eigen::Vector2d> Camera::CamFromImg(

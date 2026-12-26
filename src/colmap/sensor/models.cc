@@ -253,4 +253,28 @@ bool CameraModelHasBogusParams(const CameraModelId model_id,
   return false;
 }
 
+CameraParamBounds CameraModelParamsBounds(const CameraModelId model_id,
+                                          const size_t width,
+                                          const size_t height,
+                                          const double min_focal_length_ratio,
+                                          const double max_focal_length_ratio,
+                                          const double max_extra_param) {
+  switch (model_id) {
+#define CAMERA_MODEL_CASE(CameraModel)                       \
+  case CameraModel::model_id:                                \
+    return CameraModel::ParamsBounds(width,                  \
+                                     height,                 \
+                                     min_focal_length_ratio, \
+                                     max_focal_length_ratio, \
+                                     max_extra_param);       \
+    break;
+
+    CAMERA_MODEL_SWITCH_CASES
+
+#undef CAMERA_MODEL_CASE
+  }
+
+  return {};
+}
+
 }  // namespace colmap
