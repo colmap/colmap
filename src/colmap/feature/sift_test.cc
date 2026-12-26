@@ -20,6 +20,7 @@
 #include "thirdparty/VLFeat/covdet.h"
 #include "thirdparty/VLFeat/sift.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
@@ -210,6 +211,50 @@ INSTANTIATE_TEST_SUITE_P(
         SiftCpuExtractionParams{
             "CovariantAffineDSPSift", true, true, false, false, 22}),
     [](const auto& info) { return info.param.name; });
+
+TEST(VLFeatSift, SharedWorkspacePreservesDetectionAndDescription) {
+  constexpr int kWidth = 64;
+  constexpr int kHeight = 48;
+  std::array<float, kWidth * kHeight> pixels;
+  for (int y = 0; y < kHeight; ++y) {
+    for (int x = 0; x < kWidth; ++x) {
+      pixels[y * kWidth + x] = static_cast<float>(x + 2 * y) / kWidth;
+    }
+  }
+
+  const std::unique_ptr<VlSiftFilt, decltype(&vl_sift_delete)> separate(
+      vl_sift_new(kWidth, kHeight, 1, 1, -1), vl_sift_delete);
+  const std::unique_ptr<VlSiftFilt, decltype(&vl_sift_delete)> shared(
+      vl_sift_new_with_shared_workspace(kWidth, kHeight, 1, 1, -1),
+      vl_sift_delete);
+  ASSERT_NE(separate->dog, separate->grad);
+  ASSERT_EQ(shared->dog, shared->grad);
+  ASSERT_EQ(vl_sift_process_first_octave(separate.get(), pixels.data()),
+            VL_ERR_OK);
+  ASSERT_EQ(vl_sift_process_first_octave(shared.get(), pixels.data()),
+            VL_ERR_OK);
+  VlSiftKeypoint keypoint{};
+  vl_sift_keypoint_init(
+      separate.get(), &keypoint, kWidth / 2.0, kHeight / 2.0, 1.6);
+
+  const size_t dog_size =
+      4 * kWidth * kHeight * (separate->s_max - separate->s_min);
+  vl_sift_detect(separate.get());
+  const std::vector<float> dog(separate->dog, separate->dog + dog_size);
+  std::array<float, 128> expected{};
+  vl_sift_calc_keypoint_descriptor(
+      separate.get(), expected.data(), &keypoint, 0);
+  ASSERT_NE(expected, (std::array<float, 128>{}));
+  EXPECT_TRUE(std::equal(dog.begin(), dog.end(), separate->dog));
+
+  for (int i = 0; i < 2; ++i) {
+    vl_sift_detect(shared.get());
+    std::array<float, 128> descriptor{};
+    vl_sift_calc_keypoint_descriptor(
+        shared.get(), descriptor.data(), &keypoint, 0);
+    EXPECT_EQ(descriptor, expected);
+  }
+}
 
 TEST(VLFeatSift, SingletonOctavesHaveNoOrientationOrDescriptor) {
   const std::array<float, 8> pixels{};
