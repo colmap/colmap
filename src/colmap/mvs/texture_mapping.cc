@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <queue>
 #include <variant>
 
@@ -43,8 +44,32 @@ namespace colmap {
 namespace mvs {
 namespace {
 
+// Each triangle has at most one neighbor per edge occurrence.
+struct FaceNeighbors {
+  static constexpr size_t kMissing = std::numeric_limits<size_t>::max();
+  std::array<size_t, 3> face_ids = {kMissing, kMissing, kMissing};
+
+  void Add(const size_t face_id) {
+    const auto empty = std::find(face_ids.begin(), face_ids.end(), kMissing);
+    THROW_CHECK(empty != face_ids.end());
+    *empty = face_id;
+  }
+
+  void SortAndDeduplicate() {
+    std::sort(face_ids.begin(), face_ids.end());
+    std::fill(std::unique(face_ids.begin(), face_ids.end()),
+              face_ids.end(),
+              kMissing);
+  }
+
+  auto begin() const { return face_ids.begin(); }
+  auto end() const {
+    return std::find(face_ids.begin(), face_ids.end(), kMissing);
+  }
+};
+
 // Map from face index to its adjacent face indices.
-using FaceAdjacencyMap = std::vector<std::vector<size_t>>;
+using FaceAdjacencyMap = std::vector<FaceNeighbors>;
 
 // A connected component of faces sharing the same view.
 struct FaceRegion {
@@ -150,15 +175,13 @@ FaceAdjacencyMap BuildFaceAdjacency(const PlyMesh& mesh) {
   FaceAdjacencyMap adjacency(num_faces);
   for (const auto& [edge_key, faces] : edge_to_faces) {
     if (faces.num_faces == 2) {
-      adjacency[faces.face_ids[0]].push_back(faces.face_ids[1]);
-      adjacency[faces.face_ids[1]].push_back(faces.face_ids[0]);
+      adjacency[faces.face_ids[0]].Add(faces.face_ids[1]);
+      adjacency[faces.face_ids[1]].Add(faces.face_ids[0]);
     }
   }
 
   for (auto& neighbors : adjacency) {
-    std::sort(neighbors.begin(), neighbors.end());
-    neighbors.erase(std::unique(neighbors.begin(), neighbors.end()),
-                    neighbors.end());
+    neighbors.SortAndDeduplicate();
   }
 
   return adjacency;
