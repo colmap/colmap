@@ -284,8 +284,27 @@ void CorrespondenceGraph::ExtractMatchesBetweenImages(
   matches.reserve(num_correspondences);
 
   const Image& image1 = images_.at(image_id1);
+  const auto& offsets = image1.flat_corr_begs;
+  if (finalized_ && !offsets.empty() &&
+      offsets.back() == image1.flat_corrs.size()) {
+    point2D_t point2D_idx1 = 0;
+    for (size_t idx = 0; idx < image1.flat_corrs.size(); ++idx) {
+      const auto& corr = image1.flat_corrs[idx];
+      if (corr.image_id != image_id2) {
+        continue;
+      }
+      while (offsets[point2D_idx1 + 1] <= idx) {
+        ++point2D_idx1;
+      }
+      matches.emplace_back(point2D_idx1, corr.point2D_idx);
+      if (matches.size() == num_correspondences) {
+        return;
+      }
+    }
+    return;
+  }
   const point2D_t num_points2D1 =
-      finalized_ ? image1.flat_corr_begs.size() - 1 : image1.corrs.size();
+      finalized_ ? offsets.size() - 1 : image1.corrs.size();
   for (point2D_t point2D_idx1 = 0; point2D_idx1 < num_points2D1;
        ++point2D_idx1) {
     const CorrespondenceRange range =

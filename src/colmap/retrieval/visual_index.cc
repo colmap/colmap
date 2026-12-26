@@ -97,13 +97,11 @@ class FaissVisualIndex : public VisualIndex {
 
   size_t NumImages() const override { return image_ids_.size(); }
 
-  virtual int DescDim() const override { return kDescDim; }
+  int DescDim() const override { return kDescDim; }
 
-  virtual int EmbeddingDim() const override { return kEmbeddingDim; }
+  int EmbeddingDim() const override { return kEmbeddingDim; }
 
-  virtual FeatureExtractorType FeatureType() const override {
-    return feature_type_;
-  }
+  FeatureExtractorType FeatureType() const override { return feature_type_; }
 
   void Add(const IndexOptions& options,
            int image_id,
@@ -649,7 +647,6 @@ class FaissVisualIndex : public VisualIndex {
 
   // The search structure on the quantized descriptor space.
   std::unique_ptr<faiss::IndexIVF> index_;
-  std::unique_ptr<faiss::Index> quantizer_;
 
   // The inverted index of the database.
   InvertedIndexType inverted_index_;

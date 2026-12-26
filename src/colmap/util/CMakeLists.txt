@@ -31,8 +31,6 @@ COLMAP_ADD_LIBRARY(
         glog::glog
         ${COLMAP_BOOST_HEADER_LIBS}
         OpenImageIO::OpenImageIO
-    PRIVATE_LINK_LIBS
-        $<$<AND:$<CXX_COMPILER_ID:GNU>,$<VERSION_LESS:$<CXX_COMPILER_VERSION>,9.0>>:-lstdc++fs>
 )
 if(DOWNLOAD_ENABLED)
     target_link_libraries(colmap_util PRIVATE CURL::libcurl)
@@ -53,6 +51,10 @@ if(ONNX_ENABLED)
         PUBLIC_LINK_LIBS onnxruntime::onnxruntime
         PRIVATE_LINK_LIBS colmap_util
     )
+    if(CUDA_ENABLED)
+        # GetCudaDeviceMemory decides when to shrink the CUDA arena.
+        target_link_libraries(colmap_onnx_util PRIVATE colmap_util_cuda)
+    endif()
 endif()
 if(GUI_ENABLED)
     set(COLMAP_UTIL_QT_LIBS

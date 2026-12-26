@@ -29,14 +29,11 @@ RUN apt-get update && \
         build-essential \
         libboost-program-options-dev \
         libboost-graph-dev \
-        libboost-system-dev \
         libeigen3-dev \
         libopenimageio-dev \
         openimageio-tools \
         libmetis-dev \
         libgoogle-glog-dev \
-        libgtest-dev \
-        libgmock-dev \
         libsqlite3-dev \
         libglew-dev \
         qt6-base-dev \
@@ -85,7 +82,6 @@ FROM nvidia/cuda:${NVIDIA_CUDA_VERSION}-runtime-ubuntu${UBUNTU_VERSION} AS runti
 # build dependencies are not needed.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends --no-install-suggests \
-        libboost-program-options1.83.0 \
         libc6 \
         libomp5 \
         libopengl0 \
@@ -115,5 +111,5 @@ RUN apt-get update && \
 # (/usr/local/), which simplifies environment variables. It also allows the user
 # of this Docker image to use it as a base image for compiling against COLMAP as
 # a library. For instance, CMake will be able to find COLMAP easily with the
-# command: find_package(COLMAP REQUIRED).
+# command: find_package(colmap REQUIRED).
 COPY --from=builder /colmap-install/ /usr/local/

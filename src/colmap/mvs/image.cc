@@ -13,7 +13,7 @@
 namespace colmap {
 namespace mvs {
 
-Image::Image() {}
+Image::Image() = default;
 
 Image::Image(const std::filesystem::path& path,
              const size_t width,

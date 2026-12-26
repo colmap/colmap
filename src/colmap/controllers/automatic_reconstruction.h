@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "colmap/controllers/image_reader.h"
 #include "colmap/controllers/option_manager.h"
 #include "colmap/estimators/bundle_adjustment.h"
 #include "colmap/scene/reconstruction_manager.h"
@@ -46,12 +47,8 @@ class AutomaticReconstructionController : public Thread {
     // Whether to perform low- or high-quality reconstruction.
     Quality quality = Quality::HIGH;
 
-    // Whether to use shared intrinsics or not.
-    bool single_camera = false;
-
-    // Whether to use shared intrinsics or not for all images in the same
-    // sub-folder.
-    bool single_camera_per_folder = false;
+    // How cameras are shared across images.
+    CameraMode camera_mode = CameraMode::AUTO;
 
     // Which camera model to use for images.
     std::string camera_model = "SIMPLE_RADIAL";

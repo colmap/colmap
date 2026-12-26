@@ -99,7 +99,7 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.mapper->image_names = {options_.image_names.begin(),
                                          options_.image_names.end()};
 
-  // Must come after quality, which sets the number of SIFT features.
+  // Must come after quality, which sets the feature count per extractor.
   if (options_.max_num_features > 0) {
     option_manager_.feature_extraction->sift->max_num_features =
         options_.max_num_features;
@@ -207,8 +207,7 @@ void AutomaticReconstructionController::Setup() {
   if (options_.extraction) {
     ImageReaderOptions& reader_options = *option_manager_.image_reader;
     reader_options.mask_path = options_.mask_path;
-    reader_options.single_camera = options_.single_camera;
-    reader_options.single_camera_per_folder = options_.single_camera_per_folder;
+    reader_options.camera_mode = options_.camera_mode;
     reader_options.camera_model = options_.camera_model;
     reader_options.camera_params = options_.camera_params;
     reader_options.image_path = *option_manager_.image_path;

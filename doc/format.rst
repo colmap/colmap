@@ -197,7 +197,9 @@ COLMAP uses the following workspace folder structure::
     │   +── image2.jpg
     │   +── ...
     +── sparse
+    │   +── rigs.txt
     │   +── cameras.txt
+    │   +── frames.txt
     │   +── images.txt
     │   +── points3D.txt
     +── stereo
@@ -218,6 +220,7 @@ COLMAP uses the following workspace folder structure::
     +── fused.ply
     +── meshed-poisson.ply
     +── meshed-delaunay.ply
+    +── meshed-advancing-front.ply
     +── textured
     │   +── mesh.ply
     │   +── texture.png
@@ -227,7 +230,8 @@ COLMAP uses the following workspace folder structure::
 Here, the ``images`` folder contains the undistorted images, the ``sparse`` folder
 contains the sparse reconstruction with undistorted cameras, the ``stereo`` folder
 contains the stereo reconstruction results, ``fused.ply``, ``meshed-poisson.ply``,
-and ``meshed-delaunay.ply`` are the results of the fusion and meshing procedure,
+``meshed-delaunay.ply``, and ``meshed-advancing-front.ply`` are the results of the
+fusion and meshing procedure,
 the ``textured`` folder contains the textured mesh (``mesh.ply`` with per-face UV
 coordinates and ``texture.png`` with the texture atlas) produced by
 ``mesh_texturer``, and ``run-colmap-geometric.sh`` and

@@ -11,9 +11,12 @@ Python with pycolmap.
 The database contains the following tables:
 
 - rigs
+- rig_sensors
 - cameras
 - frames
+- frame_data
 - images
+- pose_priors
 - keypoints
 - descriptors
 - matches
@@ -27,15 +30,18 @@ Rigs and Sensors
 ----------------
 
 The relation between rigs and sensors (cameras, etc.) is 1-to-N with one sensor
-being chosen as the reference sensor to define the origin of the rig. Each sensor
-must only be part of one rig.
+being chosen as the reference sensor (stored in ``rigs``) to define the origin
+of the rig. Non-reference sensors and their optional ``sensor_from_rig`` poses
+are stored in ``rig_sensors``. Each sensor must only be part of one rig.
 
 
 Rigs and Frames
 ---------------
 
-The relation between rigs and frames is 1-to-N, where a frame defines a specific
-instance of the rig with all or a subset of sensors exposed at the same time.
+The relation between rigs and frames is 1-to-N, where a frame (in ``frames``)
+defines a specific instance of the rig with all or a subset of sensors exposed
+at the same time. The individual sensor measurements belonging to each frame
+are linked in ``frame_data``.
 
 
 Cameras and Images
@@ -46,6 +52,9 @@ implications for Structure-from-Motion, since one camera shares the same
 intrinsic parameters (focal length, principal point, distortion, etc.), while
 every image has separate extrinsic parameters (orientation and location).
 
+The ``cameras`` table uses a composite primary key ``(camera_id, source)``,
+allowing multiple calibration sources (e.g., ``GUESS``, ``EXIF``, ``USER``,
+or learned single-view calibration) to be stored for the same ``camera_id``.
 The intrinsic parameters of cameras are stored as contiguous binary blobs in
 ``float64``, ordered as specified in ``src/colmap/sensor/models.h``. COLMAP only
 uses cameras that are referenced by images, all other cameras are ignored.
@@ -57,6 +66,15 @@ locations, as long as the relative folder structure is preserved.
 When manually inserting images and cameras into the database, make sure
 that all identifiers are positive and non-zero, i.e. ``image_id > 0``
 and ``camera_id > 0``.
+
+
+Pose Priors
+-----------
+
+Prior sensor pose information (such as GPS positions, position covariances,
+and EXIF-derived gravity directions) is stored in the ``pose_priors`` table,
+associated with a sensor measurement via ``(corr_data_id, corr_sensor_id,
+corr_sensor_type)`` and a ``coordinate_system`` enum (WGS84 or Cartesian).
 
 
 Keypoints and Descriptors
@@ -83,9 +101,11 @@ table. The data type and dimensionality depend on the feature extractor:
 - **LOMA_B128**: ``float32`` descriptors with 128 dimensions (512 bytes per
   feature).
 
-The ``cols`` column in the descriptors table specifies the number of bytes per
-descriptor row. For ``uint8`` descriptors, this equals the descriptor dimension.
-For ``float32`` descriptors, this equals ``4 * dimension``.
+The ``type`` column in the descriptors table records the feature extractor type
+(see ``FeatureExtractorType`` in ``src/colmap/feature/types.h``), and the
+``cols`` column specifies the number of bytes per descriptor row. For ``uint8``
+descriptors, this equals the descriptor dimension. For ``float32`` descriptors,
+this equals ``4 * dimension``.
 
 In both tables, the ``rows`` table specifies the number of detected features per
 image, while ``rows=0`` means that an image has no features. For feature matching
@@ -116,7 +136,7 @@ and image identifiers can be uniquely determined from the ``pair_id`` as::
 
     def pair_id_to_image_ids(pair_id):
         image_id2 = pair_id % 2147483647
-        image_id1 = (pair_id - image_id2) / 2147483647
+        image_id1 = (pair_id - image_id2) // 2147483647
         return image_id1, image_id2
 
 The ``pair_id`` enables efficient database queries, as the matches tables may

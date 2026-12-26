@@ -48,7 +48,6 @@ struct CollapseCandidate {
   size_t v1 = 0;
   size_t v2 = 0;
   Eigen::Vector3d optimal_position = Eigen::Vector3d::Zero();
-  Eigen::Vector3f optimal_color = Eigen::Vector3f::Zero();
   uint32_t timestamp_v1 = 0;
   uint32_t timestamp_v2 = 0;
 };
@@ -98,8 +97,7 @@ double ComputeQuadricError(const Eigen::Matrix4d& Q,
 
 CollapseCandidate ComputeEdgeCollapse(const std::vector<VertexData>& vertices,
                                       const size_t v1,
-                                      const size_t v2,
-                                      const bool interpolate_colors) {
+                                      const size_t v2) {
   CollapseCandidate candidate;
   candidate.v1 = v1;
   candidate.v2 = v2;
@@ -108,8 +106,7 @@ CollapseCandidate ComputeEdgeCollapse(const std::vector<VertexData>& vertices,
 
   const Eigen::Matrix4d Q_bar = vertices[v1].quadric + vertices[v2].quadric;
 
-  // Precompute per-vertex errors (used by fallback position solve and
-  // non-interpolated color selection).
+  // Precompute per-vertex errors for the fallback position solve.
   const double err_v1 = ComputeQuadricError(Q_bar, vertices[v1].position);
   const double err_v2 = ComputeQuadricError(Q_bar, vertices[v2].position);
 
@@ -145,26 +142,29 @@ CollapseCandidate ComputeEdgeCollapse(const std::vector<VertexData>& vertices,
     }
   }
 
-  // Compute optimal color.
-  if (interpolate_colors) {
-    const Eigen::Vector3d edge_dir =
-        vertices[v2].position - vertices[v1].position;
-    const double edge_len_sq = edge_dir.squaredNorm();
-    float t = 0.5f;
-    if (edge_len_sq > 0) {
-      t = static_cast<float>(
-          (candidate.optimal_position - vertices[v1].position).dot(edge_dir) /
-          edge_len_sq);
-      t = std::clamp(t, 0.0f, 1.0f);
-    }
-    candidate.optimal_color =
-        (1.0f - t) * vertices[v1].color + t * vertices[v2].color;
-  } else {
-    candidate.optimal_color =
-        (err_v1 <= err_v2) ? vertices[v1].color : vertices[v2].color;
+  return candidate;
+}
+
+Eigen::Vector3f ComputeCollapseColor(const VertexData& v1,
+                                     const VertexData& v2,
+                                     const Eigen::Vector3d& optimal_position,
+                                     const bool interpolate_colors) {
+  if (!interpolate_colors) {
+    const Eigen::Matrix4d Q_bar = v1.quadric + v2.quadric;
+    const double err_v1 = ComputeQuadricError(Q_bar, v1.position);
+    const double err_v2 = ComputeQuadricError(Q_bar, v2.position);
+    return err_v1 <= err_v2 ? v1.color : v2.color;
   }
 
-  return candidate;
+  const Eigen::Vector3d edge_dir = v2.position - v1.position;
+  const double edge_len_sq = edge_dir.squaredNorm();
+  float t = 0.5f;
+  if (edge_len_sq > 0) {
+    t = static_cast<float>((optimal_position - v1.position).dot(edge_dir) /
+                           edge_len_sq);
+    t = std::clamp(t, 0.0f, 1.0f);
+  }
+  return (1.0f - t) * v1.color + t * v2.color;
 }
 
 bool WouldCauseFlip(const std::vector<VertexData>& vertices,
@@ -321,21 +321,24 @@ PlyMesh SimplifyMesh(const PlyMesh& mesh,
   // Boundary preservation quadrics (Section 6, geometric discontinuity only).
   if (options.boundary_weight > 0) {
     LOG(INFO) << "Computing boundary preservation quadrics...";
-    // Build edge-to-face mapping.
-    NodeHashMap<Edge, std::vector<size_t>, PairHash> edge_faces;
+    // Retain the sole incident face; num_faces marks repeated edges.
+    NodeHashMap<Edge, size_t, PairHash> edge_faces;
     edge_faces.reserve(num_faces * 3 / 2);
     for (size_t fi = 0; fi < num_faces; ++fi) {
       if (face_removed[fi]) continue;
       const auto& f = face_indices[fi];
       for (int j = 0; j < 3; ++j) {
-        edge_faces[MakeEdge(f[j], f[(j + 1) % 3])].push_back(fi);
+        const auto [it, inserted] =
+            edge_faces.try_emplace(MakeEdge(f[j], f[(j + 1) % 3]), fi);
+        if (!inserted) {
+          it->second = num_faces;
+        }
       }
     }
 
-    for (const auto& [edge, faces_list] : edge_faces) {
-      if (faces_list.size() != 1) continue;
+    for (const auto& [edge, fi] : edge_faces) {
+      if (fi == num_faces) continue;
 
-      const size_t fi = faces_list[0];
       const auto& f = face_indices[fi];
       const Eigen::Vector3d& p0 = vertex_data[f[0]].position;
       const Eigen::Vector3d& p1 = vertex_data[f[1]].position;
@@ -384,12 +387,13 @@ PlyMesh SimplifyMesh(const PlyMesh& mesh,
     const int64_t num_edges_signed = static_cast<int64_t>(unique_edges.size());
 #pragma omp parallel for schedule(static) num_threads(eff_num_threads)
     for (int64_t i = 0; i < num_edges_signed; ++i) {
-      initial_candidates[i] = ComputeEdgeCollapse(vertex_data,
-                                                  unique_edges[i].first,
-                                                  unique_edges[i].second,
-                                                  options.interpolate_colors);
+      initial_candidates[i] = ComputeEdgeCollapse(
+          vertex_data, unique_edges[i].first, unique_edges[i].second);
     }
   }
+
+  // The edge list is no longer needed once all candidates are computed.
+  std::vector<Edge>().swap(unique_edges);
 
   // Step 4: Initialize priority queue from the computed candidates in O(n).
   using MinHeap = std::priority_queue<CollapseCandidate,
@@ -441,8 +445,11 @@ PlyMesh SimplifyMesh(const PlyMesh& mesh,
     const size_t v1 = candidate.v1;
     const size_t v2 = candidate.v2;
 
+    vertex_data[v1].color = ComputeCollapseColor(vertex_data[v1],
+                                                 vertex_data[v2],
+                                                 candidate.optimal_position,
+                                                 options.interpolate_colors);
     vertex_data[v1].position = candidate.optimal_position;
-    vertex_data[v1].color = candidate.optimal_color;
     vertex_data[v1].quadric += vertex_data[v2].quadric;
 
     // Process faces adjacent to v2.
@@ -503,8 +510,7 @@ PlyMesh SimplifyMesh(const PlyMesh& mesh,
     // Recompute candidates for all edges incident to v1.
     for (const size_t u : vertex_data[v1].adjacent_vertices) {
       if (vertex_data[u].removed) continue;
-      pq.push(
-          ComputeEdgeCollapse(vertex_data, v1, u, options.interpolate_colors));
+      pq.push(ComputeEdgeCollapse(vertex_data, v1, u));
     }
 
     // Log progress at 10% intervals.

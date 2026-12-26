@@ -51,7 +51,7 @@ struct ImuMeasurement {
   Eigen::Vector3d gyro = Eigen::Vector3d::Zero();
   Eigen::Vector3d accel = Eigen::Vector3d::Zero();
 
-  ImuMeasurement() {}
+  ImuMeasurement() = default;
   ImuMeasurement(timestamp_t timestamp,
                  const Eigen::Vector3d& gyro,
                  const Eigen::Vector3d& accel)

@@ -58,7 +58,6 @@ endif()
 # there they have to be named one by one. COLMAP_BOOST_HEADER_LIBS below is what
 # the targets link against.
 set(COLMAP_BOOST_HEADER_COMPONENTS
-    algorithm
     container_hash
     heap
     preprocessor
@@ -70,9 +69,7 @@ set(COLMAP_BOOST_HEADER_COMPONENTS
 if(COLMAP_BOOST_FROM_SYSTEM)
     find_package(Boost ${COLMAP_FIND_TYPE} COMPONENTS
                  graph
-                 program_options
-                 OPTIONAL_COMPONENTS
-                 system)
+                 program_options)
     set(COLMAP_BOOST_HEADER_LIBS Boost::headers)
     if("${Boost_VERSION_STRING}" VERSION_LESS "${COLMAP_MIN_BOOST_VERSION}")
         message(FATAL_ERROR
@@ -138,11 +135,16 @@ elseif(FETCH_BOOST)
     set(COLMAP_BOOST_INSTALL_CMAKEDIR
         "${BOOST_INSTALL_CMAKEDIR}/Boost-${COLMAP_FETCH_BOOST_VERSION}")
     message(STATUS "Configuring Boost ${COLMAP_FETCH_BOOST_VERSION}...")
+    set(_boost_fetch_args "")
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.25")
+        set(_boost_fetch_args SYSTEM)
+    endif()
     FetchContent_Declare(Boost
         URL https://github.com/boostorg/boost/releases/download/boost-${COLMAP_FETCH_BOOST_VERSION}/boost-${COLMAP_FETCH_BOOST_VERSION}-cmake.tar.xz
         URL_HASH SHA256=9bed76128d4e46755dbe818487788c6fceb6f72b378f4daa49b7e1e600d9088d
-        SYSTEM
+        ${_boost_fetch_args}
     )
+    unset(_boost_fetch_args)
     FetchContent_MakeAvailable(Boost)
     set(CMAKE_INSTALL_INCLUDEDIR "${_colmap_install_includedir}")
     set(CMAKE_INSTALL_LIBDIR "${_colmap_install_libdir}")
@@ -166,10 +168,13 @@ if(NOT TARGET SQLite3::SQLite3 AND TARGET SQLite::SQLite3)
     add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
 endif()
 
+# OpenGL and GLEW are only used by the GUI and the CUDA SIFT GPU backend.
+if(GUI_ENABLED OR CUDA_ENABLED)
 set(OpenGL_GL_PREFERENCE GLVND)
 find_package(OpenGL ${COLMAP_FIND_TYPE})
 
 find_package(Glew ${COLMAP_FIND_TYPE})
+endif()
 
 find_package(Git)
 
@@ -189,15 +194,7 @@ endif()
 # with a "target already exists" error (see issue #3347). By finding Ceres first,
 # Ceres creates glog::glog itself, and our subsequent find_package(Glog) reuses
 # the existing target instead.
-find_package(Ceres ${COLMAP_FIND_TYPE})
-if(NOT TARGET Ceres::ceres)
-    # Older Ceres versions don't come with an imported interface target.
-    add_library(Ceres::ceres INTERFACE IMPORTED)
-    target_include_directories(
-        Ceres::ceres INTERFACE ${CERES_INCLUDE_DIRS})
-    target_link_libraries(
-        Ceres::ceres INTERFACE ${CERES_LIBRARIES})
-endif()
+find_package(Ceres 2.0 ${COLMAP_FIND_TYPE})
 
 find_package(Glog ${COLMAP_FIND_TYPE})
 if(DEFINED glog_VERSION_MAJOR)
@@ -346,46 +343,13 @@ endif()
 
 set(COLMAP_LINK_DIRS ${Boost_LIBRARY_DIRS})
 
-set(CUDA_MIN_VERSION "7.0")
 if(CUDA_ENABLED)
-    if(CMAKE_VERSION VERSION_LESS 3.17)
-        find_package(CUDA QUIET)
-        if(CUDA_FOUND)
-            message(STATUS "Found CUDA version ${CUDA_VERSION} installed in "
-                    "${CUDA_TOOLKIT_ROOT_DIR} via legacy CMake (<3.17) module. "
-                    "Using the legacy CMake module means that any installation of "
-                    "COLMAP will require that the CUDA libraries are "
-                    "available under LD_LIBRARY_PATH.")
-            message(STATUS "Found CUDA ")
-            message(STATUS "  Includes : ${CUDA_INCLUDE_DIRS}")
-            message(STATUS "  Libraries : ${CUDA_LIBRARIES}")
-
-            enable_language(CUDA)
-
-            macro(declare_imported_cuda_target module)
-                add_library(CUDA::${module} INTERFACE IMPORTED)
-                target_include_directories(
-                    CUDA::${module} INTERFACE ${CUDA_INCLUDE_DIRS})
-                target_link_libraries(
-                    CUDA::${module} INTERFACE ${CUDA_${module}_LIBRARY} ${ARGN})
-            endmacro()
-
-            declare_imported_cuda_target(cudart ${CUDA_LIBRARIES})
-            declare_imported_cuda_target(curand ${CUDA_LIBRARIES})
-
-            set(CUDAToolkit_VERSION "${CUDA_VERSION_STRING}")
-            set(CUDAToolkit_BIN_DIR "${CUDA_TOOLKIT_ROOT_DIR}/bin")
-        else()
-            message(STATUS "Disabling CUDA support (not found)")
-        endif()
+    find_package(CUDAToolkit QUIET)
+    if(CUDAToolkit_FOUND)
+        set(CUDA_FOUND ON)
+        enable_language(CUDA)
     else()
-        find_package(CUDAToolkit QUIET)
-        if(CUDAToolkit_FOUND)
-            set(CUDA_FOUND ON)
-            enable_language(CUDA)
-        else()
-            message(STATUS "Disabling CUDA support (not found)")
-        endif()
+        message(STATUS "Disabling CUDA support (not found)")
     endif()
 else()
     message(STATUS "Disabling CUDA support")

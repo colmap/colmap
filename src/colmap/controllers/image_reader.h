@@ -4,12 +4,52 @@
 
 #include "colmap/scene/database.h"
 #include "colmap/sensor/bitmap.h"
+#include "colmap/util/enum_utils.h"
 #include "colmap/util/hash_containers.h"
 
 #include <filesystem>
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace colmap {
+namespace internal {
+
+struct CameraGroupKey {
+  std::string folder;
+  size_t width = 0;
+  size_t height = 0;
+  Bitmap::ExifCameraInfo exif;
+
+  bool operator==(const CameraGroupKey& other) const;
+};
+
+struct CameraGroupKeyHash {
+  size_t operator()(const CameraGroupKey& key) const;
+};
+
+}  // namespace internal
+
+// Defines how cameras are shared across images during reading:
+// - AUTO: Share cameras only when images have full EXIF metadata (Make, Model,
+//   FocalLength) and identical dimensions; otherwise create a camera per image.
+// - SINGLE: Use one camera for all images (requires identical dimensions).
+// - PER_FOLDER: Use one camera per sub-folder (requires identical dimensions
+//   within each sub-folder).
+// - PER_IMAGE: Create a separate camera for each image.
+// - PER_RESOLUTION: Share cameras for images with identical dimensions and
+//   matching EXIF camera tags (Make, Model, FocalLength); EXIF-less images are
+//   grouped by resolution and never merged with EXIF-tagged images.
+// - PER_FOLDER_AND_RESOLUTION: Same as PER_RESOLUTION, additionally splitting
+//   cameras per sub-folder.
+MAKE_ENUM_CLASS_OVERLOAD_STREAM(CameraMode,
+                                0,
+                                AUTO,
+                                SINGLE,
+                                PER_FOLDER,
+                                PER_IMAGE,
+                                PER_RESOLUTION,
+                                PER_FOLDER_AND_RESOLUTION);
 
 struct ImageReaderOptions {
   // Root path to folder which contains the images.
@@ -39,13 +79,9 @@ struct ImageReaderOptions {
   // will be extracted from EXIF, i.e. principal point and focal length.
   std::string camera_params;
 
-  // Whether to use the same camera for all images.
-  bool single_camera = false;
+  // How cameras are shared across images.
+  CameraMode camera_mode = CameraMode::AUTO;
 
-  // Whether to use the same camera for all images in the same sub-folder.
-  bool single_camera_per_folder = false;
-  // Whether to use a different camera for each image.
-  bool single_camera_per_image = false;
   // Whether to explicitly use an existing camera for all images. Note that in
   // this case the specified camera model and parameters are ignored.
   int existing_camera_id = kInvalidCameraId;
@@ -91,18 +127,19 @@ class ImageReader {
   static std::string StatusToString(Status status);
 
  private:
+  bool HasExistingCamera() const;
+  std::optional<internal::CameraGroupKey> ComputeCameraGroupKey(
+      const std::string& image_folder, const Bitmap* bitmap) const;
+  Camera CreateCameraFromBitmap(const Bitmap& bitmap) const;
+
   // Image reader options.
   ImageReaderOptions options_;
   Database* database_;
   // Index of previously processed image.
   size_t image_index_;
-  // Previously processed rig/camera.
-  Rig prev_rig_;
-  Camera prev_camera_;
-  NodeHashMap<std::string, camera_t> camera_model_to_id_;
-  // Names of image sub-folders.
-  std::string prev_image_folder_;
-  FlatHashSet<std::string> image_folders_;
+  // Mapping from camera grouping key to database camera ID.
+  FlatHashMap<internal::CameraGroupKey, camera_t, internal::CameraGroupKeyHash>
+      camera_group_to_id_;
 };
 
 }  // namespace colmap

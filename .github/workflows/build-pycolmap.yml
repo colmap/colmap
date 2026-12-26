@@ -58,20 +58,8 @@ jobs:
       # the oldest supported one, so that version-specific breakage does not
       # reach main, and cp312, the oldest version supported by the pinned Sphinx
       # used in the docs job, which reuses this wheel.
-      PULL_REQUEST_CIBW_BUILD: cp3{10,12}-{macosx,manylinux,win}*
+      PULL_REQUEST_CIBW_BUILD: cp3{11,12}-{macosx,manylinux,win}*
     steps: &build-steps
-      - name: Free disk space
-        if: runner.os == 'Linux' && matrix.config.cudaEnabled
-        uses: jlumbroso/free-disk-space@v2.0.0
-        with:
-          preinstalled-runtimes: false
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: true
-          docker-images: true
-          swap-storage: true
-
       - uses: actions/checkout@v7
 
       - name: Restore compiler cache
@@ -201,7 +189,6 @@ jobs:
           CONFIG_SETTINGS="${CONFIG_SETTINGS} cmake.define.VCPKG_INSTALLED_DIR=/project/build/vcpkg_installed"
           CONFIG_SETTINGS="${CONFIG_SETTINGS} cmake.define.pybind11_DIR=/compiler-cache/build-requirements/pybind11/share/cmake/pybind11"
           CONFIG_SETTINGS="${CONFIG_SETTINGS} cmake.define.WERROR_ENABLED=ON"
-          echo "CIBW_CONFIG_SETTINGS_LINUX=${CONFIG_SETTINGS}" >> "$GITHUB_ENV"
 
           # Remap caching paths to the container
           CONTAINER_COMPILER_CACHE_DIR="/compiler-cache"
@@ -226,21 +213,25 @@ jobs:
           echo "CIBW_ENVIRONMENT_PASS_LINUX=${CIBW_ENVIRONMENT_PASS_LINUX}" >> "$GITHUB_ENV"
 
           if [ "${{ matrix.config.cudaEnabled }}" = "true" ]; then
-            CIBW_MANYLINUX_X86_64_IMAGE="pytorch/manylinux2_28-builder:cuda12.9"
+            CONFIG_SETTINGS="${CONFIG_SETTINGS} cmake.define.CUDAToolkit_ROOT=/usr/local/cuda"
+            CONFIG_SETTINGS="${CONFIG_SETTINGS} cmake.define.CMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc"
             CIBW_REPAIR_WHEEL_COMMAND="auditwheel repair --exclude libcudart* --exclude libcurand* -w {dest_dir} {wheel}"
             echo "CIBW_REPAIR_WHEEL_COMMAND=${CIBW_REPAIR_WHEEL_COMMAND}" >> "$GITHUB_ENV"
             # Edit pyproject.toml to change package name to pycolmap-cuda12 and add CUDA Runtime native Libraries and CURAND native runtime libraries to dependencies
             pip install tomlkit
             python python/ci/update_pyproject_toml.py --name "pycolmap-cuda12" --add-deps "cuda-toolkit[cudart,curand]>=12,<13"
-          else
-            CIBW_MANYLINUX_X86_64_IMAGE="quay.io/pypa/manylinux_2_28_x86_64"
           fi
 
-          echo "CIBW_MANYLINUX_X86_64_IMAGE=${CIBW_MANYLINUX_X86_64_IMAGE}" >> "$GITHUB_ENV"
+          echo "CIBW_CONFIG_SETTINGS_LINUX=${CONFIG_SETTINGS}" >> "$GITHUB_ENV"
+
+          # Always use the official PyPA manylinux image (CUDA 12.9 is installed
+          # inside the container by install-colmap-almalinux.sh when enabled),
+          # so CPython interpreters stay up to date with cibuildwheel.
+          echo "CIBW_MANYLINUX_X86_64_IMAGE=quay.io/pypa/manylinux_2_28_x86_64" >> "$GITHUB_ENV"
 
 
       - name: Build wheels
-        uses: pypa/cibuildwheel@v4.3.0
+        uses: pypa/cibuildwheel@v4.4.0
         with:
           package-dir: ./
         env:
@@ -322,7 +313,7 @@ jobs:
   pypi-publish:
     name: Publish wheels to PyPI
     needs: [build, build-gated]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment:
       name: pypi
       # This URL is only for display in the GitHub UI
@@ -354,6 +345,8 @@ jobs:
     name: Build and deploy documentation
     needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7   # conf.py's get_git_revision() needs a git checkout
 
@@ -365,7 +358,8 @@ jobs:
             docs:
               - 'doc/**'
               - 'CHANGELOG.rst'
-              - 'python/**'   # pycolmap bindings feed the autodoc API pages
+              - 'python/**'
+              - 'src/pycolmap/**'   # pycolmap bindings feed the autodoc API pages
 
       - uses: actions/setup-python@v7
         with:

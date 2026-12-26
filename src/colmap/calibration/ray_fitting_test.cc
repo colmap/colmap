@@ -3,11 +3,11 @@
 #include "colmap/calibration/ray_fitting.h"
 
 #include "colmap/scene/camera.h"
+#include "colmap/util/hash_containers.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <unordered_set>
 
 #include <gtest/gtest.h>
 
@@ -78,8 +78,7 @@ TEST_P(RayFittingTest, RoundTripRecoversParameters) {
   EXPECT_LE(fitted.final_cost, fitted.initial_cost);
   EXPECT_LT(fitted.final_cost, 1e-10);
   const span<const size_t> extra_idxs = CameraModelExtraParamsIdxs(model_id);
-  const std::unordered_set<size_t> extra_set(extra_idxs.begin(),
-                                             extra_idxs.end());
+  const FlatHashSet<size_t> extra_set(extra_idxs.begin(), extra_idxs.end());
   for (size_t i = 0; i < test_case.params.size(); ++i) {
     if (extra_set.count(i) > 0 && test_case.skip_extra_param_check) {
       continue;

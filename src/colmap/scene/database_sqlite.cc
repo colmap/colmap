@@ -518,25 +518,8 @@ void WriteFrameData(const frame_t frame_id,
   }
 }
 
-// TODO(jsch): Change is_deprecated_image_prior default to false after next
-// version release (3.14 or 4.0) and remove the parameter in (3.15 or 4.1).
-void MaybeThrowDeprecatedPosePriorError(bool is_deprecated_image_prior) {
-  if (is_deprecated_image_prior) {
-    throw std::runtime_error(
-        "PosePrior API has changed: pose priors are now associated with "
-        "frames, not images. Please update your code to use frames "
-        "instead of image IDs. Data is automatically migrated upon opening a "
-        "database. Update your API usage accordingly and add pose priors to "
-        "frame data.");
-  }
-}
-
 class SqliteDatabase : public Database {
  public:
-  SqliteDatabase() = delete;
-  explicit SqliteDatabase(const std::filesystem::path& path)
-      : path_(path), database_(nullptr) {}
-
   // Open and close database. The same database should not be opened
   // concurrently in multiple threads or processes.
   //
@@ -544,7 +527,7 @@ class SqliteDatabase : public Database {
   // path.string() would convert to the active code page and throw for
   // characters it cannot represent, so the path is converted via u8string().
   static std::shared_ptr<Database> Open(const std::filesystem::path& path) {
-    auto database = std::make_shared<SqliteDatabase>(path);
+    auto database = std::make_shared<SqliteDatabase>();
 
     // u8string() returns std::string in C++17 and std::u8string in C++20.
     const auto utf8_path = path.u8string();
@@ -636,9 +619,7 @@ class SqliteDatabase : public Database {
     return ExistsRowString(sql_stmt_exists_image_name_, name);
   }
 
-  bool ExistsPosePrior(const pose_prior_t pose_prior_id,
-                       bool is_deprecated_image_prior) const override {
-    MaybeThrowDeprecatedPosePriorError(is_deprecated_image_prior);
+  bool ExistsPosePrior(const pose_prior_t pose_prior_id) const override {
     return ExistsRowId(sql_stmt_exists_pose_prior_, pose_prior_id);
   }
 
@@ -913,10 +894,7 @@ class SqliteDatabase : public Database {
     return images;
   }
 
-  PosePrior ReadPosePrior(const pose_prior_t pose_prior_id,
-                          bool is_deprecated_image_prior) const override {
-    MaybeThrowDeprecatedPosePriorError(is_deprecated_image_prior);
-
+  PosePrior ReadPosePrior(const pose_prior_t pose_prior_id) const override {
     Sqlite3StmtContext context(sql_stmt_read_pose_prior_);
 
     SQLITE3_CALL(
@@ -1373,8 +1351,7 @@ class SqliteDatabase : public Database {
     Sqlite3StmtContext context(sql_stmt_write_pose_prior_);
 
     if (use_pose_prior_id) {
-      THROW_CHECK(!ExistsPosePrior(pose_prior.pose_prior_id,
-                                   /*is_deprecated_image_prior=*/false))
+      THROW_CHECK(!ExistsPosePrior(pose_prior.pose_prior_id))
           << "pose_prior_id must be unique";
       SQLITE3_CALL(sqlite3_bind_int64(
           sql_stmt_write_pose_prior_, 1, pose_prior.pose_prior_id));
@@ -1849,7 +1826,8 @@ class SqliteDatabase : public Database {
                                    sqlite3_stmt** sql_stmt) {
       THROW_CHECK_NOTNULL(database_);
       VLOG(3) << "Preparing SQL statement: " << sql;
-      SQLITE3_CALL(sqlite3_prepare_v2(database_, sql.c_str(), -1, sql_stmt, 0));
+      SQLITE3_CALL(
+          sqlite3_prepare_v2(database_, sql.c_str(), -1, sql_stmt, nullptr));
       sql_stmts_.push_back(sql_stmt);
     };
 
@@ -2509,7 +2487,7 @@ class SqliteDatabase : public Database {
           "pose_priors_old.image_id = images.image_id;",
           -1,
           &sql_stmt,
-          0));
+          nullptr));
 
       SQLITE3_CALL(sqlite3_bind_int64(
           sql_stmt, 1, static_cast<sqlite3_int64>(SensorType::CAMERA)));
@@ -2588,7 +2566,7 @@ class SqliteDatabase : public Database {
 
     sqlite3_stmt* sql_stmt;
     SQLITE3_CALL(sqlite3_prepare_v2(
-        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, 0));
+        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, nullptr));
 
     SQLITE3_CALL(sqlite3_bind_text(sql_stmt,
                                    1,
@@ -2610,7 +2588,7 @@ class SqliteDatabase : public Database {
 
     sqlite3_stmt* sql_stmt;
     SQLITE3_CALL(sqlite3_prepare_v2(
-        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, 0));
+        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, nullptr));
 
     bool exists_column = false;
     while (SQLITE3_CALL(sqlite3_step(sql_stmt)) == SQLITE_ROW) {
@@ -2651,7 +2629,7 @@ class SqliteDatabase : public Database {
 
     sqlite3_stmt* sql_stmt;
     SQLITE3_CALL(sqlite3_prepare_v2(
-        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, 0));
+        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, nullptr));
 
     size_t count = 0;
     const int rc = SQLITE3_CALL(sqlite3_step(sql_stmt));
@@ -2680,7 +2658,7 @@ class SqliteDatabase : public Database {
 
     sqlite3_stmt* sql_stmt;
     SQLITE3_CALL(sqlite3_prepare_v2(
-        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, 0));
+        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, nullptr));
 
     size_t sum = 0;
     const int rc = SQLITE3_CALL(sqlite3_step(sql_stmt));
@@ -2699,7 +2677,7 @@ class SqliteDatabase : public Database {
 
     sqlite3_stmt* sql_stmt;
     SQLITE3_CALL(sqlite3_prepare_v2(
-        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, 0));
+        THROW_CHECK_NOTNULL(database_), sql.c_str(), -1, &sql_stmt, nullptr));
 
     size_t max = 0;
     const int rc = SQLITE3_CALL(sqlite3_step(sql_stmt));
@@ -2711,8 +2689,6 @@ class SqliteDatabase : public Database {
 
     return max;
   }
-
-  const std::filesystem::path path_;
 
   sqlite3* database_ = nullptr;
 

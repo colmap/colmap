@@ -163,8 +163,9 @@ COLMAP was originally written by `Johannes Schönberger <https://demuc.de/>`__ w
 funding provided by his PhD advisors Jan-Michael Frahm and Marc Pollefeys.
 The team of core project maintainers currently includes
 `Johannes Schönberger <https://github.com/ahojnnes>`__,
-`Paul-Edouard Sarlin <https://github.com/sarlinpe>`_, and
-`Shaohui Liu <https://github.com/B1ueber2y>`_.
+`Paul-Edouard Sarlin <https://github.com/sarlinpe>`_,
+`Shaohui Liu <https://github.com/B1ueber2y>`_, and
+`Linfei Pan <https://lpanaf.github.io/>`_.
 
 The Python bindings in PyCOLMAP were originally added by
 `Mihai Dusmanu <https://github.com/mihaidusmanu>`_,

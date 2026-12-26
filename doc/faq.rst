@@ -30,12 +30,12 @@ start from the ``src/colmap/tools/example.cc`` code template and implement the d
 functionality directly as a new binary within COLMAP.
 
 
-Choosing between SIFT, ALIKED, and LoMa features
-------------------------------------------------
+Choosing between SIFT, ALIKED, LoMa, and FlexGlue features
+----------------------------------------------------------
 
-COLMAP supports three feature extraction algorithms: SIFT (default), ALIKED,
-and LoMa (the latter two require ONNX support). Here are some guidelines for
-choosing between them:
+COLMAP supports three feature extraction algorithms — SIFT (default), ALIKED,
+and LoMa — as well as FlexGlue for dense-feature neural matching (all neural
+extractors and matchers require ONNX support):
 
 - **SIFT** is the most widely tested and robust choice. It works well for
   scenarios with moderate to high view overlap, sufficient scene texture,
@@ -50,6 +50,12 @@ choosing between them:
 - **LoMa** is a learned feature extractor targeting the same difficult
   scenarios as ALIKED, paired with dedicated matchers that trade inference
   cost for matching quality. It also requires ONNX Runtime at build time.
+
+- **FlexGlue** is a neural matcher operating on dense image features that can
+  match keypoints from any extractor (and is available as ``--feature flexglue``
+  in ``automatic_reconstructor``). It delivers the strongest matching quality
+  and covisibility filtering on challenging scenes, and requires ONNX Runtime
+  (GPU strongly recommended).
 
 SIFT and ALIKED support brute-force matching as well as LightGlue neural
 network-based matching. LightGlue typically produces higher inlier ratios,
@@ -163,8 +169,8 @@ Reconstruction with pose priors (GPS)
 
 If your images have GPS information in their EXIF metadata, COLMAP
 automatically extracts and stores it as pose priors in the database during
-feature extraction. These priors can then be used during reconstruction with
-the ``pose_prior_mapper``::
+feature extraction. These priors can then be used during incremental
+reconstruction by enabling ``--Mapper.use_prior_position 1`` in ``mapper``::
 
     colmap feature_extractor \
         --database_path $PROJECT_PATH/database.db \
@@ -173,19 +179,39 @@ the ``pose_prior_mapper``::
     colmap exhaustive_matcher \
         --database_path $PROJECT_PATH/database.db
 
-    colmap pose_prior_mapper \
+    colmap mapper \
         --database_path $PROJECT_PATH/database.db \
         --image_path $PROJECT_PATH/images \
-        --output_path $PROJECT_PATH/sparse
+        --output_path $PROJECT_PATH/sparse \
+        --Mapper.use_prior_position 1
 
-The ``pose_prior_mapper`` is essentially the incremental mapper with prior
-position constraints enabled. You can override the priors covariance (uncertainty)
-using ``--overwrite_priors_covariance``.  The new covariance will be built based 
-on the values of ``--prior_position_std_x``, ``--prior_position_std_y``, and
-``--prior_position_std_z`` (default: 1.0 meter each).
+You can override the prior covariances (uncertainties) in memory, without
+modifying the database, using
+``--Mapper.overwrite_prior_position_covariance 1`` together with
+``--Mapper.prior_position_stddev_x``, ``--Mapper.prior_position_stddev_y``, and
+``--Mapper.prior_position_stddev_z`` (also used as the fallback standard
+deviation when a prior covariance is unset; default: 1.0 meter each). The
+standalone ``pose_prior_mapper`` command is retained as a deprecated alias for
+``mapper --Mapper.use_prior_position 1``.
 
-For geo-registration of an already reconstructed model (without using priors
-during mapping), see the `Geo-registration`_ section.
+You can also run standalone bundle adjustment with position priors on an
+existing reconstruction by passing ``--database_path`` and
+``--BundleAdjustment.use_prior_position 1``::
+
+    colmap bundle_adjuster \
+        --input_path $PROJECT_PATH/sparse/0 \
+        --output_path $PROJECT_PATH/sparse/0 \
+        --database_path $PROJECT_PATH/database.db \
+        --BundleAdjustment.use_prior_position 1
+
+Note that priors are matched to images by ``image_id`` (so ``--database_path``
+must be the database the reconstruction was built from); when at least 3 valid
+priors are present (with at least one variable camera pose),
+``bundle_adjuster`` aligns the output model into the prior coordinate frame
+(Cartesian, or local ENU anchored at the first WGS84 prior); otherwise, it logs
+a warning and runs standard bundle adjustment without priors. If you need a
+specific target coordinate frame (e.g., ECEF or a custom ENU origin), run
+``model_aligner`` afterwards; see the `Geo-registration`_ section.
 
 
 .. _faq-share-intrinsics:
@@ -209,14 +235,14 @@ is during feature extraction using the ``ImageReader`` options::
     colmap feature_extractor \
         --database_path $PROJECT_PATH/database.db \
         --image_path $PROJECT_PATH/images \
-        --ImageReader.single_camera 1 \
+        --ImageReader.camera_mode SINGLE \
         --ImageReader.camera_model OPENCV \
         --ImageReader.camera_params "fx,fy,cx,cy,k1,k2,p1,p2"
 
 The parameters must be provided as a comma-separated list in the order defined
 by the chosen camera model (see :doc:`cameras`). In the GUI, the equivalent
 settings can be found under ``Processing > Feature extraction > Custom
-parameters``. Use ``--ImageReader.single_camera 1`` if all images were captured
+parameters``. Use ``--ImageReader.camera_mode SINGLE`` if all images were captured
 by the same physical camera with identical settings, so that they share one
 camera in the database (see `Share intrinsics`_).
 
@@ -338,7 +364,7 @@ simply continue as follows::
 
     colmap point_triangulator \
         --database_path $PROJECT_PATH/database.db \
-        --image_path $PROJECT_PATH/images
+        --image_path $PROJECT_PATH/images \
         --input_path path/to/manually/created/sparse/model \
         --output_path path/to/triangulated/sparse/model
 
@@ -415,7 +441,7 @@ transformation between the reconstructed model and the target coordinate frame
 of the geo-registration is determined from these correspondences.
 
 The geo-registered 3D coordinates can either be extracted from the database
-(tvec_prior field) or from a user specified text file.
+(``pose_priors`` table) or from a user specified text file.
 For text-files, the geo-registered 3D coordinates of the camera centers for
 images must be specified with the following format::
 
@@ -880,8 +906,8 @@ By default, the Windows operating system detects response problems from the GPU,
 and recovers to a functional desktop by resetting the card and aborting the
 stereo reconstruction process. The solution is to increase the so-called
 "Timeout Detection & Recovery" (TDR) delay to a larger value. Please, refer to
-the `NVIDIA Nsight documentation <https://goo.gl/UWKVs6>`_ or to the `Microsoft
-documentation <http://www.microsoft.com/whdc/device/display/wddm_timeout.mspx>`_
+the `NVIDIA Nsight documentation <https://docs.nvidia.com/nsight-visual-studio-edition/reference/index.html>`_ or to the `Microsoft
+documentation <https://learn.microsoft.com/en-us/windows-hardware/drivers/display/tdr-registry-keys>`_
 on how to increase the delay time under Windows. You can increase the delay
 using the following Windows Registry entries::
 
@@ -900,9 +926,9 @@ and restart your machine afterwards to make the changes effective.
 The X window system under Linux/Unix has a similar feature and detects response
 problems of the GPU. The easiest solution to avoid timeout problems under the X
 window system is to shut it down and run the stereo reconstruction from the
-command-line. Under Ubuntu, you could first stop X using::
+command-line. Under Ubuntu (systemd), you can stop the display manager using::
 
-    sudo service lightdm stop
+    sudo systemctl stop display-manager
 
 And then run the dense reconstruction code from the command-line::
 
@@ -910,7 +936,7 @@ And then run the dense reconstruction code from the command-line::
 
 Finally, you can restart your desktop environment with the following command::
 
-    sudo service lightdm start
+    sudo systemctl start display-manager
 
 If the dense reconstruction still crashes after these changes, the reason is
 probably insufficient GPU memory, as discussed in a separate item in this list.

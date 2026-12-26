@@ -38,20 +38,26 @@ ExtractExistingImages(const Reconstruction& reconstruction) {
   return {std::move(fixed_image_ids), std::move(orig_fixed_image_positions)};
 }
 
-void UpdateDatabasePosePriorsCovariance(
-    const std::filesystem::path& database_path,
-    const Eigen::Matrix3d& covariance) {
-  auto database = Database::Open(database_path);
-  DatabaseTransaction database_transaction(database.get());
-
-  LOG(INFO)
-      << "Setting up database pose priors with the same covariance matrix: \n"
-      << covariance << '\n';
-
-  for (auto& pose_prior : database->ReadAllPosePriors()) {
-    pose_prior.position_covariance = covariance;
-    database->UpdatePosePrior(pose_prior);
+bool ParseAutomaticReconstructorCameraMode(const OptionManager& options,
+                                           std::string camera_mode_str,
+                                           bool single_camera,
+                                           bool single_camera_per_folder,
+                                           CameraMode* camera_mode) {
+  StringToUpper(&camera_mode_str);
+  try {
+    *camera_mode = CameraModeFromString(camera_mode_str);
+  } catch (const std::exception&) {
+    LOG(ERROR) << "Invalid camera_mode: " << camera_mode_str;
+    return false;
   }
+  return ResolveLegacyCameraModeFlags(
+      options,
+      "camera_mode",
+      {{"single_camera", single_camera, CameraMode::SINGLE},
+       {"single_camera_per_folder",
+        single_camera_per_folder,
+        CameraMode::PER_FOLDER}},
+      camera_mode);
 }
 
 }  // namespace
@@ -61,6 +67,9 @@ int RunAutomaticReconstructor(int argc, char** argv) {
   std::filesystem::path image_list_path;
   std::string data_type = "individual";
   std::string quality = "high";
+  std::string camera_mode = "auto";
+  bool single_camera = false;
+  bool single_camera_per_folder = false;
   std::string feature = "sift";
   std::string mapper = "incremental";
   std::string mesher = "poisson";
@@ -79,10 +88,16 @@ int RunAutomaticReconstructor(int argc, char** argv) {
   options.AddDefaultOption("quality", &quality, "{low, medium, high, extreme}");
   options.AddDefaultOption("camera_model",
                            &reconstruction_options.camera_model);
-  options.AddDefaultOption("single_camera",
-                           &reconstruction_options.single_camera);
+  options.AddDefaultOption(
+      "camera_mode",
+      &camera_mode,
+      "{auto, single, per_folder, per_image, per_resolution, "
+      "per_folder_and_resolution}");
+  options.AddDefaultOption(
+      "single_camera", &single_camera, "Deprecated: use --camera_mode single");
   options.AddDefaultOption("single_camera_per_folder",
-                           &reconstruction_options.single_camera_per_folder);
+                           &single_camera_per_folder,
+                           "Deprecated: use --camera_mode per_folder");
   options.AddDefaultOption("camera_params",
                            &reconstruction_options.camera_params);
   options.AddDefaultOption("refine_intrinsics",
@@ -106,6 +121,15 @@ int RunAutomaticReconstructor(int argc, char** argv) {
   options.AddDefaultOption("gpu_index", &reconstruction_options.gpu_index);
   options.AddDefaultOption("Mapper.ba_backend", &ba_backend, "{ceres, caspar}");
   if (!options.Parse(argc, argv)) {
+    return EXIT_FAILURE;
+  }
+
+  if (!ParseAutomaticReconstructorCameraMode(
+          options,
+          camera_mode,
+          single_camera,
+          single_camera_per_folder,
+          &reconstruction_options.camera_mode)) {
     return EXIT_FAILURE;
   }
 
@@ -170,6 +194,7 @@ int RunBundleAdjuster(int argc, char** argv) {
   std::filesystem::path output_path;
 
   OptionManager options;
+  options.AddDefaultOption("database_path", options.database_path.get());
   options.AddRequiredOption("input_path", &input_path);
   options.AddRequiredOption("output_path", &output_path);
   options.AddBundleAdjustmentOptions();
@@ -184,6 +209,13 @@ int RunBundleAdjuster(int argc, char** argv) {
 
   if (!ExistsDir(output_path)) {
     LOG(ERROR) << "`output_path` is not a directory";
+    return EXIT_FAILURE;
+  }
+
+  if (options.bundle_adjustment->pose_prior.use_position &&
+      (options.database_path->empty() || !ExistsFile(*options.database_path))) {
+    LOG(ERROR) << "`database_path` must be an existing file when "
+                  "`BundleAdjustment.use_prior_position` is enabled";
     return EXIT_FAILURE;
   }
 
@@ -481,78 +513,42 @@ int RunHierarchicalMapper(int argc, char** argv) {
 }
 
 int RunPosePriorMapper(int argc, char** argv) {
-  std::filesystem::path input_path;
-  std::filesystem::path output_path;
+  LOG(WARNING) << "pose_prior_mapper is deprecated; use "
+                  "'colmap mapper --Mapper.use_prior_position 1' instead.";
 
-  bool overwrite_priors_covariance = false;
-  double prior_position_std_x = 1.;
-  double prior_position_std_y = 1.;
-  double prior_position_std_z = 1.;
-
-  OptionManager options;
-  options.AddDatabaseOptions();
-  options.AddImageOptions();
-  options.AddDefaultOption("input_path", &input_path);
-  options.AddRequiredOption("output_path", &output_path);
-  options.AddMapperOptions();
-
-  options.mapper->use_prior_position = true;
-
-  options.AddDefaultOption(
-      "overwrite_priors_covariance",
-      &overwrite_priors_covariance,
-      "Priors covariance read from database. If true, overwrite the priors "
-      "covariance using the following prior_position_std_... options");
-  options.AddDefaultOption("prior_position_std_x", &prior_position_std_x);
-  options.AddDefaultOption("prior_position_std_y", &prior_position_std_y);
-  options.AddDefaultOption("prior_position_std_z", &prior_position_std_z);
-  options.AddDefaultOption("use_robust_loss_on_prior_position",
-                           &options.mapper->use_robust_loss_on_prior_position);
-  options.AddDefaultOption("prior_position_loss_scale",
-                           &options.mapper->prior_position_loss_scale);
-  if (!options.Parse(argc, argv)) {
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory.";
-    return EXIT_FAILURE;
-  }
-
-  if (overwrite_priors_covariance) {
-    const Eigen::Matrix3d covariance =
-        Eigen::Vector3d(
-            prior_position_std_x, prior_position_std_y, prior_position_std_z)
-            .cwiseAbs2()
-            .asDiagonal();
-    UpdateDatabasePosePriorsCovariance(*options.database_path, covariance);
-  }
-
-  auto reconstruction_manager = std::make_shared<ReconstructionManager>();
-  if (input_path != "") {
-    if (!ExistsDir(input_path)) {
-      LOG(ERROR) << "`input_path` is not a directory.";
-      return EXIT_FAILURE;
-    }
-    reconstruction_manager->Read(input_path);
-  }
-
-  if (!RunIncrementalMapperImpl(*options.database_path,
-                                *options.image_path,
-                                output_path,
-                                options.mapper,
-                                reconstruction_manager)) {
-    return EXIT_FAILURE;
-  }
-
-  if (input_path.empty()) {
-    for (size_t i = 0; i < reconstruction_manager->Size(); ++i) {
-      const auto reconstruction_path = output_path / std::to_string(i);
-      options.Write(reconstruction_path / "project.ini");
+  const std::pair<std::string, std::string> kRenamedOptions[] = {
+      {"--overwrite_priors_covariance",
+       "--Mapper.overwrite_prior_position_covariance"},
+      {"--prior_position_std_x", "--Mapper.prior_position_stddev_x"},
+      {"--prior_position_std_y", "--Mapper.prior_position_stddev_y"},
+      {"--prior_position_std_z", "--Mapper.prior_position_stddev_z"},
+      {"--use_robust_loss_on_prior_position",
+       "--Mapper.use_robust_loss_on_prior_position"},
+      {"--prior_position_loss_scale", "--Mapper.prior_position_loss_scale"},
+  };
+  const std::string kUsePriorPosition = "--Mapper.use_prior_position";
+  std::vector<std::string> args(argv, argv + argc);
+  bool has_use_prior_position = false;
+  for (std::string& arg : args) {
+    const std::string name = arg.substr(0, arg.find('='));
+    has_use_prior_position |= name == kUsePriorPosition;
+    for (const auto& [old_name, new_name] : kRenamedOptions) {
+      if (name == old_name) {
+        arg.replace(0, name.size(), new_name);
+      }
     }
   }
+  // Specifying an option twice is an error.
+  if (!has_use_prior_position) {
+    args.push_back(kUsePriorPosition + "=1");
+  }
 
-  return EXIT_SUCCESS;
+  std::vector<char*> mapper_argv;
+  mapper_argv.reserve(args.size());
+  for (std::string& arg : args) {
+    mapper_argv.push_back(arg.data());
+  }
+  return RunMapper(mapper_argv.size(), mapper_argv.data());
 }
 
 int RunPointFiltering(int argc, char** argv) {

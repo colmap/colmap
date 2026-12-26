@@ -3,7 +3,7 @@
 
 # Script to generate a coverage report for the COLMAP code base. Must be
 # executed from the build directory. The generated HTML report will be available
-# in the coverage/ directory.
+# in the coverage-html/ directory.
 
 # The script assumes that the codebase has been compiled with CMake options:
 #   cmake ...

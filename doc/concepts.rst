@@ -24,9 +24,10 @@ which captures images as its measurements. Other examples include IMUs
 (Inertial Measurement Units), which record acceleration and angular velocity,
 and GNSS receivers, which provide absolute position data. 
 
-Currently, COLMAP supports only cameras and their image measurements, though the
-sensor concept is designed to extend to other types such as IMUs and GNSS for
-future support of multi-modal data fusion.
+Cameras and their image measurements are the primary reconstruction sensors in
+COLMAP, while IMU sensors and inertial preintegration (``SensorType::IMU``) are
+also represented in the sensor/rig data model and inertial module to support
+visual-inertial optimization and multi-modal fusion.
 
 
 .. _rigs:
