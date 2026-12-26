@@ -678,6 +678,17 @@ void OptionManager::AddBundleAdjustmentOptions() {
   AddDefaultOption(
       "BundleAdjustment.overwrite_prior_position_covariance",
       &bundle_adjustment->pose_prior.overwrite_position_covariance);
+  AddDefaultEnumOption("BundleAdjustment.bound_camera_params",
+                       &bundle_adjustment->camera_bounds.mode,
+                       CameraParamBoundsModeToString,
+                       CameraParamBoundsModeFromString,
+                       EnumHelpText(CameraParamBoundsModeStrings()));
+  AddDefaultOption("BundleAdjustment.min_focal_length_ratio",
+                   &bundle_adjustment->camera_bounds.min_focal_length_ratio);
+  AddDefaultOption("BundleAdjustment.max_focal_length_ratio",
+                   &bundle_adjustment->camera_bounds.max_focal_length_ratio);
+  AddDefaultOption("BundleAdjustment.max_extra_param",
+                   &bundle_adjustment->camera_bounds.max_extra_param);
   AddDefaultEnumOption("BundleAdjustment.backend",
                        &bundle_adjustment->backend,
                        BundleAdjustmentBackendToString,
@@ -798,6 +809,11 @@ void OptionManager::AddMapperOptions() {
                    &mapper->ba_refine_extra_params);
   AddDefaultOption("Mapper.ba_refine_sensor_from_rig",
                    &mapper->ba_refine_sensor_from_rig);
+  AddDefaultEnumOption("Mapper.ba_bound_camera_params",
+                       &mapper->ba_bound_camera_params,
+                       CameraParamBoundsModeToString,
+                       CameraParamBoundsModeFromString,
+                       EnumHelpText(CameraParamBoundsModeStrings()));
   AddDefaultOption("Mapper.ba_local_function_tolerance",
                    &mapper->ba_local_function_tolerance);
   AddDefaultOption("Mapper.ba_local_max_num_iterations",
@@ -1010,6 +1026,21 @@ void OptionManager::AddGlobalMapperOptions() {
                    &global_mapper->mapper.bundle_adjustment.refine_points3D);
   AddDefaultOption("GlobalMapper.ba_min_track_length",
                    &global_mapper->mapper.bundle_adjustment.min_track_length);
+  AddDefaultEnumOption(
+      "GlobalMapper.ba_bound_camera_params",
+      &global_mapper->mapper.bundle_adjustment.camera_bounds.mode,
+      CameraParamBoundsModeToString,
+      CameraParamBoundsModeFromString,
+      EnumHelpText(CameraParamBoundsModeStrings()));
+  AddDefaultOption("GlobalMapper.ba_min_focal_length_ratio",
+                   &global_mapper->mapper.bundle_adjustment.camera_bounds
+                        .min_focal_length_ratio);
+  AddDefaultOption("GlobalMapper.ba_max_focal_length_ratio",
+                   &global_mapper->mapper.bundle_adjustment.camera_bounds
+                        .max_focal_length_ratio);
+  AddDefaultOption(
+      "GlobalMapper.ba_max_extra_param",
+      &global_mapper->mapper.bundle_adjustment.camera_bounds.max_extra_param);
   AddDefaultEnumOption("GlobalMapper.ba_backend",
                        &global_mapper->mapper.bundle_adjustment.backend,
                        BundleAdjustmentBackendToString,
@@ -1416,6 +1447,9 @@ bool OptionManager::Check() {
 
   if (bundle_adjustment) success = success && bundle_adjustment->Check();
   if (mapper) success = success && mapper->Check();
+  if (global_mapper) {
+    success = success && global_mapper->mapper.bundle_adjustment.Check();
+  }
 
 #if defined(COLMAP_MVS_ENABLED)
   if (patch_match_stereo) success = success && patch_match_stereo->Check();
