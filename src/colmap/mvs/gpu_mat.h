@@ -267,17 +267,13 @@ void GpuMat<T>::Write(const std::filesystem::path& path) {
   std::vector<T> dest(width_ * height_ * depth_);
   CopyToHost(dest.data(), width_ * sizeof(T));
 
-  std::fstream text_file(path, std::ios::out);
-  THROW_CHECK(text_file.is_open()) << "Could not open " << path;
-  SetFullPrecTextStream(text_file);
-  text_file << width_ << "&" << height_ << "&" << depth_ << "&";
-  text_file.close();
-
-  std::fstream binary_file(path,
-                           std::ios::out | std::ios::binary | std::ios::app);
-  THROW_CHECK(binary_file.is_open()) << "Could not open " << path;
-  WriteBinaryLittleEndian<T>(&binary_file, dest);
-  binary_file.close();
+  std::ofstream file(path, std::ios::binary);
+  THROW_CHECK(file.is_open()) << "Could not open " << path;
+  SetFullPrecTextStream(file);
+  file << width_ << "&" << height_ << "&" << depth_ << "&";
+  WriteBinaryLittleEndian<T>(&file, {dest.data(), dest.size()});
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 template <typename T>
@@ -292,17 +288,13 @@ void GpuMat<T>::Write(const std::filesystem::path& path, const size_t slice) {
                    height_,
                    cudaMemcpyDeviceToHost));
 
-  std::fstream text_file(path, std::ios::out);
-  THROW_CHECK(text_file.is_open()) << "Could not open " << path;
-  SetFullPrecTextStream(text_file);
-  text_file << width_ << "&" << height_ << "&" << 1 << "&";
-  text_file.close();
-
-  std::fstream binary_file(path,
-                           std::ios::out | std::ios::binary | std::ios::app);
-  THROW_CHECK(binary_file.is_open()) << "Could not open " << path;
-  WriteBinaryLittleEndian<T>(&binary_file, dest);
-  binary_file.close();
+  std::ofstream file(path, std::ios::binary);
+  THROW_CHECK(file.is_open()) << "Could not open " << path;
+  SetFullPrecTextStream(file);
+  file << width_ << "&" << height_ << "&" << 1 << "&";
+  WriteBinaryLittleEndian<T>(&file, {dest.data(), dest.size()});
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 template <typename T>

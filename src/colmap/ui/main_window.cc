@@ -1011,29 +1011,31 @@ void MainWindow::ProjectEdit() {
 }
 
 void MainWindow::ProjectSave() {
-  if (!ExistsFile(*options_.project_path)) {
-    std::string project_path =
-        QFileDialog::getSaveFileName(this,
-                                     tr("Select project file"),
-                                     GetLastOpen(kLastDirProject),
-                                     tr("Project file (*.ini)"))
-            .toUtf8()
-            .constData();
-    if (!project_path.empty()) {
-      if (!HasFileExtension(project_path, ".ini")) {
-        project_path += ".ini";
-      }
-      *options_.project_path = project_path;
-      options_.Write(*options_.project_path);
-      SetLastOpen(kLastDirProject, QString::fromStdString(project_path));
+  auto project_path = *options_.project_path;
+  if (!ExistsFile(project_path)) {
+    project_path = QFileDialog::getSaveFileName(this,
+                                                tr("Select project file"),
+                                                GetLastOpen(kLastDirProject),
+                                                tr("Project file (*.ini)"))
+                       .toUtf8()
+                       .constData();
+    if (project_path.empty()) {
+      return;
     }
-  } else {
-    // Project path was chosen previously, either here or via command-line.
-    options_.Write(*options_.project_path);
-    SetLastOpen(kLastDirProject,
-                QString::fromStdString(options_.project_path->string()));
+    if (!HasFileExtension(project_path, ".ini")) {
+      project_path += ".ini";
+    }
   }
 
+  try {
+    options_.Write(project_path);
+  } catch (const std::exception& e) {
+    QMessageBox::critical(this, "", QString::fromStdString(e.what()));
+    return;
+  }
+
+  *options_.project_path = project_path;
+  SetLastOpen(kLastDirProject, QString::fromStdString(project_path.string()));
   UpdateWindowTitle();
 }
 
@@ -1046,8 +1048,13 @@ void MainWindow::ProjectSaveAs() {
           .toUtf8()
           .constData();
   if (new_project_path != "") {
+    try {
+      options_.Write(new_project_path);
+    } catch (const std::exception& e) {
+      QMessageBox::critical(this, "", QString::fromStdString(e.what()));
+      return;
+    }
     *options_.project_path = new_project_path;
-    options_.Write(*options_.project_path);
     SetLastOpen(kLastDirProject, QString::fromStdString(new_project_path));
   }
 
@@ -1597,7 +1604,11 @@ void MainWindow::GrabImage() {
       file_name += ".png";
     }
     QImage image = model_viewer_widget_->GrabImage();
-    image.save(file_name);
+    if (!SaveImage(image, file_name)) {
+      QMessageBox::critical(
+          this, "", tr("Failed to write image: %1").arg(file_name));
+      return;
+    }
     SetLastOpen(kLastGrabImage, file_name);
   }
 }

@@ -60,6 +60,8 @@ void WriteProjectionMatrix(const std::filesystem::path& path,
   }
 
   WriteMatrix(img_from_world, &file);
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void WriteCOLMAPCommands(const bool geometric,
@@ -171,19 +173,24 @@ void COLMAPUndistorter::Run() {
   std::vector<std::string> image_names;
   image_names.reserve(num_images);
   bool stopped = false;
-  for (size_t i = 0; i < futures.size(); ++i) {
-    if (CheckIfStopped()) {
-      thread_pool.Stop();
-      stopped = true;
-      break;
-    }
+  try {
+    for (size_t i = 0; i < futures.size(); ++i) {
+      if (CheckIfStopped()) {
+        thread_pool.Stop();
+        stopped = true;
+        break;
+      }
 
-    LOG(INFO) << StringPrintf(
-        "Undistorting image [%d/%d]", i + 1, futures.size());
+      LOG(INFO) << StringPrintf(
+          "Undistorting image [%d/%d]", i + 1, futures.size());
 
-    if (futures[i].get()) {
-      image_names.push_back(reconstruction_.Image(image_ids[i]).Name());
+      if (futures[i].get()) {
+        image_names.push_back(reconstruction_.Image(image_ids[i]).Name());
+      }
     }
+  } catch (...) {
+    thread_pool.Wait();
+    throw;
   }
   if (stopped) {
     LOG(WARNING) << "Stopped image undistortion before writing the sparse "
@@ -249,7 +256,9 @@ bool COLMAPUndistorter::Undistort(const image_t image_id) const {
   MaybeSetJpegQuality(
       output_image_path, undistorted_bitmap, options_.jpeg_quality);
 
-  return undistorted_bitmap.Write(output_image_path);
+  THROW_CHECK(undistorted_bitmap.Write(output_image_path))
+      << "Failed to write " << output_image_path;
+  return true;
 }
 
 void COLMAPUndistorter::WritePatchMatchConfig(
@@ -263,6 +272,8 @@ void COLMAPUndistorter::WritePatchMatchConfig(
 
     file << "__auto__, " << options_.num_patch_match_src_images << '\n';
   }
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void COLMAPUndistorter::WriteFusionConfig(
@@ -273,6 +284,8 @@ void COLMAPUndistorter::WriteFusionConfig(
   for (const auto& image_name : image_names) {
     file << image_name << '\n';
   }
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void COLMAPUndistorter::WriteScript(const bool geometric) const {
@@ -284,6 +297,8 @@ void COLMAPUndistorter::WriteScript(const bool geometric) const {
   file << "# You must set $COLMAP_EXE_PATH to \n"
        << "# the directory containing the COLMAP executables.\n";
   WriteCOLMAPCommands(geometric, ".", "COLMAP", "option-all", "", "", &file);
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 PMVSUndistorter::PMVSUndistorter(const Options& options,
@@ -320,17 +335,22 @@ void PMVSUndistorter::Run() {
   }
 
   bool stopped = false;
-  for (size_t i = 0; i < futures.size(); ++i) {
-    if (CheckIfStopped()) {
-      thread_pool.Stop();
-      stopped = true;
-      break;
+  try {
+    for (size_t i = 0; i < futures.size(); ++i) {
+      if (CheckIfStopped()) {
+        thread_pool.Stop();
+        stopped = true;
+        break;
+      }
+
+      LOG(INFO) << StringPrintf(
+          "Undistorting image [%d/%d]", i + 1, futures.size());
+
+      (void)futures[i].get();
     }
-
-    LOG(INFO) << StringPrintf(
-        "Undistorting image [%d/%d]", i + 1, futures.size());
-
-    (void)futures[i].get();
+  } catch (...) {
+    thread_pool.Wait();
+    throw;
   }
   if (stopped) {
     LOG(WARNING) << "Stopped image undistortion before writing the bundle and "
@@ -393,7 +413,9 @@ bool PMVSUndistorter::Undistort(const size_t reg_image_idx) const {
   WriteProjectionMatrix(proj_matrix_path, undistorted_camera, image, "CONTOUR");
   MaybeSetJpegQuality(
       output_image_path, undistorted_bitmap, options_.jpeg_quality);
-  return undistorted_bitmap.Write(output_image_path);
+  THROW_CHECK(undistorted_bitmap.Write(output_image_path))
+      << "Failed to write " << output_image_path;
+  return true;
 }
 
 void PMVSUndistorter::WriteVisibilityData() const {
@@ -440,6 +462,8 @@ void PMVSUndistorter::WriteVisibilityData() const {
     }
     file << '\n';
   }
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void PMVSUndistorter::WritePMVSScript() const {
@@ -450,6 +474,8 @@ void PMVSUndistorter::WritePMVSScript() const {
   file << "# You must set $PMVS_EXE_PATH to \n"
        << "# the directory containing the CMVS-PMVS executables.\n";
   file << "$PMVS_EXE_PATH/pmvs2 pmvs/ option-all\n";
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void PMVSUndistorter::WriteCMVSPMVSScript() const {
@@ -469,6 +495,8 @@ void PMVSUndistorter::WriteCMVSPMVSScript() const {
   file << "    fi\n";
   file << "    $PMVS_EXE_PATH/pmvs2 pmvs/ $option_name\n";
   file << "done\n";
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void PMVSUndistorter::WriteCOLMAPScript(const bool geometric) const {
@@ -481,6 +509,8 @@ void PMVSUndistorter::WriteCOLMAPScript(const bool geometric) const {
        << "# the directory containing the COLMAP executables.\n";
   WriteCOLMAPCommands(
       geometric, "pmvs", "PMVS", "option-all", "option-all-", "", &file);
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void PMVSUndistorter::WriteCMVSCOLMAPScript(const bool geometric) const {
@@ -512,6 +542,8 @@ void PMVSUndistorter::WriteCMVSCOLMAPScript(const bool geometric) const {
                       "    ",
                       &file);
   file << "done\n";
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void PMVSUndistorter::WriteOptionFile() const {
@@ -542,6 +574,8 @@ void PMVSUndistorter::WriteOptionFile() const {
   file << '\n';
 
   file << "oimages 0\n";
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 CMPMVSUndistorter::CMPMVSUndistorter(
@@ -573,16 +607,21 @@ void CMPMVSUndistorter::Run() {
         thread_pool.AddTask(&CMPMVSUndistorter::Undistort, this, i));
   }
 
-  for (size_t i = 0; i < futures.size(); ++i) {
-    if (CheckIfStopped()) {
-      thread_pool.Stop();
-      break;
+  try {
+    for (size_t i = 0; i < futures.size(); ++i) {
+      if (CheckIfStopped()) {
+        thread_pool.Stop();
+        break;
+      }
+
+      LOG(INFO) << StringPrintf(
+          "Undistorting image [%d/%d]", i + 1, futures.size());
+
+      (void)futures[i].get();
     }
-
-    LOG(INFO) << StringPrintf(
-        "Undistorting image [%d/%d]", i + 1, futures.size());
-
-    (void)futures[i].get();
+  } catch (...) {
+    thread_pool.Wait();
+    throw;
   }
 
   run_timer.PrintMinutes();
@@ -617,7 +656,9 @@ bool CMPMVSUndistorter::Undistort(const size_t reg_image_idx) const {
   WriteProjectionMatrix(proj_matrix_path, undistorted_camera, image, "CONTOUR");
   MaybeSetJpegQuality(
       output_image_path, undistorted_bitmap, options_.jpeg_quality);
-  return undistorted_bitmap.Write(output_image_path);
+  THROW_CHECK(undistorted_bitmap.Write(output_image_path))
+      << "Failed to write " << output_image_path;
+  return true;
 }
 
 StandaloneImageUndistorter::StandaloneImageUndistorter(
@@ -654,16 +695,21 @@ void StandaloneImageUndistorter::Run() {
         thread_pool.AddTask(&StandaloneImageUndistorter::Undistort, this, i));
   }
 
-  for (size_t i = 0; i < futures.size(); ++i) {
-    if (CheckIfStopped()) {
-      thread_pool.Stop();
-      break;
+  try {
+    for (size_t i = 0; i < futures.size(); ++i) {
+      if (CheckIfStopped()) {
+        thread_pool.Stop();
+        break;
+      }
+
+      LOG(INFO) << StringPrintf(
+          "Undistorting image [%d/%d]", i + 1, futures.size());
+
+      (void)futures[i].get();
     }
-
-    LOG(INFO) << StringPrintf(
-        "Undistorting image [%d/%d]", i + 1, futures.size());
-
-    (void)futures[i].get();
+  } catch (...) {
+    thread_pool.Wait();
+    throw;
   }
 
   run_timer.PrintMinutes();
@@ -701,7 +747,9 @@ bool StandaloneImageUndistorter::Undistort(const size_t image_idx) const {
   MaybeSetJpegQuality(
       output_image_path, undistorted_bitmap, options_.jpeg_quality);
 
-  return undistorted_bitmap.Write(output_image_path);
+  THROW_CHECK(undistorted_bitmap.Write(output_image_path))
+      << "Failed to write " << output_image_path;
+  return true;
 }
 
 StereoImageRectifier::StereoImageRectifier(
@@ -735,16 +783,21 @@ void StereoImageRectifier::Run() {
                                           stereo_pair.second));
   }
 
-  for (size_t i = 0; i < futures.size(); ++i) {
-    if (CheckIfStopped()) {
-      thread_pool.Stop();
-      break;
+  try {
+    for (size_t i = 0; i < futures.size(); ++i) {
+      if (CheckIfStopped()) {
+        thread_pool.Stop();
+        break;
+      }
+
+      LOG(INFO) << StringPrintf(
+          "Rectifying image pair [%d/%d]", i + 1, futures.size());
+
+      futures[i].get();
     }
-
-    LOG(INFO) << StringPrintf(
-        "Rectifying image pair [%d/%d]", i + 1, futures.size());
-
-    futures[i].get();
+  } catch (...) {
+    thread_pool.Wait();
+    throw;
   }
 
   run_timer.PrintMinutes();
@@ -805,14 +858,18 @@ void StereoImageRectifier::Rectify(const image_t image_id1,
   MaybeSetJpegQuality(
       output_image_path2, undistorted_bitmap2, options_.jpeg_quality);
 
-  undistorted_bitmap1.Write(output_image_path1);
-  undistorted_bitmap2.Write(output_image_path2);
+  THROW_CHECK(undistorted_bitmap1.Write(output_image_path1))
+      << "Failed to write " << output_image_path1;
+  THROW_CHECK(undistorted_bitmap2.Write(output_image_path2))
+      << "Failed to write " << output_image_path2;
 
   const auto Q_path = output_path_ / stereo_pair_name / "Q.txt";
   std::ofstream Q_file(Q_path, std::ios::trunc);
   THROW_CHECK_FILE_OPEN(Q_file, Q_path);
   SetFullPrecTextStream(Q_file);
   WriteMatrix(Q, &Q_file);
+  Q_file.close();
+  THROW_CHECK(Q_file.good()) << "Failed to write " << Q_path;
 }
 
 }  // namespace colmap

@@ -52,6 +52,8 @@ void WriteBoundingBox(const std::filesystem::path& reconstruction_path,
     SetFullPrecTextStream(file);
     file << bbox.min().transpose() << '\n';
     file << bbox.max().transpose() << '\n';
+    file.close();
+    THROW_CHECK(file.good()) << "Failed to write " << path;
   }
   // write oriented bounding box
   {
@@ -64,6 +66,8 @@ void WriteBoundingBox(const std::filesystem::path& reconstruction_path,
     file << center.transpose() << "\n\n";
     file << "1 0 0\n0 1 0\n0 0 1\n\n";
     file << extent.transpose() << '\n';
+    file.close();
+    THROW_CHECK(file.good()) << "Failed to write " << path;
   }
 }
 
@@ -160,6 +164,8 @@ void WriteComparisonErrorsCSV(const std::filesystem::path& path,
     file << errors[i].rotation_error_deg << ", " << errors[i].proj_center_error
          << '\n';
   }
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void PrintErrorStats(std::ostream& out,
@@ -540,6 +546,8 @@ int RunModelComparer(int argc, char** argv) {
     THROW_CHECK_FILE_OPEN(file, summary_path);
     SetFullPrecTextStream(file);
     PrintComparisonSummary(file, errors);
+    file.close();
+    THROW_CHECK(file.good()) << "Failed to write " << summary_path;
   }
   return EXIT_SUCCESS;
 }

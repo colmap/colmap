@@ -383,7 +383,9 @@ namespace PLY
 		}
 
 		delete[] ply_face.vertices;
+		const bool success = ply->close();
 		delete ply;
+		if( !success ) MK_THROW( "Failed to write ply file: " , fileName );
 	}
 
 	template< typename VertexFactory , typename Index , class Real , int Dim , typename OutputIndex , bool UseCharIndex >
@@ -463,7 +465,9 @@ namespace PLY
 		}  // for, write faces
 
 
+		const bool success = ply->close();
 		delete ply;
+		if( !success ) MK_THROW( "Failed to write ply file: " , fileName );
 	}
 
 	template< typename VertexFactory , typename Index , class Real , int Dim , typename OutputIndex >
@@ -541,6 +545,8 @@ namespace PLY
 			ply->put_element( (void *)&ply_edge );
 		}  // for, write edges
 
+		const bool success = ply->close();
 		delete ply;
+		if( !success ) MK_THROW( "Failed to write ply file: " , fileName );
 	}
 }

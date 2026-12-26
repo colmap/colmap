@@ -580,6 +580,8 @@ void WriteDelaunayTriangulationPly(const std::filesystem::path& path,
                 triangulation.vertex_triple_index(it->second, 2)))
          << '\n';
   }
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 struct DelaunayCellData {
