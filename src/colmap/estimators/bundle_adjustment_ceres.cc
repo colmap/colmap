@@ -5,6 +5,7 @@
 #include "colmap/estimators/alignment.h"
 #include "colmap/estimators/ceres_loss_function.h"
 #include "colmap/estimators/cost_functions/bounds.h"
+#include "colmap/estimators/cost_functions/camera_prior.h"
 #include "colmap/estimators/cost_functions/manifold.h"
 #include "colmap/estimators/cost_functions/pose_prior.h"
 #include "colmap/estimators/cost_functions/reprojection_error.h"
@@ -242,9 +243,38 @@ void ClampAndFreezeCameraParamBounds(const CameraParamBounds& bounds,
   }
 }
 
+// Adds a Gaussian (L2) prior residual block on the variable extra parameters of
+// a perspective camera, returning the residual block ID (or nullptr if none was
+// added).
+ceres::ResidualBlockId AddCameraExtraParamsPrior(
+    const BundleAdjustmentOptions& options,
+    Camera& camera,
+    const std::vector<bool>& is_const,
+    const CameraParamBounds* bounds,
+    ceres::Problem& problem) {
+  if (!options.refine_extra_params ||
+      options.camera_prior.extra_params_weight <= 0) {
+    return nullptr;
+  }
+  ceres::CostFunction* prior_cost = CreateCameraExtraParamsPriorCostFunction(
+      camera.model_id,
+      camera.width,
+      camera.height,
+      camera.MeanFocalLength(),
+      options.camera_prior.extra_params_weight,
+      is_const,
+      bounds);
+  if (prior_cost == nullptr) {
+    return nullptr;
+  }
+  return problem.AddResidualBlock(
+      prior_cost, /*loss_function=*/nullptr, camera.params.data());
+}
+
 // Counts active (reduced) residuals across non-reprojection residual blocks
-// (bound buffers, priors) — matching Ceres's num_residuals_reduced exclusion
-// of blocks whose parameter blocks are all constant.
+// (camera priors, bound buffers, pose priors) — matching Ceres's
+// num_residuals_reduced exclusion of blocks whose parameter blocks are all
+// constant.
 int CountActiveNonReprojectionResiduals(
     const ceres::Problem& problem,
     const std::vector<ceres::ResidualBlockId>& blocks) {
@@ -350,6 +380,16 @@ void ParameterizeCameras(
                              camera.params.data(),
                              problem,
                              non_reprojection_residual_blocks);
+    }
+
+    if (const ceres::ResidualBlockId prior_block =
+            AddCameraExtraParamsPrior(options,
+                                      camera,
+                                      is_const,
+                                      bounds.has_value() ? &(*bounds) : nullptr,
+                                      problem);
+        prior_block != nullptr) {
+      non_reprojection_residual_blocks.push_back(prior_block);
     }
   }
 }

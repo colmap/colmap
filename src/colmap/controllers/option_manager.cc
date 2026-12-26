@@ -678,6 +678,8 @@ void OptionManager::AddBundleAdjustmentOptions() {
   AddDefaultOption(
       "BundleAdjustment.overwrite_prior_position_covariance",
       &bundle_adjustment->pose_prior.overwrite_position_covariance);
+  AddDefaultOption("BundleAdjustment.extra_params_prior_weight",
+                   &bundle_adjustment->camera_prior.extra_params_weight);
   AddDefaultEnumOption("BundleAdjustment.bound_camera_params",
                        &bundle_adjustment->camera_bounds.mode,
                        CameraParamBoundsModeToString,
@@ -809,6 +811,8 @@ void OptionManager::AddMapperOptions() {
                    &mapper->ba_refine_extra_params);
   AddDefaultOption("Mapper.ba_refine_sensor_from_rig",
                    &mapper->ba_refine_sensor_from_rig);
+  AddDefaultOption("Mapper.ba_extra_params_prior_weight",
+                   &mapper->ba_extra_params_prior_weight);
   AddDefaultEnumOption("Mapper.ba_bound_camera_params",
                        &mapper->ba_bound_camera_params,
                        CameraParamBoundsModeToString,
@@ -1026,6 +1030,9 @@ void OptionManager::AddGlobalMapperOptions() {
                    &global_mapper->mapper.bundle_adjustment.refine_points3D);
   AddDefaultOption("GlobalMapper.ba_min_track_length",
                    &global_mapper->mapper.bundle_adjustment.min_track_length);
+  AddDefaultOption("GlobalMapper.ba_extra_params_prior_weight",
+                   &global_mapper->mapper.bundle_adjustment.camera_prior
+                        .extra_params_weight);
   AddDefaultEnumOption(
       "GlobalMapper.ba_bound_camera_params",
       &global_mapper->mapper.bundle_adjustment.camera_bounds.mode,

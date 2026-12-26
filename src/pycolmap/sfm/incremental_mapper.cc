@@ -107,6 +107,12 @@ void BindIncrementalPipeline(py::module& m) {
                      &Opts::ba_refine_sensor_from_rig,
                      "Whether to refine rig poses during the reconstruction.")
       .def_readwrite(
+          "ba_extra_params_prior_weight",
+          &Opts::ba_extra_params_prior_weight,
+          "Inverse standard deviation of the soft Gaussian (L2) prior on "
+          "refined extra camera parameters during bundle adjustment. Zero "
+          "disables the prior.")
+      .def_readwrite(
           "ba_bound_camera_params",
           &Opts::ba_bound_camera_params,
           "Whether to constrain the camera intrinsics during bundle "

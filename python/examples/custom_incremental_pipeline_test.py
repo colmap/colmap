@@ -63,11 +63,14 @@ def test_without_noise(tmp_path: Path) -> None:
             synthetic_dataset_options, database
         )
 
+    options = create_test_options()
+    # Disable distortion prior for exact noiseless ground-truth recovery.
+    options.ba_extra_params_prior_weight = 0.0
     custom_incremental_pipeline.main(
         database_path=database_path,
         image_path=image_path,
         output_path=output_path,
-        options=create_test_options(),
+        options=options,
     )
 
     expect_equal_reconstructions(
@@ -140,6 +143,8 @@ def test_multi_reconstruction(tmp_path: Path) -> None:
 
     options = create_test_options()
     options.min_model_size = 4
+    # Disable distortion prior for exact noiseless ground-truth recovery.
+    options.ba_extra_params_prior_weight = 0.0
     custom_incremental_pipeline.main(
         database_path=database_path,
         image_path=image_path,
@@ -190,11 +195,14 @@ def test_chained_matches(tmp_path: Path) -> None:
             synthetic_dataset_options, database
         )
 
+    options = create_test_options()
+    # Disable distortion prior for exact noiseless ground-truth recovery.
+    options.ba_extra_params_prior_weight = 0.0
     custom_incremental_pipeline.main(
         database_path=database_path,
         image_path=image_path,
         output_path=output_path,
-        options=create_test_options(),
+        options=options,
     )
 
     expect_equal_reconstructions(
