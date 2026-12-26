@@ -4,10 +4,14 @@
 
 #include "colmap/feature/aliked.h"
 #include "colmap/scene/database.h"
+#include "colmap/util/cancellation.h"
 #include "colmap/util/file.h"
 #include "colmap/util/testing.h"
 
+#include <chrono>
+#include <csignal>
 #include <fstream>
+#include <thread>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -202,6 +206,44 @@ TEST(CreateFeatureExtractorController, PropagatesWorkerErrors) {
   options.num_threads = 2;
   // The SIFT extractors throw, because they expect grayscale images.
   EXPECT_THAT(ExtractionError(options), testing::HasSubstr("IsGrey"));
+}
+
+TEST(CreateFeatureExtractorController, StopsOnSignal) {
+  const auto test_dir = CreateTestDir();
+  const auto database_path = test_dir / "database.db";
+  ImageReaderOptions reader_options;
+  reader_options.image_path = test_dir / "images";
+  CreateDirIfNotExists(reader_options.image_path);
+  constexpr int kNumImages = 20;
+  for (int i = 0; i < kNumImages; ++i) {
+    CreateTestBitmap().Write(reader_options.image_path /
+                             (std::to_string(i) + ".png"));
+  }
+
+  FeatureExtractionOptions extraction_options;
+  extraction_options.use_gpu = false;
+  extraction_options.num_threads = 1;
+
+  const auto database = Database::Open(database_path);
+  {
+    ScopedSignalHandler signal_handler;
+    auto controller = CreateFeatureExtractorController(
+        database_path, reader_options, extraction_options);
+    controller->Start();
+    // Interrupt after the first image, while the next ones fill the queues.
+    while (database->NumImages() == 0 && controller->IsRunning()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::raise(SIGINT);
+    controller->Wait();
+  }
+
+  // The next run extracts the remaining images.
+  auto controller = CreateFeatureExtractorController(
+      database_path, reader_options, extraction_options);
+  controller->Start();
+  controller->Wait();
+  EXPECT_EQ(database->NumImages(), kNumImages);
 }
 
 TEST(CreateFeatureImporterController, Nominal) {
