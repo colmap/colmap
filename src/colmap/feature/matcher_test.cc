@@ -4,9 +4,11 @@
 
 #include "colmap/feature/aliked.h"
 #include "colmap/feature/extractor.h"
+#include "colmap/feature/flexglue.h"
 #include "colmap/feature/loma.h"
 #include "colmap/feature/onnx_matchers.h"
 #include "colmap/feature/sift.h"
+#include "colmap/util/testing.h"
 
 #include <gtest/gtest.h>
 
@@ -100,7 +102,34 @@ TEST(FeatureMatchingOptions, Check) {
 
   for (const auto type : types) {
     options.type = type;
-    EXPECT_TRUE(options.Check());
+    EXPECT_EQ(options.Check(), FeatureMatcher::IsSupported(type));
+  }
+
+  options.type = FeatureMatcherType::FLEXGLUE;
+  options.flexglue->image_path = CreateTestDir().string();
+  EXPECT_EQ(options.Check(),
+            FeatureMatcher::IsSupported(FeatureMatcherType::FLEXGLUE));
+}
+
+TEST(FeatureMatcher, IsSupported) {
+  EXPECT_FALSE(FeatureMatcher::IsSupported(FeatureMatcherType::UNDEFINED));
+  EXPECT_TRUE(FeatureMatcher::IsSupported(FeatureMatcherType::SIFT_BRUTEFORCE));
+#ifdef COLMAP_ONNX_ENABLED
+  constexpr bool kOnnxSupported = true;
+#else
+  constexpr bool kOnnxSupported = false;
+#endif
+  for (const auto type : {FeatureMatcherType::SIFT_LIGHTGLUE,
+                          FeatureMatcherType::ALIKED_BRUTEFORCE,
+                          FeatureMatcherType::ALIKED_LIGHTGLUE,
+                          FeatureMatcherType::LOMA_BRUTEFORCE,
+                          FeatureMatcherType::LOMA_B,
+                          FeatureMatcherType::LOMA_B128,
+                          FeatureMatcherType::LOMA_R,
+                          FeatureMatcherType::LOMA_L,
+                          FeatureMatcherType::LOMA_G,
+                          FeatureMatcherType::FLEXGLUE}) {
+    EXPECT_EQ(FeatureMatcher::IsSupported(type), kOnnxSupported);
   }
 }
 
