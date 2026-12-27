@@ -240,6 +240,7 @@ TEST(CreateFeatureExtractorController, StopsOnSignal) {
     std::raise(SIGINT);
     controller->Wait();
   }
+  EXPECT_GT(database->NumImages(), 0);
 
   // The next run extracts the remaining images.
   auto controller = CreateFeatureExtractorController(
