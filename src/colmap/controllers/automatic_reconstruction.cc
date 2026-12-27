@@ -124,8 +124,10 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.mapper->num_threads = options_.num_threads;
 #if defined(COLMAP_MVS_ENABLED)
   option_manager_.patch_match_stereo->num_threads = options_.num_threads;
+  option_manager_.stereo_fusion->num_threads = options_.num_threads;
   option_manager_.poisson_meshing->num_threads = options_.num_threads;
   option_manager_.delaunay_meshing->num_threads = options_.num_threads;
+  option_manager_.advancing_front_meshing->num_threads = options_.num_threads;
 #endif
 
   // Use the given vocabulary tree or otherwise the default one for the
@@ -176,11 +178,17 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   }
 #endif
 
+  GlobalMapperOptions& global_mapper_options =
+      option_manager_.global_mapper->mapper;
+
   option_manager_.feature_extraction->use_gpu = options_.use_gpu;
   option_manager_.feature_matching->use_gpu = options_.use_gpu;
   option_manager_.mapper->ba_use_gpu = options_.use_gpu;
   option_manager_.mapper->ba_local_backend = options_.ba_backend;
   option_manager_.mapper->ba_global_backend = options_.ba_backend;
+  global_mapper_options.global_positioning.use_gpu = options_.use_gpu;
+  global_mapper_options.bundle_adjustment.ceres->use_gpu = options_.use_gpu;
+  global_mapper_options.bundle_adjustment.backend = options_.ba_backend;
   if (option_manager_.bundle_adjustment->ceres) {
     option_manager_.bundle_adjustment->ceres->use_gpu = options_.use_gpu;
   }
@@ -191,6 +199,8 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.patch_match_stereo->gpu_index = options_.gpu_index;
 #endif
   option_manager_.mapper->ba_gpu_index = options_.gpu_index;
+  global_mapper_options.global_positioning.gpu_index = options_.gpu_index;
+  global_mapper_options.ba_gpu_index = options_.gpu_index;
   if (option_manager_.bundle_adjustment->ceres) {
     option_manager_.bundle_adjustment->ceres->gpu_index = options_.gpu_index;
   }
@@ -394,6 +404,10 @@ void AutomaticReconstructionController::RunSparseMapper() {
       HierarchicalPipelineOptions options;
       options.image_path = *option_manager_.image_path;
       options.incremental_options = *option_manager_.mapper;
+      // The pipeline splits its thread budget across the clusters and warns if
+      // the incremental mapper options set their own.
+      options.num_threads = options_.num_threads;
+      options.incremental_options.num_threads = -1;
       mapper = std::make_unique<HierarchicalPipeline>(
           options, std::move(database), reconstruction_manager_);
       break;
