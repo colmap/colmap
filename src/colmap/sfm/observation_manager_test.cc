@@ -798,5 +798,114 @@ TEST(ObservationManager, AddImage) {
   EXPECT_EQ(obs_manager.NumVisibleCorrespondences(4), 0);
 }
 
+class ObservationManagerRegisteredRigTest
+    : public ::testing::TestWithParam<bool> {};
+
+TEST_P(ObservationManagerRegisteredRigTest, CountsAndDeregisters) {
+  const bool same_frame = GetParam();
+  for (const bool matches_first : {true, false}) {
+    SCOPED_TRACE(matches_first);
+    Reconstruction reconstruction;
+    auto graph = std::make_shared<CorrespondenceGraph>();
+    ObservationManager manager(reconstruction, graph);
+
+    const Camera camera1 =
+        Camera::CreateFromModelId(1, CameraModelId::kPinhole, 1, 1, 1);
+    const Camera camera2 =
+        Camera::CreateFromModelId(2, CameraModelId::kPinhole, 1, 1, 1);
+    reconstruction.AddCamera(camera1);
+    reconstruction.AddCamera(camera2);
+    Rig rig;
+    rig.SetRigId(1);
+    rig.AddRefSensor(camera1.SensorId());
+    rig.AddSensor(camera2.SensorId(), Rigid3d());
+    reconstruction.AddRig(std::move(rig));
+
+    for (const frame_t frame_id : {1, 2}) {
+      if (same_frame && frame_id == 2) {
+        break;
+      }
+      Frame frame;
+      frame.SetFrameId(frame_id);
+      frame.SetRigId(1);
+      frame.AddDataId({reconstruction.Camera(frame_id).SensorId(), frame_id});
+      if (same_frame) {
+        frame.AddDataId({camera2.SensorId(), 2});
+      }
+      frame.SetRigFromWorld(Rigid3d());
+      reconstruction.AddFrame(std::move(frame));
+    }
+    for (const image_t image_id : {1, 2}) {
+      Image image;
+      image.SetImageId(image_id);
+      image.SetCameraId(image_id);
+      image.SetFrameId(same_frame ? 1 : image_id);
+      image.SetName(std::to_string(image_id));
+      image.SetPoints2D(
+          std::vector<Eigen::Vector2d>(2, Eigen::Vector2d::Zero()));
+      reconstruction.AddImage(std::move(image));
+      graph->AddImage(image_id, 2);
+    }
+    TwoViewGeometry matches;
+    matches.inlier_matches = {{0, 0}, {1, 1}};
+    if (matches_first) {
+      graph->AddTwoViewGeometry(1, 2, matches);
+    }
+    manager.AddImage(1);
+    if (matches_first) {
+      EXPECT_EQ(manager.NumVisibleCorrespondences(1), 2);
+    }
+    if (!matches_first) {
+      graph->AddTwoViewGeometry(1, 2, matches);
+    }
+    manager.AddImage(2);
+
+    EXPECT_EQ(manager.NumVisibleCorrespondences(1), 2);
+    EXPECT_EQ(manager.NumVisibleCorrespondences(2), 2);
+    ASSERT_NO_THROW(manager.DeRegisterFrame(1));
+    EXPECT_EQ(manager.NumVisibleCorrespondences(2), 0);
+    if (!same_frame) {
+      EXPECT_EQ(manager.NumVisibleCorrespondences(1), 2);
+      ASSERT_NO_THROW(manager.DeRegisterFrame(2));
+    }
+    EXPECT_EQ(manager.NumVisibleCorrespondences(1), 0);
+    EXPECT_EQ(manager.NumVisibleCorrespondences(2), 0);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(FrameLayouts,
+                         ObservationManagerRegisteredRigTest,
+                         ::testing::Bool());
+
+TEST(ObservationManager, RegisterFrameAfterAddingPosedFrame) {
+  Reconstruction reconstruction;
+  GenerateReconstruction(1, reconstruction);
+  reconstruction.DeRegisterFrame(1);
+  auto graph = std::make_shared<CorrespondenceGraph>();
+  graph->AddImage(1, 10);
+  ObservationManager manager(reconstruction, graph);
+
+  Image image;
+  image.SetImageId(2);
+  image.SetCameraId(1);
+  image.SetName("image2");
+  image.SetPoints2D(std::vector<Eigen::Vector2d>(2, Eigen::Vector2d::Zero()));
+  reconstruction.AddImageWithTrivialFrame(image, Rigid3d());
+  graph->AddImage(2, 2);
+  reconstruction.Frame(1).SetRigFromWorld(Rigid3d());
+  manager.RegisterFrame(1);
+
+  TwoViewGeometry matches;
+  matches.inlier_matches = {{0, 0}, {1, 1}};
+  graph->AddTwoViewGeometry(1, 2, matches);
+  manager.AddImage(2);
+  EXPECT_EQ(manager.NumVisibleCorrespondences(1), 2);
+  EXPECT_EQ(manager.NumVisibleCorrespondences(2), 2);
+  manager.DeRegisterFrame(2);
+  EXPECT_EQ(manager.NumVisibleCorrespondences(1), 0);
+  manager.DeRegisterFrame(1);
+  EXPECT_EQ(manager.NumVisibleCorrespondences(2), 0);
+}
+
 }  // namespace
 }  // namespace colmap
