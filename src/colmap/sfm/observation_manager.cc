@@ -147,19 +147,13 @@ void ObservationManager::AddImage(const image_t image_id) {
 
     // The pair may already have contributed to this count if the matches
     // existed when the neighbor was added.
-    neighbor_stats.num_visible_correspondences = 0;
-    const Image& neighbor = images.at(neighbor_id);
-    for (point2D_t i = 0; i < neighbor.NumPoints2D(); ++i) {
-      const auto range =
-          correspondence_graph_->FindCorrespondences(neighbor_id, i);
-      for (const auto* corr = range.beg; corr < range.end; ++corr) {
-        const auto match = images.find(corr->image_id);
-        if (match != images.end() &&
-            reg_frame_ids_.contains(match->second.FrameId())) {
-          ++neighbor_stats.num_visible_correspondences;
-        }
-      }
-    }
+    neighbor_stats.num_visible_correspondences =
+        correspondence_graph_->CountCorrespondencesIf(
+            neighbor_id, [&](image_t match_id) {
+              const auto match = images.find(match_id);
+              return match != images.end() &&
+                     reg_frame_ids_.contains(match->second.FrameId());
+            });
   }
 }
 
