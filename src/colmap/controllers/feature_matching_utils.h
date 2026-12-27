@@ -27,6 +27,10 @@ struct FeatureMatcherData {
   // through the remaining workers untouched, and
   // FeatureMatcherController::Match rethrows it.
   std::exception_ptr error;
+  // Whether a worker stopped (e.g., by a signal) before processing the pair.
+  // Skipped jobs also pass through the remaining workers, because the
+  // controller waits for the output of every job, but they are not stored.
+  bool skipped = false;
   ExistingResult existing_result = ExistingResult::kNone;
 };
 

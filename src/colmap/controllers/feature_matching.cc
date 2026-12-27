@@ -7,6 +7,7 @@
 #include "colmap/feature/matcher.h"
 #include "colmap/feature/utils.h"
 #include "colmap/scene/database.h"
+#include "colmap/util/cancellation.h"
 #include "colmap/util/file.h"
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/misc.h"
@@ -69,6 +70,10 @@ void RigVerification(const std::shared_ptr<Database>& database,
                          geometry_options,
                          frame_id1 = frame_pair.first,
                          frame_id2 = frame_pair.second]() {
+      if (ScopedSignalHandler::IsInterruptRequested()) {
+        return;
+      }
+
       const Frame& frame1 = cache->GetFrame(frame_id1);
       const Frame& frame2 = cache->GetFrame(frame_id2);
       const Rig& rig1 = rigs.at(frame1.RigId());
