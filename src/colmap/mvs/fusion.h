@@ -85,7 +85,7 @@ class StereoFusion : public BaseController {
   const std::vector<std::vector<int>>& GetFusedPointsVisibility() const;
 
   // Execute the depth map fusion pipeline.
-  void Run();
+  void Run() override;
 
  private:
   struct FusionBuffers;

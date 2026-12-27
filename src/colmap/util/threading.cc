@@ -199,7 +199,7 @@ ThreadPool::ThreadPool(const int num_threads)
     : stopped_(false), num_active_workers_(0) {
   const int num_effective_threads = GetEffectiveNumThreads(num_threads);
   for (int index = 0; index < num_effective_threads; ++index) {
-    std::function<void(void)> worker =
+    std::function<void()> worker =
         std::bind(&ThreadPool::WorkerFunc, this, index);
     workers_.emplace_back(worker);
   }

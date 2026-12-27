@@ -95,7 +95,7 @@ class CachedWorkspace : public Workspace {
  private:
   class CachedImage {
    public:
-    CachedImage() {}
+    CachedImage() = default;
     CachedImage(CachedImage&& other) noexcept;
     CachedImage& operator=(CachedImage&& other) noexcept;
     inline size_t NumBytes() const { return num_bytes; }

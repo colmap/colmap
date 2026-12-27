@@ -95,6 +95,11 @@ TEST(StringSplit, Nominal) {
   EXPECT_EQ(list6[5], "5");
   EXPECT_EQ(list6[6], "6");
   EXPECT_EQ(list6[7], "");
+  EXPECT_EQ(StringSplit("", ","), (std::vector<std::string>{""}));
+  EXPECT_EQ(StringSplit(",", ","), (std::vector<std::string>{"", ""}));
+  EXPECT_EQ(StringSplit(",,,", ","), (std::vector<std::string>{"", ""}));
+  EXPECT_EQ(StringSplit(",a", ","), (std::vector<std::string>{"", "a"}));
+  EXPECT_EQ(StringSplit("a,", ","), (std::vector<std::string>{"a", ""}));
 }
 
 TEST(StringStartsWith, Nominal) {

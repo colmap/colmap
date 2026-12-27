@@ -80,6 +80,7 @@ void BindGlobalMapper(py::module& m) {
              "Get bundle adjustment options with shared settings applied.")
         .def("get_retriangulation",
              &Opts::Retriangulation,
+             py::arg("reconstruction") = nullptr,
              "Get retriangulation options with shared settings applied.");
     MakeDataclass(PyOpts);
   }

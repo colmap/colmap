@@ -7,7 +7,9 @@ COLMAP_ADD_LIBRARY(
     TYPE INTERFACE
     SRCS
         alignment.h
+        bounds.h
         calibration.h
+        camera_prior.h
         manifold.h
         motion_averaging.h
         pose_prior.h
@@ -30,8 +32,18 @@ COLMAP_ADD_TEST(
     LINK_LIBS colmap_estimators_cost_functions
 )
 COLMAP_ADD_TEST(
+    NAME bounds_test
+    SRCS bounds_test.cc
+    LINK_LIBS colmap_estimators_cost_functions
+)
+COLMAP_ADD_TEST(
     NAME calibration_test
     SRCS calibration_test.cc
+    LINK_LIBS colmap_estimators_cost_functions
+)
+COLMAP_ADD_TEST(
+    NAME camera_prior_test
+    SRCS camera_prior_test.cc
     LINK_LIBS colmap_estimators_cost_functions
 )
 COLMAP_ADD_TEST(

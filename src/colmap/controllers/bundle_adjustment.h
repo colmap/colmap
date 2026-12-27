@@ -14,7 +14,7 @@ class BundleAdjustmentController : public BaseController {
   BundleAdjustmentController(const OptionManager& options,
                              std::shared_ptr<Reconstruction> reconstruction);
 
-  void Run();
+  void Run() override;
 
  private:
   const OptionManager& options_;

@@ -173,8 +173,24 @@ TEST(FeatureExtractionOptions, CheckAndRequiresOpenGLWithNoGpu) {
 
   for (const auto& type : kTypes) {
     options.type = type;
-    EXPECT_TRUE(options.Check());
+    EXPECT_EQ(options.Check(), FeatureExtractor::IsSupported(type));
     EXPECT_FALSE(options.RequiresOpenGL());
+  }
+}
+
+TEST(FeatureExtractor, IsSupported) {
+  EXPECT_FALSE(FeatureExtractor::IsSupported(FeatureExtractorType::UNDEFINED));
+  EXPECT_TRUE(FeatureExtractor::IsSupported(FeatureExtractorType::SIFT));
+#ifdef COLMAP_ONNX_ENABLED
+  constexpr bool kOnnxSupported = true;
+#else
+  constexpr bool kOnnxSupported = false;
+#endif
+  for (const auto type : {FeatureExtractorType::ALIKED_N16ROT,
+                          FeatureExtractorType::ALIKED_N32,
+                          FeatureExtractorType::LOMA_B,
+                          FeatureExtractorType::LOMA_B128}) {
+    EXPECT_EQ(FeatureExtractor::IsSupported(type), kOnnxSupported);
   }
 }
 

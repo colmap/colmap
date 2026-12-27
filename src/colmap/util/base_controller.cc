@@ -7,7 +7,7 @@
 
 namespace colmap {
 
-BaseController::BaseController() {}
+BaseController::BaseController() = default;
 
 void BaseController::AddCallback(const int id, std::function<void()> func) {
   CHECK(func);

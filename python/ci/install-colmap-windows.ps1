@@ -31,6 +31,8 @@ cd ${CURRDIR}
 & "./scripts/shell/enter_vs_dev_shell.ps1"
 & "${env:VCPKG_ROOT}/vcpkg.exe" integrate install
 
+$BUILD_ONNX_ENABLED = if ($env:BUILD_ONNX_ENABLED) { $env:BUILD_ONNX_ENABLED } else { "ON" }
+
 # Build COLMAP
 mkdir build
 cd build
@@ -38,7 +40,7 @@ cmake .. `
     -GNinja `
     -DCMAKE_MAKE_PROGRAM=ninja `
     -DCUDA_ENABLED="OFF" `
-    -DONNX_ENABLED="OFF" `
+    -DONNX_ENABLED="${BUILD_ONNX_ENABLED}" `
     -DGUI_ENABLED="OFF" `
     -DCGAL_ENABLED="OFF" `
     -DLSD_ENABLED="OFF" `
