@@ -250,7 +250,8 @@ void BindReconstruction(py::module& m) {
       .def("transcribe_image_ids_to_database",
            &Reconstruction::TranscribeImageIdsToDatabase,
            "database"_a,
-           "Update image identifiers to match the database by name.")
+           "Update image and frame identifiers to match the database by image "
+           "name.")
       .def("update_point_3d_errors", &Reconstruction::UpdatePoint3DErrors)
       .def("compute_num_observations", &Reconstruction::ComputeNumObservations)
       .def("compute_mean_track_length", &Reconstruction::ComputeMeanTrackLength)

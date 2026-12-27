@@ -206,8 +206,8 @@ class Reconstruction {
   std::vector<std::pair<image_t, image_t>> FindCommonRegImageIds(
       const Reconstruction& other) const;
 
-  // Update the image identifiers to match the ones in the database by matching
-  // the names of the images.
+  // Update the image and frame identifiers to match the ones in the database by
+  // matching the names of the images.
   void TranscribeImageIdsToDatabase(const Database& database);
 
   // Compute statistics for scene.

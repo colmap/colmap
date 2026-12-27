@@ -872,27 +872,56 @@ std::vector<std::pair<image_t, image_t>> Reconstruction::FindCommonRegImageIds(
 void Reconstruction::TranscribeImageIdsToDatabase(const Database& database) {
   NodeHashMap<image_t, image_t> old_to_new_image_ids;
   old_to_new_image_ids.reserve(NumImages());
+  NodeHashMap<frame_t, frame_t> old_to_new_frame_ids;
+  old_to_new_frame_ids.reserve(NumFrames());
 
   NodeHashMap<image_t, class Image> new_images;
   new_images.reserve(NumImages());
 
-  for (auto& [_, image] : images_) {
+  for (const auto& [old_image_id, image] : images_) {
     const std::optional<class Image> database_image =
         database.ReadImageWithName(image.Name());
     if (!database_image.has_value()) {
       LOG(FATAL_THROW) << "Image with name " << image.Name()
                        << " does not exist in database";
     }
-    old_to_new_image_ids.emplace(image.ImageId(), database_image->ImageId());
-    image.SetImageId(database_image->ImageId());
-    THROW_CHECK(new_images.emplace(database_image->ImageId(), image).second);
+    const image_t new_image_id = database_image->ImageId();
+    // Databases from before having support for rigs/frames are loaded with one
+    // frame per image, whose identifier is the image identifier.
+    const frame_t new_frame_id =
+        database_image->HasFrameId() ? database_image->FrameId() : new_image_id;
+    old_to_new_image_ids.emplace(old_image_id, new_image_id);
+    const auto frame_id_it =
+        old_to_new_frame_ids.emplace(image.FrameId(), new_frame_id).first;
+    THROW_CHECK_EQ(frame_id_it->second, new_frame_id)
+        << "Images of frame " << image.FrameId()
+        << " belong to different frames in the database";
+
+    class Image new_image = image;
+    new_image.SetImageId(new_image_id);
+    new_image.ResetFramePtr();
+    new_image.SetFrameId(new_frame_id);
+    THROW_CHECK(new_images.emplace(new_image_id, std::move(new_image)).second);
   }
 
-  images_ = std::move(new_images);
-
   // Transcribe frame data.
-  for (auto& [_, frame] : frames_) {
+  NodeHashMap<frame_t, class Frame> new_frames;
+  new_frames.reserve(NumFrames());
+  for (const auto& [old_frame_id, frame] : frames_) {
+    const auto [frame_id_it, is_empty_frame] =
+        old_to_new_frame_ids.emplace(old_frame_id, old_frame_id);
+    frame_t& new_frame_id = frame_id_it->second;
+    if (is_empty_frame) {
+      // Frames without images have no counterpart in the database, so make sure
+      // that their identifier is not used by another frame.
+      while (new_frames.count(new_frame_id) > 0 ||
+             database.ExistsFrame(new_frame_id) ||
+             database.ExistsImage(new_frame_id)) {
+        ++new_frame_id;
+      }
+    }
     class Frame new_frame = frame;
+    new_frame.SetFrameId(new_frame_id);
     new_frame.ClearDataIds();
     for (data_t data_id : frame.DataIds()) {
       if (data_id.sensor_id.type == SensorType::CAMERA) {
@@ -903,7 +932,28 @@ void Reconstruction::TranscribeImageIdsToDatabase(const Database& database) {
     // We finalize the data ids, otherwise some internal bookkeeping (e.g.,
     // counting reg_image_ids_) will be incorrect.
     new_frame.FinalizeDataIds();
-    frame = std::move(new_frame);
+    THROW_CHECK(new_frames.emplace(new_frame_id, std::move(new_frame)).second)
+        << "Multiple frames belong to frame " << new_frame_id
+        << " in the database";
+  }
+
+  // Reuse the existing map nodes, such that references to frames remain valid.
+  NodeHashMap<frame_t, class Frame> rekeyed_frames;
+  rekeyed_frames.reserve(NumFrames());
+  for (const auto& [old_frame_id, new_frame_id] : old_to_new_frame_ids) {
+    auto frame_node = frames_.extract(old_frame_id);
+    frame_node.key() = new_frame_id;
+    frame_node.mapped() = std::move(new_frames.at(new_frame_id));
+    rekeyed_frames.insert(std::move(frame_node));
+  }
+  frames_ = std::move(rekeyed_frames);
+
+  images_ = std::move(new_images);
+  for (auto& [_, image] : images_) {
+    image.SetFramePtr(&Frame(image.FrameId()));
+  }
+  for (frame_t& frame_id : reg_frame_ids_) {
+    frame_id = old_to_new_frame_ids.at(frame_id);
   }
 
   // Transcribe point tracks.
