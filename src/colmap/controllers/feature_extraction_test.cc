@@ -191,14 +191,17 @@ std::string ExtractionError(
   return "";
 }
 
+#ifdef COLMAP_ONNX_ENABLED
 TEST(CreateFeatureExtractorController, PropagatesSetupErrors) {
+  const auto test_dir = CreateTestDir();
   FeatureExtractionOptions options(FeatureExtractorType::ALIKED_N16ROT);
   options.use_gpu = false;
-  options.aliked->n16rot_model_path = "missing_model.onnx";
+  options.aliked->n16rot_model_path =
+      (test_dir / "missing_model.onnx").string();
   EXPECT_THAT(ExtractionError(options),
-              testing::AnyOf(testing::HasSubstr("missing_model.onnx"),
-                             testing::HasSubstr("requires ONNX support")));
+              testing::HasSubstr("missing_model.onnx"));
 }
+#endif
 
 TEST(CreateFeatureExtractorController, PropagatesWorkerErrors) {
   FeatureExtractionOptions options;
