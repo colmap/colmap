@@ -166,8 +166,8 @@ TEST(CreateFeatureExtractorController, WithCameraMask) {
   EXPECT_EQ(descriptors_masked.data.cols(), 128);
 }
 
-// Returns the error of a run on color images. The controller is destroyed while
-// the error propagates, so all of its threads must have been joined before.
+// Returns the error of a run on color images. The controller is destroyed after
+// Wait() throws, so all of its threads must have been joined before.
 std::string ExtractionError(
     const FeatureExtractionOptions& extraction_options) {
   const auto test_dir = CreateTestDir();
@@ -180,9 +180,9 @@ std::string ExtractionError(
     CreateTestBitmap().Write(reader_options.image_path /
                              (std::to_string(i) + ".png"));
   }
+  auto controller = CreateFeatureExtractorController(
+      test_dir / "database.db", reader_options, extraction_options);
   try {
-    auto controller = CreateFeatureExtractorController(
-        test_dir / "database.db", reader_options, extraction_options);
     controller->Start();
     controller->Wait();
   } catch (const std::exception& e) {
