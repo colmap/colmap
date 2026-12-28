@@ -5,9 +5,14 @@
 #include "colmap/feature/types.h"
 #include "colmap/retrieval/visual_index.h"
 #include "colmap/scene/synthetic.h"
+#include "colmap/util/cancellation.h"
 #include "colmap/util/testing.h"
 
+#include <chrono>
+#include <csignal>
 #include <fstream>
+#include <optional>
+#include <thread>
 
 #include <gtest/gtest.h>
 
@@ -373,6 +378,77 @@ TEST(CreateGeometricVerifier, RigVerificationWithNonTrivialFrames) {
                                synthetic_dataset_options.num_points3D,
                                /*num_expected_calibrated=*/0,
                                /*num_expected_calibrated_rig=*/15);
+}
+
+TEST(CreateGeometricVerifier, RigVerificationStopsEarly) {
+  const auto test_dir = CreateTestDir();
+  for (const bool use_signal : {true, false}) {
+    const auto database_path =
+        test_dir / (use_signal ? "signal.db" : "stop.db");
+    auto database = Database::Open(database_path);
+
+    Reconstruction reconstruction;
+    SyntheticDatasetOptions synthetic_dataset_options;
+    synthetic_dataset_options.num_rigs = 1;
+    synthetic_dataset_options.num_cameras_per_rig = 2;
+    synthetic_dataset_options.num_frames_per_rig = 3;
+    synthetic_dataset_options.num_points3D = 25;
+    synthetic_dataset_options.match_config =
+        SyntheticDatasetOptions::MatchConfig::EXHAUSTIVE;
+    synthetic_dataset_options.camera_has_prior_focal_length = true;
+    SynthesizeDataset(
+        synthetic_dataset_options, &reconstruction, database.get());
+
+    const ExistingMatchedPairingOptions pairing_options;
+    GeometricVerifierOptions verifier_options;
+    verifier_options.num_threads = 1;
+    verifier_options.rig_verification = true;
+    TwoViewGeometryOptions geometry_options;
+    geometry_options.min_num_inliers = 5;
+
+    const auto count_rig_geometries = [&database]() {
+      int count = 0;
+      for (const auto& [pair_id, geom] : database->ReadTwoViewGeometries()) {
+        if (geom.config == TwoViewGeometry::CALIBRATED_RIG) {
+          ++count;
+        }
+      }
+      return count;
+    };
+
+    {
+      std::optional<ScopedSignalHandler> signal_handler;
+      if (use_signal) {
+        signal_handler.emplace();
+      }
+      auto verifier = CreateGeometricVerifier(
+          verifier_options, pairing_options, geometry_options, database_path);
+      ASSERT_NE(verifier, nullptr);
+      verifier->Start();
+      while (count_rig_geometries() == 0 && verifier->IsRunning()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      if (use_signal) {
+        std::raise(SIGINT);
+      } else {
+        verifier->Stop();
+      }
+      verifier->Wait();
+    }
+
+    EXPECT_GT(count_rig_geometries(), 0);
+
+    // A subsequent run completes rig verification for all inter-frame pairs.
+    auto verifier = CreateGeometricVerifier(
+        verifier_options, pairing_options, geometry_options, database_path);
+    ASSERT_NE(verifier, nullptr);
+    verifier->Start();
+    verifier->Wait();
+    ExpectRigVerificationResults(*database,
+                                 synthetic_dataset_options.num_points3D,
+                                 /*num_expected_calibrated=*/3,
+                                 /*num_expected_calibrated_rig=*/12);
+  }
 }
 
 TEST(CreateGeometricVerifier, RigVerificationWithTrivialFrames) {
