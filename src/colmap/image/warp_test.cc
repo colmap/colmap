@@ -77,14 +77,16 @@ TEST(Warp, IdenticalCameras) {
     }
   }
 
-  // Edge case: 1x1 image.
+  // Edge case: 1x1 image (grayscale and RGB).
   const Camera tiny_cam =
       Camera::CreateFromModelId(1, CameraModelId::kPinhole, 1, 1, 1);
-  const Bitmap tiny_image = GenerateRandomBitmap(1, 1, true);
-  Bitmap tiny_warped;
-  WarpImageBetweenCameras(
-      WarpImageOptions(), tiny_cam, tiny_cam, tiny_image, &tiny_warped);
-  CheckBitmapsExactlyEqual(tiny_image, tiny_warped);
+  for (const bool as_rgb : {false, true}) {
+    const Bitmap tiny_image = GenerateRandomBitmap(1, 1, as_rgb);
+    Bitmap tiny_warped;
+    WarpImageBetweenCameras(
+        WarpImageOptions(), tiny_cam, tiny_cam, tiny_image, &tiny_warped);
+    CheckBitmapsExactlyEqual(tiny_image, tiny_warped);
+  }
 
   // Downsampling below direct_warp_min_scale warps at source resolution before
   // resizing; border pixels must not turn black and darken the downsampled
@@ -98,10 +100,59 @@ TEST(Warp, IdenticalCameras) {
   Bitmap downsampled;
   WarpImageBetweenCameras(
       WarpImageOptions(), full_cam, small_cam, uniform_image, &downsampled);
+  ASSERT_EQ(downsampled.Width(), 8);
+  ASSERT_EQ(downsampled.Height(), 8);
   for (int y = 0; y < downsampled.Height(); ++y) {
     for (int x = 0; x < downsampled.Width(); ++x) {
       EXPECT_EQ(downsampled.GetPixel(x, y), BitmapColor<uint8_t>(200));
     }
+  }
+}
+
+TEST(Warp, BilinearOuterBorderClamping) {
+  Bitmap src(2, 2, /*as_rgb=*/false);
+  src.SetPixel(0, 0, BitmapColor<uint8_t>(20));
+  src.SetPixel(1, 0, BitmapColor<uint8_t>(60));
+  src.SetPixel(0, 1, BitmapColor<uint8_t>(100));
+  src.SetPixel(1, 1, BitmapColor<uint8_t>(140));
+
+  // Target pixel (0, 0) has center (0.5, 0.5); translation (tx, ty) shifts the
+  // sampled grid coordinate to (tx, ty).
+  auto sample_at = [&](const double sx, const double sy) {
+    Eigen::Matrix3d H = Eigen::Matrix3d::Identity();
+    H(0, 2) = sx;
+    H(1, 2) = sy;
+    Bitmap dst(1, 1, /*as_rgb=*/false);
+    WarpImageWithHomography(H, src, &dst);
+    return dst.GetPixel(0, 0)->r;
+  };
+
+  // Exact half-pixel ties return black; outer strips clamp to edge pixels and
+  // interpolate along the unclamped axis.
+  EXPECT_EQ(sample_at(-0.5, 0.0), 0);
+  EXPECT_EQ(sample_at(-0.25, 0.0), 20);
+  EXPECT_EQ(sample_at(-0.25, 0.5), 60);
+  EXPECT_EQ(sample_at(0.0, -0.5), 0);
+  EXPECT_EQ(sample_at(0.5, -0.25), 40);
+  EXPECT_EQ(sample_at(1.0, 1.0), 140);
+  EXPECT_EQ(sample_at(1.25, 0.5), 100);
+  EXPECT_EQ(sample_at(1.5, 0.0), 0);
+  EXPECT_EQ(sample_at(0.5, 1.25), 120);
+  EXPECT_EQ(sample_at(0.0, 1.5), 0);
+
+  // Non-finite homography translations return black for both interpolation
+  // modes.
+  const Camera cam =
+      Camera::CreateFromModelId(1, CameraModelId::kPinhole, 1, 2, 2);
+  Eigen::Matrix3d H_nan = Eigen::Matrix3d::Identity();
+  H_nan(0, 2) = std::numeric_limits<double>::quiet_NaN();
+  for (const auto mode : {WarpImageOptions::Interpolation::kBilinear,
+                          WarpImageOptions::Interpolation::kNearestNeighbor}) {
+    WarpImageOptions options;
+    options.interpolation = mode;
+    Bitmap out;
+    WarpImageWithHomographyBetweenCameras(options, H_nan, cam, cam, src, &out);
+    EXPECT_EQ(out.GetPixel(0, 0)->r, 0);
   }
 }
 

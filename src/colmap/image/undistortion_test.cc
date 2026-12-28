@@ -515,20 +515,8 @@ TEST(IsUndistortionNoOp, Nominal) {
   EXPECT_TRUE(IsUndistortionNoOp(options, spherical_camera));
   options.roi_min_x = 0.0;
 
-  // Rescaling applies to all cameras, but only when a dimension exceeds
-  // max_image_size (and max_image_size == 0 remains invalid / not a no-op).
+  // Rescaling applies to all cameras.
   options.max_image_size = 50;
-  EXPECT_FALSE(IsUndistortionNoOp(options, undistorted_camera));
-  EXPECT_FALSE(IsUndistortionNoOp(options, spherical_camera));
-  options.max_image_size = 100;
-  EXPECT_TRUE(IsUndistortionNoOp(options, undistorted_camera));
-  EXPECT_TRUE(IsUndistortionNoOp(options, spherical_camera));
-  distorted_camera.params[3] = 0.5;
-  EXPECT_FALSE(IsUndistortionNoOp(options, distorted_camera));
-  options.max_image_size = 200;
-  EXPECT_TRUE(IsUndistortionNoOp(options, undistorted_camera));
-  EXPECT_TRUE(IsUndistortionNoOp(options, spherical_camera));
-  options.max_image_size = 0;
   EXPECT_FALSE(IsUndistortionNoOp(options, undistorted_camera));
   EXPECT_FALSE(IsUndistortionNoOp(options, spherical_camera));
 }

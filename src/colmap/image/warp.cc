@@ -29,6 +29,27 @@ float GetPixelConstantBorder(const float* data,
   }
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+std::optional<BitmapColor<uint8_t>> InterpolateBilinearOuterBorder(
+    const Bitmap& image, const double x, const double y) {
+  // Match nearest-neighbor support (-0.5, width - 0.5) x (-0.5, height - 0.5)
+  // by clamping the outer half-pixel strip onto the border pixel centers.
+  if (x > -0.5 && x < image.Width() - 0.5 && y > -0.5 &&
+      y < image.Height() - 0.5) {
+    if (const std::optional<BitmapColor<float>> color =
+            image.InterpolateBilinear(
+                std::clamp(x, 0.0, static_cast<double>(image.Width() - 1)),
+                std::clamp(y, 0.0, static_cast<double>(image.Height() - 1)))) {
+      return color->Cast<uint8_t>();
+    }
+  }
+  return std::nullopt;
+}
+
 template <WarpImageOptions::Interpolation interpolation>
 std::optional<BitmapColor<uint8_t>> InterpolatePixel(
     const Bitmap& image, const Eigen::Vector2d& point) {
@@ -39,16 +60,11 @@ std::optional<BitmapColor<uint8_t>> InterpolatePixel(
     return image.InterpolateNearestNeighbor(x, y);
   } else {
     static_assert(interpolation == WarpImageOptions::Interpolation::kBilinear);
-    // Match nearest-neighbor support (-0.5, width - 0.5) x (-0.5, height - 0.5)
-    // by clamping the outer half-pixel strip onto the border pixel centers.
-    if (!(x > -0.5 && x < image.Width() - 0.5 && y > -0.5 &&
-          y < image.Height() - 0.5)) {
-      return std::nullopt;
+    if (const std::optional<BitmapColor<float>> color =
+            image.InterpolateBilinear(x, y)) {
+      return color->Cast<uint8_t>();
     }
-    const std::optional<BitmapColor<float>> color = image.InterpolateBilinear(
-        std::clamp(x, 0.0, static_cast<double>(image.Width() - 1)),
-        std::clamp(y, 0.0, static_cast<double>(image.Height() - 1)));
-    return color ? std::make_optional(color->Cast<uint8_t>()) : std::nullopt;
+    return InterpolateBilinearOuterBorder(image, x, y);
   }
 }
 

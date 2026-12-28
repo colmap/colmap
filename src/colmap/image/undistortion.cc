@@ -290,13 +290,8 @@ void UndistortImage(const UndistortCameraOptions& options,
 
 bool IsUndistortionNoOp(const UndistortCameraOptions& options,
                         const Camera& camera) {
-  const bool within_max_image_size =
-      options.max_image_size < 0 ||
-      (options.max_image_size > 0 &&
-       camera.width <= static_cast<size_t>(options.max_image_size) &&
-       camera.height <= static_cast<size_t>(options.max_image_size));
   // The target camera only applies to perspective cameras.
-  return within_max_image_size &&
+  return options.max_image_size < 0 &&
          (camera.IsSpherical() ||
           (camera.IsPerspectivePinhole() && camera.IsUndistorted() &&
            !options.target_camera.has_value() && options.roi_min_x == 0.0 &&

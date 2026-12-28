@@ -73,8 +73,7 @@ Camera UndistortCamera(const UndistortCameraOptions& options,
                        const Camera& camera);
 
 // Whether undistortion leaves the camera and its images unchanged, so that the
-// images can be copied through as-is: no downscaling is needed (either
-// max_image_size < 0 or the camera already fits within max_image_size) and the
+// images can be copied through as-is: no max_image_size is requested and the
 // camera is either spherical (no pinhole image plane to undistort to) or an
 // undistorted pinhole camera without a target camera or cropped ROI. Fisheye
 // cameras always need conversion to pinhole, even with zero distortion. The
