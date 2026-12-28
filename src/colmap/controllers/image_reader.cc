@@ -7,10 +7,31 @@
 #include "colmap/util/misc.h"
 
 namespace colmap {
+namespace {
+
+Rig ReadOrCreateRigForCamera(Database* database, const Camera& camera) {
+  if (std::optional<Rig> rig = database->ReadRigWithSensor(camera.SensorId());
+      rig.has_value()) {
+    return std::move(*rig);
+  }
+  // For backwards compatibility with old databases without rigs, create a
+  // trivial single-sensor rig. Grouping of different cameras into the same rig
+  // is expected to be done with the "rig_configurator" after feature
+  // extraction.
+  Rig rig;
+  rig.AddRefSensor(camera.SensorId());
+  rig.SetRigId(database->WriteRig(rig));
+  return rig;
+}
+
+}  // namespace
 
 bool ImageReaderOptions::Check() const {
   CHECK_OPTION_GT(default_focal_length_factor, 0.0);
   CHECK_OPTION(ExistsCameraModelWithName(camera_model));
+  CHECK_OPTION(static_cast<camera_t>(existing_camera_id) == kInvalidCameraId ||
+               camera_mode == CameraMode::AUTO ||
+               camera_mode == CameraMode::SINGLE);
   const CameraModelId model_id = CameraModelNameToId(camera_model);
   if (!camera_params.empty()) {
     CHECK_OPTION(
@@ -39,29 +60,112 @@ ImageReader::ImageReader(const ImageReaderOptions& options, Database* database)
     }
   }
 
-  if (static_cast<camera_t>(options_.existing_camera_id) != kInvalidCameraId) {
+  if (HasExistingCamera()) {
     THROW_CHECK(database->ExistsCamera(options_.existing_camera_id));
-    prev_camera_ = database->ReadCamera(options_.existing_camera_id);
-    if (std::optional<Rig> rig =
-            database->ReadRigWithSensor(prev_camera_.SensorId());
-        rig.has_value()) {
-      prev_rig_ = std::move(*rig);
-    } else {
-      // For backwards compatibility with old databases without rigs.
-      prev_rig_.AddRefSensor(prev_camera_.SensorId());
-      prev_rig_.SetRigId(database_->WriteRig(prev_rig_));
-    }
-  } else {
-    // Set the manually specified camera parameters.
-    prev_camera_.camera_id = kInvalidCameraId;
-    THROW_CHECK(ExistsCameraModelWithName(options_.camera_model));
-    prev_camera_.model_id = CameraModelNameToId(options_.camera_model);
-    prev_camera_.params.resize(CameraModelNumParams(prev_camera_.model_id), 0.);
-    if (!options_.camera_params.empty()) {
-      THROW_CHECK(prev_camera_.SetParamsFromString(options_.camera_params));
-      prev_camera_.source = CameraSource::USER;
-    }
+    const Camera existing_camera =
+        database->ReadCamera(options_.existing_camera_id);
+    ReadOrCreateRigForCamera(database_, existing_camera);
+    camera_group_to_id_.emplace(internal::CameraGroupKey{},
+                                existing_camera.camera_id);
   }
+}
+
+namespace internal {
+
+bool CameraGroupKey::operator==(const CameraGroupKey& other) const {
+  return folder == other.folder && width == other.width &&
+         height == other.height && exif == other.exif;
+}
+
+size_t CameraGroupKeyHash::operator()(const CameraGroupKey& key) const {
+  size_t seed = std::hash<std::string>{}(key.folder);
+  seed = HashCombine(seed, std::hash<size_t>{}(key.width));
+  seed = HashCombine(seed, std::hash<size_t>{}(key.height));
+  seed =
+      HashCombine(seed, std::hash<std::optional<std::string>>{}(key.exif.make));
+  seed = HashCombine(seed,
+                     std::hash<std::optional<std::string>>{}(key.exif.model));
+  seed = HashCombine(
+      seed, std::hash<std::optional<float>>{}(key.exif.focal_length_in_35mm));
+  seed = HashCombine(seed,
+                     std::hash<std::optional<float>>{}(key.exif.focal_length));
+  return seed;
+}
+
+}  // namespace internal
+
+bool ImageReader::HasExistingCamera() const {
+  return static_cast<camera_t>(options_.existing_camera_id) != kInvalidCameraId;
+}
+
+std::optional<internal::CameraGroupKey> ImageReader::ComputeCameraGroupKey(
+    const std::string& image_folder, const Bitmap* bitmap) const {
+  if (HasExistingCamera()) {
+    return internal::CameraGroupKey{};
+  }
+  switch (options_.camera_mode) {
+    case CameraMode::SINGLE:
+      return internal::CameraGroupKey{};
+    case CameraMode::PER_FOLDER: {
+      internal::CameraGroupKey key;
+      key.folder = image_folder;
+      return key;
+    }
+    case CameraMode::PER_RESOLUTION:
+    case CameraMode::PER_FOLDER_AND_RESOLUTION:
+    case CameraMode::AUTO: {
+      THROW_CHECK_NOTNULL(bitmap);
+      Bitmap::ExifCameraInfo exif = bitmap->GetExifCameraInfo();
+      if (options_.camera_mode == CameraMode::AUTO &&
+          (!exif.make.has_value() || !exif.model.has_value() ||
+           (!exif.focal_length_in_35mm.has_value() &&
+            !exif.focal_length.has_value()))) {
+        return std::nullopt;
+      }
+      // Match Bitmap::ExifCameraModel() / ExifFocalLength() precedence when
+      // both focal tags exist.
+      if (exif.focal_length_in_35mm.has_value()) {
+        exif.focal_length.reset();
+      }
+      internal::CameraGroupKey key;
+      if (options_.camera_mode == CameraMode::PER_FOLDER_AND_RESOLUTION) {
+        key.folder = image_folder;
+      }
+      key.width = static_cast<size_t>(bitmap->Width());
+      key.height = static_cast<size_t>(bitmap->Height());
+      key.exif = std::move(exif);
+      return key;
+    }
+    case CameraMode::PER_IMAGE:
+      return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+Camera ImageReader::CreateCameraFromBitmap(const Bitmap& bitmap) const {
+  const CameraModelId model_id = CameraModelNameToId(options_.camera_model);
+  if (!options_.camera_params.empty()) {
+    Camera camera;
+    camera.model_id = model_id;
+    camera.width = static_cast<size_t>(bitmap.Width());
+    camera.height = static_cast<size_t>(bitmap.Height());
+    THROW_CHECK(camera.SetParamsFromString(options_.camera_params));
+    camera.source = CameraSource::USER;
+    return camera;
+  }
+
+  const std::optional<double> maybe_focal_length = bitmap.ExifFocalLength();
+  const double focal_length =
+      maybe_focal_length.value_or(options_.default_focal_length_factor *
+                                  std::max(bitmap.Width(), bitmap.Height()));
+  return Camera::CreateFromModelId(kInvalidCameraId,
+                                   model_id,
+                                   focal_length,
+                                   bitmap.Width(),
+                                   bitmap.Height(),
+                                   maybe_focal_length.has_value()
+                                       ? CameraSource::EXIF
+                                       : CameraSource::GUESS);
 }
 
 ImageReader::Status ImageReader::Next(Rig* rig,
@@ -88,6 +192,12 @@ ImageReader::Status ImageReader::Next(Rig* rig,
 
   image->SetName(image_name);
   const std::string image_folder = GetParentDir(image->Name()).string();
+  const bool has_existing_camera = HasExistingCamera();
+  const bool needs_bitmap_for_group_key =
+      !has_existing_camera &&
+      (options_.camera_mode == CameraMode::AUTO ||
+       options_.camera_mode == CameraMode::PER_RESOLUTION ||
+       options_.camera_mode == CameraMode::PER_FOLDER_AND_RESOLUTION);
 
   //////////////////////////////////////////////////////////////////////////////
   // Check if image already read.
@@ -102,6 +212,18 @@ ImageReader::Status ImageReader::Next(Rig* rig,
         database_->ExistsDescriptors(image->ImageId());
 
     if (exists_keypoints && exists_descriptors) {
+      std::optional<internal::CameraGroupKey> group_key;
+      if (needs_bitmap_for_group_key) {
+        Bitmap header_bitmap;
+        if (header_bitmap.ReadMetaData(image_path)) {
+          group_key = ComputeCameraGroupKey(image_folder, &header_bitmap);
+        }
+      } else {
+        group_key = ComputeCameraGroupKey(image_folder, /*bitmap=*/nullptr);
+      }
+      if (group_key.has_value()) {
+        camera_group_to_id_.try_emplace(*group_key, image->CameraId());
+      }
       return Status::IMAGE_EXISTS;
     }
   }
@@ -145,161 +267,94 @@ ImageReader::Status ImageReader::Next(Rig* rig,
   }
 
   //////////////////////////////////////////////////////////////////////////////
-  // Check for well-formed data.
+  // Check for well-formed data and assign camera/rig.
   //////////////////////////////////////////////////////////////////////////////
 
   if (exists_image) {
     Camera current_camera = database_->ReadCamera(image->CameraId());
-
-    if (options_.single_camera && prev_camera_.camera_id != kInvalidCameraId &&
-        (current_camera.width != prev_camera_.width ||
-         current_camera.height != prev_camera_.height)) {
-      return Status::CAMERA_SINGLE_DIM_ERROR;
-    }
 
     if (static_cast<size_t>(bitmap->Width()) != current_camera.width ||
         static_cast<size_t>(bitmap->Height()) != current_camera.height) {
       return Status::CAMERA_EXIST_DIM_ERROR;
     }
 
-    prev_camera_ = std::move(current_camera);
-    if (std::optional<Rig> rig =
-            database_->ReadRigWithSensor(prev_camera_.SensorId());
-        rig.has_value()) {
-      prev_rig_ = std::move(rig.value());
-    } else {
-      // For backwards compatibility with old databases, we create a rig.
-      prev_rig_ = Rig();
-      prev_rig_.AddRefSensor(prev_camera_.SensorId());
-      prev_rig_.SetRigId(database_->WriteRig(prev_rig_));
+    if (const std::optional<internal::CameraGroupKey> group_key =
+            ComputeCameraGroupKey(image_folder, bitmap);
+        group_key.has_value()) {
+      const auto [it, inserted] =
+          camera_group_to_id_.try_emplace(*group_key, current_camera.camera_id);
+      if (!inserted && it->second != current_camera.camera_id &&
+          !has_existing_camera &&
+          (options_.camera_mode == CameraMode::SINGLE ||
+           options_.camera_mode == CameraMode::PER_FOLDER)) {
+        const Camera group_camera = database_->ReadCamera(it->second);
+        if (current_camera.width != group_camera.width ||
+            current_camera.height != group_camera.height) {
+          return Status::CAMERA_SINGLE_DIM_ERROR;
+        }
+      }
     }
 
+    *camera = std::move(current_camera);
+    *rig = ReadOrCreateRigForCamera(database_, *camera);
+    return Status::SUCCESS;
+  }
+
+  Camera assigned_camera;
+  Rig assigned_rig;
+
+  const std::optional<internal::CameraGroupKey> group_key =
+      ComputeCameraGroupKey(image_folder, bitmap);
+  const auto it = group_key.has_value() ? camera_group_to_id_.find(*group_key)
+                                        : camera_group_to_id_.end();
+  if (it != camera_group_to_id_.end()) {
+    assigned_camera = database_->ReadCamera(it->second);
+    if (assigned_camera.width != static_cast<size_t>(bitmap->Width()) ||
+        assigned_camera.height != static_cast<size_t>(bitmap->Height())) {
+      return needs_bitmap_for_group_key ? Status::CAMERA_EXIST_DIM_ERROR
+                                        : Status::CAMERA_SINGLE_DIM_ERROR;
+    }
+    assigned_rig = ReadOrCreateRigForCamera(database_, assigned_camera);
   } else {
-    //////////////////////////////////////////////////////////////////////////////
-    // Check image dimensions.
-    //////////////////////////////////////////////////////////////////////////////
-
-    if (prev_camera_.camera_id != kInvalidCameraId &&
-        ((options_.single_camera && !options_.single_camera_per_folder) ||
-         (options_.single_camera_per_folder &&
-          image_folder == prev_image_folder_)) &&
-        (prev_camera_.width != static_cast<size_t>(bitmap->Width()) ||
-         prev_camera_.height != static_cast<size_t>(bitmap->Height()))) {
-      return Status::CAMERA_SINGLE_DIM_ERROR;
+    assigned_camera = CreateCameraFromBitmap(*bitmap);
+    if (!assigned_camera.VerifyParams()) {
+      return Status::CAMERA_PARAM_ERROR;
     }
-
-    //////////////////////////////////////////////////////////////////////////////
-    // Read camera model and check for consistency if it exists
-    //////////////////////////////////////////////////////////////////////////////
-
-    const std::optional<std::string> camera_model = bitmap->ExifCameraModel();
-    if (camera_model.has_value() &&
-        camera_model_to_id_.count(*camera_model) > 0) {
-      Camera camera =
-          database_->ReadCamera(camera_model_to_id_.at(*camera_model));
-      if (camera.width != static_cast<size_t>(bitmap->Width()) ||
-          camera.height != static_cast<size_t>(bitmap->Height())) {
-        return Status::CAMERA_EXIST_DIM_ERROR;
-      }
-      prev_camera_ = std::move(camera);
-      if (std::optional<Rig> rig =
-              database_->ReadRigWithSensor(prev_camera_.SensorId());
-          rig.has_value()) {
-        prev_rig_ = std::move(rig.value());
-      } else {
-        // For backwards compatibility with old databases, we create a rig.
-        prev_rig_ = Rig();
-        prev_rig_.AddRefSensor(prev_camera_.SensorId());
-        prev_rig_.SetRigId(database_->WriteRig(prev_rig_));
-      }
-    }
-
-    //////////////////////////////////////////////////////////////////////////////
-    // Extract camera model and focal length
-    //////////////////////////////////////////////////////////////////////////////
-
-    if (prev_camera_.camera_id == kInvalidCameraId ||
-        options_.single_camera_per_image ||
-        (!options_.single_camera && !options_.single_camera_per_folder &&
-         static_cast<camera_t>(options_.existing_camera_id) ==
-             kInvalidCameraId &&
-         (!camera_model.has_value() ||
-          camera_model_to_id_.count(camera_model.value()) == 0)) ||
-        (options_.single_camera_per_folder &&
-         image_folders_.count(image_folder) == 0)) {
-      if (options_.camera_params.empty()) {
-        // Extract focal length.
-        const std::optional<double> maybe_focal_length =
-            bitmap->ExifFocalLength();
-        const double focal_length = maybe_focal_length.value_or(
-            options_.default_focal_length_factor *
-            std::max(bitmap->Width(), bitmap->Height()));
-
-        prev_camera_ = Camera::CreateFromModelId(prev_camera_.camera_id,
-                                                 prev_camera_.model_id,
-                                                 focal_length,
-                                                 bitmap->Width(),
-                                                 bitmap->Height(),
-                                                 maybe_focal_length.has_value()
-                                                     ? CameraSource::EXIF
-                                                     : CameraSource::GUESS);
-      }
-
-      prev_camera_.width = static_cast<size_t>(bitmap->Width());
-      prev_camera_.height = static_cast<size_t>(bitmap->Height());
-
-      if (!prev_camera_.VerifyParams()) {
-        return Status::CAMERA_PARAM_ERROR;
-      }
-
-      prev_camera_.camera_id = database_->WriteCamera(prev_camera_);
-
-      // By default we create a separate rig per camera. Grouping of different
-      // cameras into the same rig is expected to be done with the
-      // "rig_configurator" after feature extraction.
-      if (!database_->ReadRigWithSensor(prev_camera_.SensorId()).has_value()) {
-        prev_rig_ = Rig();
-        prev_rig_.AddRefSensor(prev_camera_.SensorId());
-        prev_rig_.SetRigId(database_->WriteRig(prev_rig_));
-      }
-
-      if (camera_model.has_value()) {
-        camera_model_to_id_[*camera_model] = prev_camera_.camera_id;
-      }
-    }
-
-    image->SetCameraId(prev_camera_.camera_id);
-
-    //////////////////////////////////////////////////////////////////////////////
-    // Extract GPS data.
-    //////////////////////////////////////////////////////////////////////////////
-
-    const std::optional<double> latitude = bitmap->ExifLatitude();
-    const std::optional<double> longitude = bitmap->ExifLongitude();
-    const std::optional<double> altitude = bitmap->ExifAltitude();
-    if (latitude.has_value() && longitude.has_value() && altitude.has_value()) {
-      pose_prior->position = Eigen::Vector3d(*latitude, *longitude, *altitude);
-      pose_prior->coordinate_system = PosePrior::CoordinateSystem::WGS84;
-    }
-
-    //////////////////////////////////////////////////////////////////////////////
-    // Extract Gravity from Orientation.
-    //////////////////////////////////////////////////////////////////////////////
-
-    const std::optional<int> orientation = bitmap->ExifOrientation();
-    if (orientation.has_value()) {
-      const auto gravity = GravityFromExifOrientation(orientation.value());
-      if (gravity.has_value()) {
-        pose_prior->gravity = gravity.value();
-      }
+    assigned_camera.camera_id = database_->WriteCamera(assigned_camera);
+    assigned_rig = ReadOrCreateRigForCamera(database_, assigned_camera);
+    if (group_key.has_value()) {
+      camera_group_to_id_.emplace(*group_key, assigned_camera.camera_id);
     }
   }
 
-  *camera = prev_camera_;
-  *rig = prev_rig_;
+  image->SetCameraId(assigned_camera.camera_id);
 
-  image_folders_.insert(image_folder);
-  prev_image_folder_ = image_folder;
+  //////////////////////////////////////////////////////////////////////////////
+  // Extract GPS data.
+  //////////////////////////////////////////////////////////////////////////////
+
+  const std::optional<double> latitude = bitmap->ExifLatitude();
+  const std::optional<double> longitude = bitmap->ExifLongitude();
+  const std::optional<double> altitude = bitmap->ExifAltitude();
+  if (latitude.has_value() && longitude.has_value() && altitude.has_value()) {
+    pose_prior->position = Eigen::Vector3d(*latitude, *longitude, *altitude);
+    pose_prior->coordinate_system = PosePrior::CoordinateSystem::WGS84;
+  }
+
+  //////////////////////////////////////////////////////////////////////////////
+  // Extract Gravity from Orientation.
+  //////////////////////////////////////////////////////////////////////////////
+
+  const std::optional<int> orientation = bitmap->ExifOrientation();
+  if (orientation.has_value()) {
+    const auto gravity = GravityFromExifOrientation(orientation.value());
+    if (gravity.has_value()) {
+      pose_prior->gravity = gravity.value();
+    }
+  }
+
+  *camera = std::move(assigned_camera);
+  *rig = std::move(assigned_rig);
 
   return Status::SUCCESS;
 }

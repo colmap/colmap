@@ -1,5 +1,6 @@
+#!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-3-Clause
 
-# Command to produce video from images produced by COLMAP movie grabber tool.
+# Produce a video from frames written by the COLMAP movie grabber tool.
 
-ffmpeg -i frame%06d.png -r 30 -vf scale=1680:1050 out.mp4
+ffmpeg -framerate 30 -i frame%06d.png -c:v libx264 -pix_fmt yuv420p out.mp4

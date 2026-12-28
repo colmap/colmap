@@ -37,31 +37,47 @@ bool VerifyCameraParams(const std::string& camera_model,
   return true;
 }
 
-void UpdateImageReaderOptionsFromCameraMode(ImageReaderOptions& options,
-                                            CameraMode mode) {
-  switch (mode) {
-    case CameraMode::AUTO:
-      options.single_camera = false;
-      options.single_camera_per_folder = false;
-      options.single_camera_per_image = false;
-      break;
-    case CameraMode::SINGLE:
-      options.single_camera = true;
-      options.single_camera_per_folder = false;
-      options.single_camera_per_image = false;
-      break;
-    case CameraMode::PER_FOLDER:
-      options.single_camera = false;
-      options.single_camera_per_folder = true;
-      options.single_camera_per_image = false;
-      break;
-    case CameraMode::PER_IMAGE:
-      options.single_camera = false;
-      options.single_camera_per_folder = false;
-      options.single_camera_per_image = true;
-      break;
+namespace {
+
+bool ApplyLegacyCameraMode(int camera_mode,
+                           const OptionManager& options,
+                           CameraMode* target) {
+  if (camera_mode == -1) {
+    return true;
   }
+  if (camera_mode < 0 ||
+      static_cast<size_t>(camera_mode) >= CameraModeValues().size()) {
+    LOG(ERROR) << "Invalid --camera_mode value: " << camera_mode;
+    return false;
+  }
+  const auto mode = static_cast<CameraMode>(camera_mode);
+  const auto cli_src = options.GetOptionSource("camera_mode");
+  const auto ir_src = std::max(
+      {options.GetOptionSource("ImageReader.camera_mode"),
+       options.GetOptionSource("ImageReader.single_camera"),
+       options.GetOptionSource("ImageReader.single_camera_per_folder"),
+       options.GetOptionSource("ImageReader.single_camera_per_image")});
+  if (ir_src > cli_src) {
+    // Higher-precedence CLI ImageReader option overrides config-file
+    // camera_mode.
+    return true;
+  }
+  LOG(WARNING) << "--camera_mode is deprecated; use --ImageReader.camera_mode "
+               << CameraModeToString(mode) << " instead.";
+  const bool has_same_source_ir_mode =
+      options.GetOptionSource("ImageReader.camera_mode") == cli_src ||
+      (ir_src == cli_src && *target != CameraMode::AUTO);
+  if (has_same_source_ir_mode && *target != mode) {
+    LOG(ERROR) << "Conflicting --camera_mode (" << CameraModeToString(mode)
+               << ") and ImageReader camera mode ("
+               << CameraModeToString(*target) << ").";
+    return false;
+  }
+  *target = mode;
+  return true;
 }
+
+}  // namespace
 
 int RunFeatureExtractor(int argc, char** argv) {
   std::filesystem::path image_list_path;
@@ -71,7 +87,8 @@ int RunFeatureExtractor(int argc, char** argv) {
   OptionManager options;
   options.AddDatabaseOptions();
   options.AddImageOptions();
-  options.AddDefaultOption("camera_mode", &camera_mode);
+  options.AddDefaultOption(
+      "camera_mode", &camera_mode, "Deprecated: use --ImageReader.camera_mode");
   options.AddDefaultOption("image_list_path", &image_list_path);
   options.AddDefaultOption(
       "descriptor_normalization",
@@ -86,9 +103,10 @@ int RunFeatureExtractor(int argc, char** argv) {
   reader_options.image_path = *options.image_path;
   reader_options.as_rgb = options.feature_extraction->RequiresRGB();
 
-  if (camera_mode >= 0) {
-    UpdateImageReaderOptionsFromCameraMode(reader_options,
-                                           (CameraMode)camera_mode);
+  if (!ApplyLegacyCameraMode(
+          camera_mode, options, &reader_options.camera_mode) ||
+      !reader_options.Check()) {
+    return EXIT_FAILURE;
   }
 
   // Accept lowercase values (e.g. from existing config files), as
@@ -102,15 +120,6 @@ int RunFeatureExtractor(int argc, char** argv) {
     if (reader_options.image_names.empty()) {
       return EXIT_SUCCESS;
     }
-  }
-
-  if (!ExistsCameraModelWithName(reader_options.camera_model)) {
-    LOG(ERROR) << "Camera model does not exist";
-  }
-
-  if (!VerifyCameraParams(reader_options.camera_model,
-                          reader_options.camera_params)) {
-    return EXIT_FAILURE;
   }
 
   std::unique_ptr<QApplication> app;
@@ -139,7 +148,8 @@ int RunFeatureImporter(int argc, char** argv) {
   OptionManager options;
   options.AddDatabaseOptions();
   options.AddImageOptions();
-  options.AddDefaultOption("camera_mode", &camera_mode);
+  options.AddDefaultOption(
+      "camera_mode", &camera_mode, "Deprecated: use --ImageReader.camera_mode");
   options.AddRequiredOption("import_path", &import_path);
   options.AddDefaultOption("image_list_path", &image_list_path);
   options.AddFeatureExtractionOptions();
@@ -150,9 +160,10 @@ int RunFeatureImporter(int argc, char** argv) {
   ImageReaderOptions reader_options = *options.image_reader;
   reader_options.image_path = *options.image_path;
 
-  if (camera_mode >= 0) {
-    UpdateImageReaderOptionsFromCameraMode(reader_options,
-                                           (CameraMode)camera_mode);
+  if (!ApplyLegacyCameraMode(
+          camera_mode, options, &reader_options.camera_mode) ||
+      !reader_options.Check()) {
+    return EXIT_FAILURE;
   }
 
   if (!image_list_path.empty()) {
@@ -160,11 +171,6 @@ int RunFeatureImporter(int argc, char** argv) {
     if (reader_options.image_names.empty()) {
       return EXIT_SUCCESS;
     }
-  }
-
-  if (!VerifyCameraParams(reader_options.camera_model,
-                          reader_options.camera_params)) {
-    return EXIT_FAILURE;
   }
 
   auto feature_importer = CreateFeatureImporterController(

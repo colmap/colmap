@@ -5,7 +5,6 @@
 import collections
 import enum
 import os
-import sys
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -21,37 +20,19 @@ from . import _core as pycolmap
 logging = pycolmap.logging
 
 
-if sys.version_info >= (3, 11):
-    StrEnum = enum.StrEnum
-else:
-    # Backport of enum.StrEnum, added in Python 3.11. Members compare equal to
-    # their string value and auto() yields the lower-cased member name.
-    # TODO: remove once support for Python 3.10 is dropped after its EOL in
-    # October 2026.
-    class StrEnum(str, enum.Enum):
-        @staticmethod
-        def _generate_next_value_(
-            name: str, start: int, count: int, last_values: list
-        ) -> str:
-            return name.lower()
-
-        def __str__(self) -> str:
-            return str(self.value)
-
-
-class Matcher(StrEnum):
+class Matcher(enum.StrEnum):
     SEQUENTIAL = enum.auto()
     EXHAUSTIVE = enum.auto()
     VOCABTREE = enum.auto()
     SPATIAL = enum.auto()
 
 
-class Mapper(StrEnum):
+class Mapper(enum.StrEnum):
     INCREMENTAL = enum.auto()
     GLOBAL = enum.auto()
 
 
-class PanoRenderType(StrEnum):
+class PanoRenderType(enum.StrEnum):
     PERSPECTIVE_OVERLAPPING = enum.auto()
     PERSPECTIVE_NON_OVERLAPPING = enum.auto()
     # Reconstruct directly on the panoramas with the native EQUIRECTANGULAR
@@ -243,10 +224,11 @@ class PanoProcessor:
         self._lock = Lock()
 
         # These are initialized on the first pano image
-        # to avoid recomputing the rays for each pano image.
+        # to avoid recomputing the rays and ownership masks for each pano image.
         self._camera: pycolmap.Camera | None = None
         self._pano_size: tuple[int, int] | None = None
         self._rays_in_cam: npt.NDArray[np.floating] | None = None
+        self._masks: list[npt.NDArray[np.uint8]] = []
 
     def process(self, pano_name: str) -> None:
         import cv2
@@ -276,6 +258,11 @@ class PanoProcessor:
                         "RGBA" if has_alpha else "RGB"
                     )
                 pano_image = np.asarray(pano_pil_image)
+                # OpenCV remap does not support int32 images. float64 holds
+                # every int32 value exactly.
+                is_int32 = pano_image.dtype == np.int32
+                if is_int32:
+                    pano_image = pano_image.astype(np.float64)
         except PIL.Image.UnidentifiedImageError:
             logging.info(f"Skipping file {pano_path} as it cannot be read.")
             return
@@ -284,7 +271,7 @@ class PanoProcessor:
             raise ValueError("Only 360° panoramas are supported.")
 
         with self._lock:
-            if self._camera is None:  # First image, precompute rays once.
+            if self._camera is None:  # First image, precompute shared geometry.
                 self._camera = create_virtual_camera(
                     pano_width=pano_width,
                     pano_height=pano_height,
@@ -295,6 +282,22 @@ class PanoProcessor:
                     rig_camera.camera = self._camera
                 self._pano_size = (pano_width, pano_height)
                 self._rays_in_cam = get_virtual_camera_rays(self._camera)
+                for cam_idx, cam_from_pano_r in enumerate(
+                    self.cams_from_pano_rotation
+                ):
+                    rays_in_pano = self._rays_in_cam @ cam_from_pano_r
+                    # Extract features only in the closest virtual camera.
+                    # These uint8 masks depend on the rig, not the pano pixels.
+                    closest_camera = np.argmax(
+                        rays_in_pano @ self.cam_centers_in_pano.T, -1
+                    )
+                    mask = (
+                        ((closest_camera == cam_idx) * 255)
+                        .astype(np.uint8)
+                        .reshape(self._camera.width, self._camera.height)
+                        .transpose()
+                    )
+                    self._masks.append(np.ascontiguousarray(mask))
             else:  # Later images, verify consistent panoramas.
                 if (pano_width, pano_height) != self._pano_size:
                     raise ValueError(
@@ -317,17 +320,11 @@ class PanoProcessor:
                 cv2.INTER_LINEAR,
                 borderMode=cv2.BORDER_WRAP,
             )
-            # We define a mask such that each pixel of the panorama has its
-            # features extracted only in a single virtual camera.
-            closest_camera = np.argmax(
-                rays_in_pano @ self.cam_centers_in_pano.T, -1
-            )
-            mask = (
-                ((closest_camera == cam_idx) * 255)
-                .astype(np.uint8)
-                .reshape(self._camera.width, self._camera.height)
-                .transpose()
-            )
+            if is_int32:
+                # Clip interpolation round-off near the int32 limits.
+                info = np.iinfo(np.int32)
+                image = np.rint(image).clip(info.min, info.max).astype(np.int32)
+            mask = self._masks[cam_idx]
 
             image_name = (
                 self.rig_config.cameras[cam_idx].image_prefix + pano_name
@@ -434,14 +431,7 @@ class PanoProcessor:
                 if num_points2D == 0:
                     old_to_new_point2D[image.image_id] = {}
                     continue
-                # The cast is needed because numpy<2.3, the latest version
-                # supporting Python 3.10, does not infer the array shape.
-                # TODO: remove once support for Python 3.10 is dropped after
-                # its EOL in October 2026.
-                xy = cast(
-                    NDArrayNx2,
-                    np.array([point2D.xy for point2D in image.points2D]),
-                )
+                xy = np.array([point2D.xy for point2D in image.points2D])
                 rays_in_cam: npt.NDArray[np.floating] = np.asarray(
                     self._camera.cam_ray_from_img(image_points=xy)
                 )
@@ -570,7 +560,11 @@ def filter_database_by_covisibility(
             return image_name
         return split_image_name(image_name)[1]
 
-    with pycolmap.Database.open(database_path) as database:
+    # Commit the filtered graph together instead of one transaction per pair.
+    with (
+        pycolmap.Database.open(database_path) as database,
+        pycolmap.DatabaseTransaction(database),
+    ):
         database_image_names = {
             image.image_id: pano_name(image.name)
             for image in database.read_all_images()
@@ -674,13 +668,28 @@ def run_perspective(
     image_dir.mkdir(exist_ok=True, parents=True)
     mask_dir.mkdir(exist_ok=True, parents=True)
 
-    # Search for input images.
-    pano_image_dir = input_image_path
-    pano_image_names = sorted(
-        p.relative_to(pano_image_dir).as_posix()
-        for p in pano_image_dir.rglob("*")
-        if not p.is_dir()
-    )
+    # Don't traverse generated output when output is inside or equal to input.
+    pano_image_dir = input_image_path.resolve()
+    excluded_dirs = {
+        output_path.resolve(),
+        image_dir.resolve(),
+        mask_dir.resolve(),
+        rec_path.resolve(),
+        (output_path / "sparse_equirectangular").resolve(),
+    }
+    pano_image_names: list[str] = []
+    for root, dirs, files in os.walk(pano_image_dir):
+        directory = Path(root)
+        dirs[:] = [
+            name
+            for name in dirs
+            if (directory / name).resolve() not in excluded_dirs
+        ]
+        pano_image_names.extend(
+            (directory / name).relative_to(pano_image_dir).as_posix()
+            for name in files
+        )
+    pano_image_names.sort()
     logging.info(f"Found {len(pano_image_names)} images in {pano_image_dir}.")
 
     processor = render_perspective_images(

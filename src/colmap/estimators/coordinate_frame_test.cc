@@ -231,6 +231,35 @@ TEST(EstimateManhattanWorldFrame, Synthetic) {
   EXPECT_NEAR(std::abs(frame.col(1).dot(frame.col(2))), 0.0, 1e-6);
 }
 
+TEST(EstimateManhattanWorldFrame, ParallelHorizontalLines) {
+  const auto test_dir = CreateTestDir();
+  constexpr int kSize = 96;
+  Reconstruction reconstruction;
+  const Camera camera = Camera::CreateFromModelId(
+      1, CameraModelId::kSimplePinhole, kFocal, kSize, kSize);
+  reconstruction.AddCameraWithTrivialRig(camera);
+  Image image;
+  image.SetImageId(1);
+  image.SetCameraId(camera.camera_id);
+  image.SetName("parallel.png");
+  reconstruction.AddImageWithTrivialFrame(std::move(image), Rigid3d());
+
+  Bitmap bitmap(kSize, kSize, /*as_rgb=*/false);
+  bitmap.Fill(BitmapColor<uint8_t>(0));
+  // One bright stripe provides two parallel edges.
+  for (int y = 33; y < 36; ++y) {
+    for (int x = 4; x < kSize - 4; ++x) {
+      bitmap.SetPixel(x, y, BitmapColor<uint8_t>(255));
+    }
+  }
+  ASSERT_TRUE(bitmap.Write(test_dir / "parallel.png"));
+
+  SetPRNGSeed(0);
+  const Eigen::Matrix3d frame = EstimateManhattanWorldFrame(
+      ManhattanWorldFrameEstimationOptions(), reconstruction, test_dir);
+  EXPECT_NEAR(std::abs(frame(0, 0)), 1.0, 1e-3);
+}
+
 TEST(EstimateManhattanWorldFrame, Empty) {
   Reconstruction reconstruction;
   std::filesystem::path image_path;

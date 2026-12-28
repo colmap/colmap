@@ -305,6 +305,15 @@ TEST(ApplyRigConfig, WithDifferingDatabaseAndReconstructionIds) {
   camera1.ref_sensor = true;
   auto& camera2 = config.cameras.emplace_back();
   camera2.image_prefix = "camera1_";
+  camera2.camera =
+      Camera::CreateFromModelId(2, CameraModelId::kOpenCV, 2.0, 1024, 768);
+  camera2.camera->source = CameraSource::USER;
+  const Camera unchanged_camera = differing_reconstruction.Camera(2);
+  Camera exif_camera = database->ReadCamera(2);
+  exif_camera.source = CameraSource::EXIF;
+  exif_camera.params[0] += 100;
+  database->UpdateCamera(exif_camera);
+  differing_reconstruction.Camera(3).source = CameraSource::EXIF;
 
   ApplyRigConfig(configs, *database, &differing_reconstruction);
   EXPECT_EQ(database->NumRigs(), 1);
@@ -312,6 +321,12 @@ TEST(ApplyRigConfig, WithDifferingDatabaseAndReconstructionIds) {
   EXPECT_EQ(differing_reconstruction.NumRigs(), 1);
   EXPECT_EQ(differing_reconstruction.NumFrames(), 5);
   EXPECT_EQ(differing_reconstruction.NumRegFrames(), 5);
+  EXPECT_EQ(differing_reconstruction.Camera(2), unchanged_camera);
+  Camera expected_camera = *camera2.camera;
+  expected_camera.camera_id = 3;
+  EXPECT_EQ(differing_reconstruction.Camera(3), expected_camera);
+  EXPECT_EQ(database->ReadCamera(2), camera2.camera);
+  EXPECT_EQ(database->ReadCamera(2, CameraSource::EXIF), exif_camera);
 }
 
 TEST(ApplyRigConfig, WithPartialReconstruction) {

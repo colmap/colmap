@@ -42,9 +42,13 @@ AutomaticReconstructionWidget::AutomaticReconstructionWidget(
 
   AddSpacer();
 
-  AddOptionBool(&options_.single_camera, "Shared intrinsics");
-  AddOptionBool(&options_.single_camera_per_folder,
-                "Shared intrinsics per sub-folder");
+  camera_mode_cb_ = new QComboBox(this);
+  for (const std::string_view mode : CameraModeStrings()) {
+    camera_mode_cb_->addItem(QString::fromUtf8(mode.data(), mode.size()));
+  }
+  camera_mode_cb_->setCurrentIndex(static_cast<int>(options_.camera_mode));
+  AddWidgetRow("Camera mode", camera_mode_cb_);
+
   AddOptionBool(&options_.sparse, "Sparse model");
   AddOptionBool(&options_.dense, "Dense model");
 
@@ -137,6 +141,9 @@ void AutomaticReconstructionWidget::Run() {
       options_.quality = AutomaticReconstructionController::Quality::HIGH;
       break;
   }
+
+  options_.camera_mode =
+      static_cast<CameraMode>(camera_mode_cb_->currentIndex());
 
   switch (mesher_cb_->currentIndex()) {
     case 0:

@@ -21,6 +21,29 @@
 #include <gtest/gtest.h>
 
 namespace colmap {
+
+#ifdef COLMAP_CUDA_ENABLED
+struct FeatureMatcherControllerTestPeer {
+  struct Worker {
+    std::string gpu_index;
+    const SharedFeatureMatcher* group;
+    bool creator;
+  };
+
+  static std::vector<Worker> Workers(
+      const FeatureMatcherController& controller) {
+    std::vector<Worker> workers;
+    workers.reserve(controller.matchers_.size());
+    for (const auto& worker : controller.matchers_) {
+      workers.push_back({worker->matching_options_.gpu_index,
+                         worker->shared_matcher_.get(),
+                         worker->is_shared_creator_});
+    }
+    return workers;
+  }
+};
+#endif
+
 namespace {
 
 struct TestData {
@@ -165,6 +188,33 @@ void MatchPairsWithoutVerification(
   data.database->ClearTwoViewGeometries();
 }
 
+#if defined(COLMAP_CUDA_ENABLED) && defined(COLMAP_ONNX_ENABLED)
+TEST(FeatureMatcherController, FlexGlueSharesDeviceAliases) {
+  FeatureMatchingOptions options(FeatureMatcherType::FLEXGLUE);
+  options.use_gpu = true;
+  options.gpu_index = "0,1,-1";
+  options.num_threads = 2;
+  options.flexglue->image_path = ".";
+  options.flexglue->descriptor_model_path = "unused.onnx";
+  options.flexglue->matcher_model_path = "unused.onnx";
+  options.flexglue->num_workers_per_gpu = 1;
+
+  // Construction groups workers without starting them or opening models.
+  FeatureMatcherController controller(
+      options, TwoViewGeometryOptions(), nullptr);
+  const auto workers = FeatureMatcherControllerTestPeer::Workers(controller);
+  ASSERT_EQ(workers.size(), 3);
+  ASSERT_NE(workers[0].group, nullptr);
+  ASSERT_NE(workers[1].group, nullptr);
+  EXPECT_EQ(workers[0].group, workers[2].group);
+  EXPECT_NE(workers[0].group, workers[1].group);
+  EXPECT_EQ(workers[2].gpu_index, "-1");
+  EXPECT_TRUE(workers[0].creator);
+  EXPECT_TRUE(workers[1].creator);
+  EXPECT_FALSE(workers[2].creator);
+}
+#endif  // COLMAP_CUDA_ENABLED && COLMAP_ONNX_ENABLED
+
 TEST(FeatureMatcherController, MatchEmptyPairs) {
   auto data = CreateTestData(3);
   data.database->ClearMatches();
@@ -296,6 +346,13 @@ TEST(FeatureMatcherController, MatchPropagatesMatcherErrors) {
   data.database->ClearMatches();
   data.database->ClearTwoViewGeometries();
 
+  // Imported inliers can exist without raw matches.
+  TwoViewGeometry imported_geometry;
+  imported_geometry.config = TwoViewGeometry::CALIBRATED;
+  imported_geometry.inlier_matches = {{0, 0}, {1, 1}};
+  data.database->WriteTwoViewGeometry(
+      data.image_ids[0], data.image_ids[1], imported_geometry);
+
   // Descriptors of an unexpected dimension make the SIFT matcher throw for all
   // pairs with the first image.
   std::vector<FeatureDescriptors> descriptors;
@@ -324,6 +381,13 @@ TEST(FeatureMatcherController, MatchPropagatesMatcherErrors) {
   EXPECT_FALSE(
       data.database->ExistsMatches(data.image_ids[0], data.image_ids[1]));
 
+  ASSERT_TRUE(data.database->ExistsTwoViewGeometry(data.image_ids[0],
+                                                   data.image_ids[1]));
+  const auto retained =
+      data.database->ReadTwoViewGeometry(data.image_ids[0], data.image_ids[1]);
+  EXPECT_EQ(retained.config, imported_geometry.config);
+  EXPECT_EQ(retained.inlier_matches, imported_geometry.inlier_matches);
+
   // The controller remains usable for pairs without the broken image.
   controller.Match({{data.image_ids[1], data.image_ids[2]}});
   EXPECT_TRUE(
@@ -332,22 +396,21 @@ TEST(FeatureMatcherController, MatchPropagatesMatcherErrors) {
 
 TEST(FeatureMatcherController, SetupPropagatesMatcherCreationErrors) {
   auto data = CreateTestData(2);
+  TwoViewGeometryOptions geometry_options;
+#ifdef COLMAP_ONNX_ENABLED
   FeatureMatchingOptions matching_options(FeatureMatcherType::ALIKED_LIGHTGLUE);
   matching_options.use_gpu = false;
   matching_options.num_threads = 1;
   matching_options.aliked->lightglue.model_path =
       (data.test_dir / "missing_model.onnx").string();
-  TwoViewGeometryOptions geometry_options;
-#ifdef COLMAP_ONNX_ENABLED
   const std::string expected_message = "missing_model.onnx";
-#else
-  const std::string expected_message = "requires ONNX support";
-#endif
   {
-    FeatureMatcherController controller(
-        matching_options, geometry_options, data.cache);
-    // The worker fails to create the matcher. Setup rethrows its error, and
-    // the controller then destructs without terminating.
+    auto options = matching_options;
+    options.num_threads = 2;
+    options.guided_matching = true;
+    FeatureMatcherController controller(options, geometry_options, data.cache);
+    // Setup propagates the first creation error and destruction still joins
+    // both ordinary and guided workers without throwing.
     EXPECT_THAT(ThrownMessage([&]() { controller.Setup(); }),
                 testing::HasSubstr(expected_message));
   }
@@ -382,6 +445,24 @@ TEST(FeatureMatcherController, SetupPropagatesMatcherCreationErrors) {
       EXPECT_NO_THROW(workers[w]->Wait());
     }
   }
+#else
+  {
+    FeatureMatchingOptions matching_options(
+        FeatureMatcherType::ALIKED_LIGHTGLUE);
+    matching_options.use_gpu = false;
+    EXPECT_THROW(FeatureMatcherController(
+                     matching_options, geometry_options, data.cache),
+                 std::invalid_argument);
+    JobQueue<FeatureMatcherData> input_queue;
+    JobQueue<FeatureMatcherData> output_queue;
+    EXPECT_THROW(FeatureMatcherWorker(matching_options,
+                                      geometry_options,
+                                      data.cache,
+                                      &input_queue,
+                                      &output_queue),
+                 std::invalid_argument);
+  }
+#endif
 
   // If the creator fails in Run() before reaching SharedFeatureMatcher::Create
   // (e.g., while reading MaxNumKeypoints from a closed database), Fail() must
@@ -419,7 +500,7 @@ TEST(FeatureMatcherController, SetupPropagatesMatcherCreationErrors) {
     }
   }
 
-#ifdef COLMAP_CUDA_ENABLED
+#if defined(COLMAP_CUDA_ENABLED) && defined(COLMAP_ONNX_ENABLED)
   if (GetNumCudaDevices() > 0) {
     FeatureMatchingOptions flexglue_options(FeatureMatcherType::FLEXGLUE);
     flexglue_options.use_gpu = true;
@@ -690,6 +771,21 @@ TEST(FeatureMatcherController, MatchSkipGeometricVerificationTwice) {
   EXPECT_EQ(data.database->ReadAllMatches().size(), 1);
   EXPECT_FALSE(data.database->ExistsTwoViewGeometry(data.image_ids[0],
                                                     data.image_ids[1]));
+
+  const auto [image_id1, image_id2] = pairs.front();
+  data.database->DeleteMatches(image_id1, image_id2);
+  TwoViewGeometry imported_geometry;
+  imported_geometry.config = TwoViewGeometry::CALIBRATED;
+  imported_geometry.inlier_matches = {{0, 0}, {1, 1}};
+  data.database->WriteTwoViewGeometry(image_id1, image_id2, imported_geometry);
+
+  controller.Match(pairs);
+  EXPECT_TRUE(data.database->ExistsMatches(image_id1, image_id2));
+  ASSERT_TRUE(data.database->ExistsTwoViewGeometry(image_id1, image_id2));
+  const auto retained =
+      data.database->ReadTwoViewGeometry(image_id1, image_id2);
+  EXPECT_EQ(retained.config, imported_geometry.config);
+  EXPECT_EQ(retained.inlier_matches, imported_geometry.inlier_matches);
 }
 
 TEST(GeometricVerifierController, OptionsAccessor) {

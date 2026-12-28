@@ -1,3 +1,6 @@
+#include <stdexcept>
+#include <string>
+
 #include <cooperative_groups.h>
 #include <cooperative_groups/details/partitioning.h>
 #include <cooperative_groups/memcpy_async.h>
@@ -13,74 +16,73 @@ namespace caspar {
 
 __global__ void __launch_bounds__(1024, 1)
     PinholeSplitFixedPoseFixedPrincipalPointJtjnjtrDirectKernel(
-        double *focal_njtr, unsigned int focal_njtr_num_alloc,
-        SharedIndex *focal_njtr_indices, double *focal_jac,
-        unsigned int focal_jac_num_alloc, double *point_njtr,
-        unsigned int point_njtr_num_alloc, SharedIndex *point_njtr_indices,
-        double *point_jac, unsigned int point_jac_num_alloc,
-        double *const out_focal_njtr, unsigned int out_focal_njtr_num_alloc,
-        double *const out_point_njtr, unsigned int out_point_njtr_num_alloc,
-        size_t problem_size) {
+        double* focal_njtr, unsigned int focal_njtr_num_alloc, SharedIndex* focal_njtr_indices,
+        double* focal_jac, unsigned int focal_jac_num_alloc, double* point_njtr,
+        unsigned int point_njtr_num_alloc, SharedIndex* point_njtr_indices, double* point_jac,
+        unsigned int point_jac_num_alloc, double* const out_focal_njtr,
+        unsigned int out_focal_njtr_num_alloc, double* const out_point_njtr,
+        unsigned int out_point_njtr_num_alloc, size_t problem_size) {
   const int global_thread_idx = blockIdx.x * blockDim.x + threadIdx.x;
-  __shared__ uint8_t inout_shared[16384];
+  // Scratch data, then the shared indices of each shared accessor; dynamic, so that it may exceed
+  // the 48 KB static shared memory limit (see the launch below).
+  extern __shared__ __align__(16) uint8_t inout_shared[];
+  constexpr unsigned int focal_njtr_indices_shared_offset = 16384;
+  constexpr unsigned int point_njtr_indices_shared_offset = 24576;
 
-  __shared__ SharedIndex focal_njtr_indices_loc[1024];
+  SharedIndex* const focal_njtr_indices_loc =
+      reinterpret_cast<SharedIndex*>(inout_shared + focal_njtr_indices_shared_offset);
   focal_njtr_indices_loc[threadIdx.x] =
-      (global_thread_idx < problem_size
-           ? focal_njtr_indices[global_thread_idx]
-           : SharedIndex{0xffffffff, 0xffff, 0xffff});
+      (global_thread_idx < problem_size ? focal_njtr_indices[global_thread_idx]
+                                        : SharedIndex{0xffffffff, 0xffff, 0xffff});
 
-  __shared__ SharedIndex point_njtr_indices_loc[1024];
+  SharedIndex* const point_njtr_indices_loc =
+      reinterpret_cast<SharedIndex*>(inout_shared + point_njtr_indices_shared_offset);
   point_njtr_indices_loc[threadIdx.x] =
-      (global_thread_idx < problem_size
-           ? point_njtr_indices[global_thread_idx]
-           : SharedIndex{0xffffffff, 0xffff, 0xffff});
+      (global_thread_idx < problem_size ? point_njtr_indices[global_thread_idx]
+                                        : SharedIndex{0xffffffff, 0xffff, 0xffff});
 
-  double r0 = 0, r1 = 0, r2 = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, r8 = 0,
-         r9 = 0, r10 = 0, r11 = 0;
+  double r0 = 0, r1 = 0, r2 = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, r8 = 0, r9 = 0, r10 = 0,
+         r11 = 0;
 
   if (global_thread_idx < problem_size) {
-    ReadIdx2<1024, double, double, double2>(focal_jac, 0 * focal_jac_num_alloc,
-                                            global_thread_idx, r0, r1);
+    ReadIdx2<1024, double, double, double2>(focal_jac, 0 * focal_jac_num_alloc, global_thread_idx,
+                                            r0, r1);
   };
-  LoadShared<1, double, double>(point_njtr, 2 * point_njtr_num_alloc,
-                                point_njtr_indices_loc, (double *)inout_shared);
+  LoadShared<1, double, double>(point_njtr, 2 * point_njtr_num_alloc, point_njtr_indices_loc,
+                                (double*)inout_shared);
   if (global_thread_idx < problem_size) {
-    ReadShared1<double>((double *)inout_shared,
-                        point_njtr_indices_loc[threadIdx.x].target, r2);
+    ReadShared1<double>((double*)inout_shared, point_njtr_indices_loc[threadIdx.x].target, r2);
   };
   __syncthreads();
   if (global_thread_idx < problem_size) {
-    ReadIdx2<1024, double, double, double2>(point_jac, 4 * point_jac_num_alloc,
-                                            global_thread_idx, r3, r4);
+    ReadIdx2<1024, double, double, double2>(point_jac, 4 * point_jac_num_alloc, global_thread_idx,
+                                            r3, r4);
   };
-  LoadShared<2, double, double>(point_njtr, 0 * point_njtr_num_alloc,
-                                point_njtr_indices_loc, (double *)inout_shared);
+  LoadShared<2, double, double>(point_njtr, 0 * point_njtr_num_alloc, point_njtr_indices_loc,
+                                (double*)inout_shared);
   if (global_thread_idx < problem_size) {
-    ReadShared2<double>((double *)inout_shared,
-                        point_njtr_indices_loc[threadIdx.x].target, r5, r6);
+    ReadShared2<double>((double*)inout_shared, point_njtr_indices_loc[threadIdx.x].target, r5, r6);
   };
   __syncthreads();
   if (global_thread_idx < problem_size) {
-    ReadIdx2<1024, double, double, double2>(point_jac, 2 * point_jac_num_alloc,
-                                            global_thread_idx, r7, r8);
+    ReadIdx2<1024, double, double, double2>(point_jac, 2 * point_jac_num_alloc, global_thread_idx,
+                                            r7, r8);
     r9 = fma(r6, r7, r2 * r3);
-    ReadIdx2<1024, double, double, double2>(point_jac, 0 * point_jac_num_alloc,
-                                            global_thread_idx, r10, r11);
+    ReadIdx2<1024, double, double, double2>(point_jac, 0 * point_jac_num_alloc, global_thread_idx,
+                                            r10, r11);
     r9 = fma(r5, r10, r9);
     r9 = r0 * r9;
     r6 = fma(r6, r8, r2 * r4);
     r6 = fma(r5, r11, r6);
     r6 = r1 * r6;
-    WriteSum2<double, double>((double *)inout_shared, r9, r6);
+    WriteSum2<double, double>((double*)inout_shared, r9, r6);
   };
-  FlushSumShared<2, double>(out_focal_njtr, 0 * out_focal_njtr_num_alloc,
-                            focal_njtr_indices_loc, (double *)inout_shared);
-  LoadShared<2, double, double>(focal_njtr, 0 * focal_njtr_num_alloc,
-                                focal_njtr_indices_loc, (double *)inout_shared);
+  FlushSumShared<2, double>(out_focal_njtr, 0 * out_focal_njtr_num_alloc, focal_njtr_indices_loc,
+                            (double*)inout_shared);
+  LoadShared<2, double, double>(focal_njtr, 0 * focal_njtr_num_alloc, focal_njtr_indices_loc,
+                                (double*)inout_shared);
   if (global_thread_idx < problem_size) {
-    ReadShared2<double>((double *)inout_shared,
-                        focal_njtr_indices_loc[threadIdx.x].target, r6, r9);
+    ReadShared2<double>((double*)inout_shared, focal_njtr_indices_loc[threadIdx.x].target, r6, r9);
   };
   __syncthreads();
   if (global_thread_idx < problem_size) {
@@ -88,39 +90,52 @@ __global__ void __launch_bounds__(1024, 1)
     r0 = r6 * r0;
     r10 = fma(r10, r0, r11 * r1);
     r7 = fma(r7, r0, r8 * r1);
-    WriteSum2<double, double>((double *)inout_shared, r10, r7);
+    WriteSum2<double, double>((double*)inout_shared, r10, r7);
   };
-  FlushSumShared<2, double>(out_point_njtr, 0 * out_point_njtr_num_alloc,
-                            point_njtr_indices_loc, (double *)inout_shared);
+  FlushSumShared<2, double>(out_point_njtr, 0 * out_point_njtr_num_alloc, point_njtr_indices_loc,
+                            (double*)inout_shared);
   if (global_thread_idx < problem_size) {
     r0 = fma(r3, r0, r4 * r1);
-    WriteSum1<double, double>((double *)inout_shared, r0);
+    WriteSum1<double, double>((double*)inout_shared, r0);
   };
-  FlushSumShared<1, double>(out_point_njtr, 2 * out_point_njtr_num_alloc,
-                            point_njtr_indices_loc, (double *)inout_shared);
+  FlushSumShared<1, double>(out_point_njtr, 2 * out_point_njtr_num_alloc, point_njtr_indices_loc,
+                            (double*)inout_shared);
 }
 
 void PinholeSplitFixedPoseFixedPrincipalPointJtjnjtrDirect(
-    double *focal_njtr, unsigned int focal_njtr_num_alloc,
-    SharedIndex *focal_njtr_indices, double *focal_jac,
-    unsigned int focal_jac_num_alloc, double *point_njtr,
-    unsigned int point_njtr_num_alloc, SharedIndex *point_njtr_indices,
-    double *point_jac, unsigned int point_jac_num_alloc,
-    double *const out_focal_njtr, unsigned int out_focal_njtr_num_alloc,
-    double *const out_point_njtr, unsigned int out_point_njtr_num_alloc,
-    size_t problem_size) {
-
+    double* focal_njtr, unsigned int focal_njtr_num_alloc, SharedIndex* focal_njtr_indices,
+    double* focal_jac, unsigned int focal_jac_num_alloc, double* point_njtr,
+    unsigned int point_njtr_num_alloc, SharedIndex* point_njtr_indices, double* point_jac,
+    unsigned int point_jac_num_alloc, double* const out_focal_njtr,
+    unsigned int out_focal_njtr_num_alloc, double* const out_point_njtr,
+    unsigned int out_point_njtr_num_alloc, size_t problem_size) {
   if (problem_size == 0) {
     return;
   }
 
   const int n_blocks = (problem_size + 1024 - 1) / 1024;
-  PinholeSplitFixedPoseFixedPrincipalPointJtjnjtrDirectKernel<<<n_blocks,
-                                                                1024>>>(
-      focal_njtr, focal_njtr_num_alloc, focal_njtr_indices, focal_jac,
-      focal_jac_num_alloc, point_njtr, point_njtr_num_alloc, point_njtr_indices,
-      point_jac, point_jac_num_alloc, out_focal_njtr, out_focal_njtr_num_alloc,
-      out_point_njtr, out_point_njtr_num_alloc, problem_size);
+  // Kernels using more than 48 KB of shared memory per block must opt in.
+  static const cudaError_t attribute_error =
+      cudaFuncSetAttribute(PinholeSplitFixedPoseFixedPrincipalPointJtjnjtrDirectKernel,
+                           cudaFuncAttributeMaxDynamicSharedMemorySize, 32768);
+  if (attribute_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("PinholeSplitFixedPoseFixedPrincipalPointJtjnjtrDirectKernel: ") +
+        cudaGetErrorString(attribute_error));
+  }
+  PinholeSplitFixedPoseFixedPrincipalPointJtjnjtrDirectKernel<<<n_blocks, 1024, 32768>>>(
+      focal_njtr, focal_njtr_num_alloc, focal_njtr_indices, focal_jac, focal_jac_num_alloc,
+      point_njtr, point_njtr_num_alloc, point_njtr_indices, point_jac, point_jac_num_alloc,
+      out_focal_njtr, out_focal_njtr_num_alloc, out_point_njtr, out_point_njtr_num_alloc,
+      problem_size);
+  // A launch that fails (e.g. from exceeding shared memory or register limits) otherwise leaves its
+  // outputs untouched without any error.
+  const cudaError_t launch_error = cudaGetLastError();
+  if (launch_error != cudaSuccess) {
+    throw std::runtime_error(
+        std::string("PinholeSplitFixedPoseFixedPrincipalPointJtjnjtrDirectKernel launch failed: ") +
+        cudaGetErrorString(launch_error));
+  }
 }
 
-} // namespace caspar
+}  // namespace caspar

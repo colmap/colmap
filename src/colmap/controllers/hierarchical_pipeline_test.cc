@@ -55,6 +55,8 @@ TEST(HierarchicalPipeline, WithoutNoise) {
   HierarchicalPipelineOptions mapper_options;
   mapper_options.clustering_options.leaf_max_num_images = 5;
   mapper_options.clustering_options.image_overlap = 3;
+  // Disable distortion prior for exact noiseless ground-truth recovery.
+  mapper_options.incremental_options.ba_extra_params_prior_weight = 0;
   HierarchicalPipeline mapper(mapper_options, database, reconstruction_manager);
   mapper.Run();
 
@@ -164,6 +166,8 @@ TEST(HierarchicalPipeline, MultiReconstruction) {
   HierarchicalPipelineOptions mapper_options;
   mapper_options.clustering_options.leaf_max_num_images = 5;
   mapper_options.clustering_options.image_overlap = 3;
+  // Disable distortion prior for exact noiseless ground-truth recovery.
+  mapper_options.incremental_options.ba_extra_params_prior_weight = 0;
   HierarchicalPipeline mapper(mapper_options, database, reconstruction_manager);
   mapper.Run();
 

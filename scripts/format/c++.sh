@@ -17,7 +17,7 @@ fi
 
 root_folder=$(git rev-parse --show-toplevel)
 extensions_regex="\(\.cc\|\.h\|\.hpp\|\.cpp\|\.cu\)"
-path_regex="\(^src/\(colmap\|glomap\|pycolmap\).*$extensions_regex$\)\|\(benchmark/.*$extensions_regex$\)"
+path_regex="\(^src/\(colmap\|pycolmap\).*$extensions_regex$\)\|\(benchmark/.*$extensions_regex$\)"
 
 format_all=false
 if [[ "$1" == "--all" ]]; then

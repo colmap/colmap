@@ -68,6 +68,23 @@ void SetBestCudaDevice(const int gpu_index) {
   CUDA_SAFE_CALL(cudaSetDevice(selected));
 }
 
+CudaDeviceMemory GetCudaDeviceMemory(const int gpu_index) {
+  int current_device = 0;
+  CUDA_SAFE_CALL(cudaGetDevice(&current_device));
+  if (current_device != gpu_index) {
+    CUDA_SAFE_CALL(cudaSetDevice(gpu_index));
+  }
+  CudaDeviceMemory memory;
+  // Restore the caller's device before reporting a failed query.
+  const cudaError_t error =
+      cudaMemGetInfo(&memory.free_bytes, &memory.total_bytes);
+  if (current_device != gpu_index) {
+    CUDA_SAFE_CALL(cudaSetDevice(current_device));
+  }
+  CUDA_SAFE_CALL(error);
+  return memory;
+}
+
 bool CudaDeviceHasComputeCapability(const int gpu_index, const int major) {
 #ifdef COLMAP_HIP_ENABLED
   // The major version of HIP devices is the GFX version, not a compute

@@ -776,6 +776,9 @@ TEST(EstimateTwoViewGeometry, SharedFocal) {
     // FocalLengthX() so both the single-focal (SIMPLE_PINHOLE) and two-focal
     // (PINHOLE, fx == fy) models are handled; FocalLength() rejects the latter.
     EXPECT_NEAR(geometry.camera1->FocalLengthX(), kFocal, 0.05 * kFocal);
+    ASSERT_TRUE(geometry.F.has_value());
+    EXPECT_TRUE(geometry.F->allFinite());
+    EXPECT_NEAR(geometry.F->norm(), 1.0, 1e-12);
 
     // The recovered relative pose should match the ground truth: rotation
     // exactly, translation up to scale (the essential matrix fixes only the
@@ -788,6 +791,62 @@ TEST(EstimateTwoViewGeometry, SharedFocal) {
                             /*rtol=*/1e-2,
                             /*ttol=*/1e-1));
   }
+}
+
+TEST(EstimateTwoViewGeometry, SharedFocalParallelAxesNormalizesF) {
+  // Near-parallel lateral motion leaves the shared focal unidentifiable, so
+  // refinement can walk log_f to extreme values. The exposed fundamental matrix
+  // must stay finite and unit-normalized rather than overflowing K^-1.
+  SetPRNGSeed(42);
+  const double kFocal = 700.0;
+  Camera camera = Camera::CreateFromModelId(
+      /*camera_id=*/1,
+      PinholeCameraModel::model_id,
+      kFocal,
+      /*width=*/1226,
+      /*height=*/370);
+  camera.source = CameraSource::GUESS;
+
+  const Rigid3d cam2_from_cam1(Eigen::Quaterniond(Eigen::AngleAxisd(
+                                   DegToRad(0.2), Eigen::Vector3d::UnitY())),
+                               Eigen::Vector3d(1.5, 0.0, 0.0));
+  ASSERT_FALSE(
+      RelativePoseSharedFocalEstimator::IsFocalIdentifiable(cam2_from_cam1));
+
+  std::vector<Eigen::Vector2d> points1;
+  std::vector<Eigen::Vector2d> points2;
+  FeatureMatches matches;
+  while (points1.size() < 200) {
+    const Eigen::Vector3d point_in_cam1(RandomUniformReal<double>(-4.0, 4.0),
+                                        RandomUniformReal<double>(-1.5, 1.5),
+                                        RandomUniformReal<double>(4.5, 25.0));
+    const Eigen::Vector3d point_in_cam2 = cam2_from_cam1 * point_in_cam1;
+    const std::optional<Eigen::Vector2d> xy1 = camera.ImgFromCam(point_in_cam1);
+    const std::optional<Eigen::Vector2d> xy2 = camera.ImgFromCam(point_in_cam2);
+    if (!xy1.has_value() || !xy2.has_value() || xy1->x() < 0 ||
+        xy1->x() >= camera.width || xy1->y() < 0 || xy1->y() >= camera.height ||
+        xy2->x() < 0 || xy2->x() >= camera.width || xy2->y() < 0 ||
+        xy2->y() >= camera.height) {
+      continue;
+    }
+    const point2D_t idx = static_cast<point2D_t>(points1.size());
+    points1.push_back(*xy1 + Eigen::Vector2d(RandomGaussian(0.0, 0.1),
+                                             RandomGaussian(0.0, 0.1)));
+    points2.push_back(*xy2 + Eigen::Vector2d(RandomGaussian(0.0, 0.1),
+                                             RandomGaussian(0.0, 0.1)));
+    matches.emplace_back(idx, idx);
+  }
+
+  TwoViewGeometryOptions options;
+  options.ransac_options.random_seed = 42;
+  const TwoViewGeometry geometry = EstimateTwoViewGeometry(
+      camera, points1, camera, points2, matches, options);
+  EXPECT_EQ(geometry.config, TwoViewGeometry::ConfigurationType::UNCALIBRATED);
+  EXPECT_FALSE(geometry.camera1.has_value());
+  EXPECT_FALSE(geometry.camera2.has_value());
+  ASSERT_TRUE(geometry.F.has_value());
+  EXPECT_TRUE(geometry.F->allFinite());
+  EXPECT_NEAR(geometry.F->norm(), 1.0, 1e-12);
 }
 
 TEST(EstimateTwoViewGeometry, OneSidedFocal) {
@@ -902,6 +961,8 @@ TEST(EstimateTwoViewGeometry, OneSidedFocal) {
                   kUncalibFocal,
                   0.05 * kUncalibFocal);
       ASSERT_TRUE(geometry.F.has_value());
+      EXPECT_TRUE(geometry.F->allFinite());
+      EXPECT_NEAR(geometry.F->norm(), 1.0, 1e-12);
       expect_valid_F(*geometry.F, uncalib_points, calib_points);
 
       ASSERT_TRUE(geometry.cam2_from_cam1.has_value());

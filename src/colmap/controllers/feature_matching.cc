@@ -363,7 +363,6 @@ class FeaturePairsFeatureMatcher : public Thread {
                              const TwoViewGeometryOptions& geometry_options,
                              const std::filesystem::path& database_path)
       : options_(pairing_options),
-        matching_options_(matching_options),
         geometry_options_(geometry_options),
         database_(Database::Open(database_path)),
         cache_(std::make_shared<FeatureMatcherCache>(/*cache_size=*/100,
@@ -500,7 +499,6 @@ class FeaturePairsFeatureMatcher : public Thread {
   }
 
   const FeaturePairsMatchingOptions options_;
-  const FeatureMatchingOptions matching_options_;
   const TwoViewGeometryOptions geometry_options_;
   const std::shared_ptr<Database> database_;
   const std::shared_ptr<FeatureMatcherCache> cache_;

@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+#include <Eigen/Core>
+
 namespace colmap {
 
 class Timer;
@@ -80,6 +82,20 @@ struct IncrementalPipelineOptions {
   bool ba_refine_principal_point = false;
   bool ba_refine_extra_params = true;
 
+  // Weight for a soft Gaussian prior pulling refined camera extra parameters
+  // toward each model's neutral default (not a user-provided calibration)
+  // during bundle adjustment. A weight of 0 disables the prior. See
+  // BundleAdjustmentOptions::camera_prior.extra_params_weight for details.
+  double ba_extra_params_prior_weight = 5.0;
+
+  // Whether to constrain the camera intrinsics during bundle adjustment to
+  // the same bounds that the degenerate intrinsics filter above applies. Note
+  // that because bounded parameters stay within these thresholds, the post-BA
+  // bogus-intrinsics reset filter will not trigger for refined groups. AUTO
+  // enables bounds for models whose projection can fail outside a parameter
+  // domain (currently EUCM). See BundleAdjustmentOptions::camera_bounds.
+  CameraParamBoundsMode ba_bound_camera_params = CameraParamBoundsMode::AUTO;
+
   // Whether to optimize rig poses during the reconstruction.
   bool ba_refine_sensor_from_rig = true;
 
@@ -136,6 +152,15 @@ struct IncrementalPipelineOptions {
 
   // Whether to use priors on the camera positions.
   bool use_prior_position = false;
+
+  // Per-axis fallback position standard deviation [m] (East, North, Up for ENU
+  // / GPS priors) used when a PosePrior lacks a finite covariance matrix, or
+  // unconditionally when overwrite_prior_position_covariance is true.
+  Eigen::Vector3d prior_position_stddev = Eigen::Vector3d::Ones();
+
+  // Whether to ignore per-prior covariances and overwrite them in memory with
+  // diag(prior_position_stddev^2). Does not mutate the database.
+  bool overwrite_prior_position_covariance = false;
 
   // Whether to use a robust loss on prior camera positions.
   bool use_robust_loss_on_prior_position = false;

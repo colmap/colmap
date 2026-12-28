@@ -30,15 +30,41 @@ struct EUCMCameraModel
   template <typename T>
   static inline bool HasBogusExtraParams(const std::vector<T>& params,
                                          const T max_extra_param) {
-    if (BasePerspectiveCameraModel<EUCMCameraModel>::HasBogusExtraParams(
-            params, max_extra_param)) {
-      return true;
-    }
-
     const T alpha = params[4];
     const T beta = params[5];
-    // Negated range check, so that NaN values read as bogus.
-    return !(alpha >= T(0) && alpha <= T(1) && beta > T(0));
+    // Alpha must lie in [0, 1] and beta > 0; deviations from the pinhole
+    // neutral point (alpha = 0, beta = 1) are bounded by max_extra_param.
+    // Compare against (1 - max_extra_param, 1 + max_extra_param) directly to
+    // match ParamsBounds without IEEE-754 subtraction rounding mismatch.
+    // Negated range check so that NaN values read as bogus.
+    return !(alpha >= T(0) && alpha <= T(1) && alpha <= max_extra_param &&
+             beta > T(0) && beta >= T(1) - max_extra_param &&
+             beta <= T(1) + max_extra_param);
+  }
+
+  static inline CameraParamBounds ParamsBounds(
+      const size_t width,
+      const size_t height,
+      const double min_focal_length_ratio,
+      const double max_focal_length_ratio,
+      const double max_extra_param) {
+    CameraParamBounds bounds =
+        BasePerspectiveCameraModel<EUCMCameraModel>::ParamsBounds(
+            width,
+            height,
+            min_focal_length_ratio,
+            max_focal_length_ratio,
+            max_extra_param);
+    // Alpha is restricted to [0, min(1, max_extra_param)] and beta to
+    // (0, 1 + max_extra_param] intersected with |beta - 1| <= max_extra_param.
+    // A box constraint cannot express the strict beta > 0, so beta is bounded
+    // from below by a small positive floor.
+    constexpr double kMinBeta = 1e-6;
+    bounds.lower[4] = 0.0;
+    bounds.upper[4] = std::min(1.0, max_extra_param);
+    bounds.lower[5] = std::max(kMinBeta, 1.0 - max_extra_param);
+    bounds.upper[5] = 1.0 + max_extra_param;
+    return bounds;
   }
 
   static inline std::vector<double> InitializeParams(const double focal_length,

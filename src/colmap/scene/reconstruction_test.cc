@@ -565,6 +565,27 @@ TEST(Reconstruction, AddObservation) {
   EXPECT_EQ(reconstruction.Point3D(point3D_id).track.Length(), 3);
 }
 
+TEST(Reconstruction, FailedAdditionsPreserveState) {
+  Reconstruction reconstruction;
+  GenerateReconstruction(2, &reconstruction);
+  Track track;
+  track.AddElement(2, 0);
+  const point3D_t point3D_id =
+      reconstruction.AddPoint3D(Eigen::Vector3d::Zero(), track);
+  track.SetElements({{1, 0}, {2, 0}});
+  EXPECT_THROW(reconstruction.AddPoint3D(Eigen::Vector3d::Zero(), track),
+               std::invalid_argument);
+  EXPECT_THROW(reconstruction.AddPoint3D(kInvalidPoint3DId, Point3D()),
+               std::invalid_argument);
+  EXPECT_THROW(
+      reconstruction.AddObservation(point3D_id + 1, TrackElement(1, 0)),
+      std::out_of_range);
+  EXPECT_FALSE(reconstruction.Image(1).Point2D(0).HasPoint3D());
+  EXPECT_EQ(reconstruction.AddPoint3D(Eigen::Vector3d::Zero(), Track()),
+            point3D_id + 1);
+  EXPECT_TRUE(reconstruction.IsValid());
+}
+
 TEST(Reconstruction, MergePoints3D) {
   Reconstruction reconstruction;
   GenerateReconstruction(2, &reconstruction);
@@ -1608,6 +1629,49 @@ TEST(Reconstruction, ExtractColorsForAllImages) {
     const auto& color = reconstruction.Point3D(point3D_id).color;
     EXPECT_EQ(color, Eigen::Vector3ub(kColor.r, kColor.g, kColor.b));
   }
+}
+
+TEST(Reconstruction, HasMetricScaleLifecycle) {
+  Reconstruction reconstruction;
+  SynthesizeDataset(SyntheticDatasetOptions(), &reconstruction);
+  EXPECT_FALSE(reconstruction.HasMetricScale());
+
+  reconstruction.SetHasMetricScale(true);
+  EXPECT_TRUE(reconstruction.HasMetricScale());
+
+  // Copy construction, copy assignment, and Crop preserve metric scale.
+  const Reconstruction copy_constructed(reconstruction);
+  EXPECT_TRUE(copy_constructed.HasMetricScale());
+  Reconstruction copy_assigned;
+  copy_assigned = reconstruction;
+  EXPECT_TRUE(copy_assigned.HasMetricScale());
+  const Reconstruction cropped =
+      reconstruction.Crop(reconstruction.ComputeBoundingBox());
+  EXPECT_TRUE(cropped.HasMetricScale());
+
+  // Rigid transforms (scale == 1) and Normalize(fixed_scale=true) preserve
+  // metric scale.
+  reconstruction.Normalize(/*fixed_scale=*/true);
+  EXPECT_TRUE(reconstruction.HasMetricScale());
+  reconstruction.Transform(
+      Sim3d(1.0, Eigen::Quaterniond::Identity(), Eigen::Vector3d(1, 2, 3)));
+  EXPECT_TRUE(reconstruction.HasMetricScale());
+
+  // Non-unit scaling and Normalize(fixed_scale=false) clear metric scale.
+  reconstruction.Transform(
+      Sim3d(2.0, Eigen::Quaterniond::Identity(), Eigen::Vector3d::Zero()));
+  EXPECT_FALSE(reconstruction.HasMetricScale());
+
+  reconstruction.SetHasMetricScale(true);
+  EXPECT_NE(reconstruction.Normalize(/*fixed_scale=*/false).scale(), 1.0);
+  EXPECT_FALSE(reconstruction.HasMetricScale());
+
+  // The flag is not persisted and reading resets it.
+  const auto test_dir = CreateTestDir();
+  reconstruction.SetHasMetricScale(true);
+  reconstruction.WriteBinary(test_dir);
+  reconstruction.ReadBinary(test_dir);
+  EXPECT_FALSE(reconstruction.HasMetricScale());
 }
 
 }  // namespace

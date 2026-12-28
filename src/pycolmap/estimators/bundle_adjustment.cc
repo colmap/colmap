@@ -83,6 +83,8 @@ void BindBundleAdjuster(py::module& m) {
           .def(py::init<>())
           .def_readwrite("termination_type", &BASummary::termination_type)
           .def_readwrite("num_residuals", &BASummary::num_residuals)
+          .def_readwrite("num_reprojection_observations",
+                         &BASummary::num_reprojection_observations)
           .def("is_solution_usable", &BASummary::IsSolutionUsable)
           .def("brief_report", &BASummary::BriefReport);
   MakeDataclass(PyBundleAdjustmentSummary);
@@ -104,31 +106,22 @@ void BindBundleAdjuster(py::module& m) {
   MakeDataclass(PyCasparBundleAdjustmentSummary);
 #endif
 
-  auto PyBundleAdjustmentGauge =
-      py::enum_<BundleAdjustmentGauge>(m, "BundleAdjustmentGauge")
-          .value("UNSPECIFIED", BundleAdjustmentGauge::UNSPECIFIED)
-          .value("TWO_CAMS_FROM_WORLD",
-                 BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD)
-          .value("THREE_POINTS", BundleAdjustmentGauge::THREE_POINTS);
-  AddStringToEnumConstructor(PyBundleAdjustmentGauge);
-
   auto PyBundleAdjustmentBackend =
       py::enum_<BundleAdjustmentBackend>(m, "BundleAdjustmentBackend")
           .value("CERES", BundleAdjustmentBackend::CERES)
           .value("CASPAR", BundleAdjustmentBackend::CASPAR);
   AddStringToEnumConstructor(PyBundleAdjustmentBackend);
 
+  auto PyCameraParamBoundsMode =
+      py::enum_<CameraParamBoundsMode>(m, "CameraParamBoundsMode")
+          .value("OFF", CameraParamBoundsMode::OFF)
+          .value("ON", CameraParamBoundsMode::ON)
+          .value("AUTO", CameraParamBoundsMode::AUTO);
+  AddStringToEnumConstructor(PyCameraParamBoundsMode);
+
   using BACfg = BundleAdjustmentConfig;
   py::classh<BACfg> PyBundleAdjustmentConfig(m, "BundleAdjustmentConfig");
   PyBundleAdjustmentConfig.def(py::init<>())
-      .def("fix_gauge",
-           &BACfg::FixGauge,
-           "gauge"_a,
-           "Optionally fix the gauge of the bundle adjustment problem. By "
-           "default, bundle adjustment leaves the gauge free and relies on "
-           "Levenberg-Marquardt damping, while callers such as "
-           "estimate_ba_covariance require a fixed gauge.")
-      .def_property_readonly("fixed_gauge", &BACfg::FixedGauge)
       .def("num_points", &BACfg::NumPoints)
       .def("num_constant_cam_intrinsics", &BACfg::NumConstantCamIntrinsics)
       .def("num_constant_sensor_from_rig_poses",
@@ -226,6 +219,14 @@ void BindBundleAdjuster(py::module& m) {
           .def_readwrite("loss_function_weight",
                          &CeresBAOpts::loss_function_weight,
                          "Multiplier applied to the loss function output.")
+          .def_readwrite("prior_position_loss_function_type",
+                         &CeresBAOpts::prior_position_loss_function_type,
+                         "Loss function for prior position residuals.")
+          .def_readwrite(
+              "prior_position_loss_scale",
+              &CeresBAOpts::prior_position_loss_scale,
+              "Threshold on the whitened residual for the robust position "
+              "prior loss (sqrt of chi2 for 3DOF at 95% = 2.795).")
           .def_readwrite("use_gpu",
                          &CeresBAOpts::use_gpu,
                          "Whether to use Ceres' CUDA linear algebra library, "
@@ -317,6 +318,69 @@ void BindBundleAdjuster(py::module& m) {
                          "Which GPU to use for solving the problem.");
   MakeDataclass(PyCasparBundleAdjustmentOptions);
 
+  // Solver-agnostic pose-prior options for bundle adjustment
+  using BAPosePriorOpts = BundleAdjustmentPosePriorOptions;
+  auto PyBundleAdjustmentPosePriorOptions =
+      py::classh<BAPosePriorOpts>(m, "BundleAdjustmentPosePriorOptions")
+          .def(py::init<>())
+          .def_readwrite("use_position",
+                         &BAPosePriorOpts::use_position,
+                         "Whether to use position priors on camera projection "
+                         "centers.")
+          .def_readwrite(
+              "position_stddev",
+              &BAPosePriorOpts::position_stddev,
+              "Per-axis fallback position standard deviation [m] used when a "
+              "PosePrior lacks a finite covariance matrix, or unconditionally "
+              "when overwrite_position_covariance is True.")
+          .def_readwrite(
+              "overwrite_position_covariance",
+              &BAPosePriorOpts::overwrite_position_covariance,
+              "Whether to ignore per-prior covariances and overwrite them in "
+              "memory with diag(position_stddev^2).")
+          .def_readwrite(
+              "position_alignment_ransac",
+              &BAPosePriorOpts::position_alignment_ransac,
+              "Sim3 RANSAC options when aligning the reconstruction into the "
+              "position-prior coordinate frame.")
+          .def("check", &BAPosePriorOpts::Check);
+  MakeDataclass(PyBundleAdjustmentPosePriorOptions);
+
+  using BACameraPriorOpts = BundleAdjustmentCameraPriorOptions;
+  auto PyBACameraPriorOpts =
+      py::classh<BACameraPriorOpts>(m, "BundleAdjustmentCameraPriorOptions")
+          .def(py::init<>())
+          .def_readwrite(
+              "extra_params_weight",
+              &BACameraPriorOpts::extra_params_weight,
+              "Inverse standard deviation of the soft Gaussian (L2) prior "
+              "pulling refined extra camera parameters toward the camera "
+              "model's neutral default — not toward a user-provided initial "
+              "calibration (0 disables the prior).")
+          .def("check", &BACameraPriorOpts::Check);
+  MakeDataclass(PyBACameraPriorOpts);
+
+  using BACameraBoundsOpts = BundleAdjustmentCameraBoundsOptions;
+  auto PyBACameraBoundsOpts =
+      py::classh<BACameraBoundsOpts>(m, "BundleAdjustmentCameraBoundsOptions")
+          .def(py::init<>())
+          .def_readwrite("mode",
+                         &BACameraBoundsOpts::mode,
+                         "Camera parameter bounds mode (OFF, ON, AUTO).")
+          .def_readwrite("min_focal_length_ratio",
+                         &BACameraBoundsOpts::min_focal_length_ratio,
+                         "Minimum ratio of focal length to maximum image "
+                         "dimension.")
+          .def_readwrite("max_focal_length_ratio",
+                         &BACameraBoundsOpts::max_focal_length_ratio,
+                         "Maximum ratio of focal length to maximum image "
+                         "dimension.")
+          .def_readwrite("max_extra_param",
+                         &BACameraBoundsOpts::max_extra_param,
+                         "Maximum magnitude of the extra parameters.")
+          .def("check", &BACameraBoundsOpts::Check);
+  MakeDataclass(PyBACameraBoundsOpts);
+
   // Solver-agnostic bundle adjustment options
   using BAOpts = BundleAdjustmentOptions;
   auto PyBundleAdjustmentOptions =
@@ -351,9 +415,18 @@ void BindBundleAdjuster(py::module& m) {
           .def_readwrite("min_track_length",
                          &BAOpts::min_track_length,
                          "Minimum track length for a 3D point.")
+          .def_readwrite("pose_prior",
+                         &BAOpts::pose_prior,
+                         "Pose-prior bundle adjustment options.")
           .def_readwrite("print_summary",
                          &BAOpts::print_summary,
                          "Whether to print a final summary.")
+          .def_readwrite("camera_prior",
+                         &BAOpts::camera_prior,
+                         "Camera parameter prior options.")
+          .def_readwrite("camera_bounds",
+                         &BAOpts::camera_bounds,
+                         "Camera parameter bounds options.")
           .def_readwrite("backend",
                          &BAOpts::backend,
                          "Solver backend to use for bundle adjustment.")
@@ -366,40 +439,20 @@ void BindBundleAdjuster(py::module& m) {
           .def("check", &BAOpts::Check);
   MakeDataclass(PyBundleAdjustmentOptions);
 
-  // Ceres-specific pose prior bundle adjustment options
-  using CeresPosePriorBAOpts = CeresPosePriorBundleAdjustmentOptions;
-  auto PyCeresPosePriorBundleAdjustmentOptions =
-      py::classh<CeresPosePriorBAOpts>(m,
-                                       "CeresPosePriorBundleAdjustmentOptions")
+  auto PyBundleAdjustmentPriors =
+      py::classh<BundleAdjustmentPriors>(m, "BundleAdjustmentPriors")
           .def(py::init<>())
           .def_readwrite(
-              "prior_position_loss_function_type",
-              &CeresPosePriorBAOpts::prior_position_loss_function_type,
-              "Loss function for prior position loss.")
-          .def_readwrite("prior_position_loss_scale",
-                         &CeresPosePriorBAOpts::prior_position_loss_scale,
-                         "Threshold on the residual for the robust loss (sqrt "
-                         "of chi2 for 3DOF at 95% = 2.795).")
-          .def("check", &CeresPosePriorBAOpts::Check);
-  MakeDataclass(PyCeresPosePriorBundleAdjustmentOptions);
-
-  // Solver-agnostic pose prior bundle adjustment options
-  using PosePriorBAOpts = PosePriorBundleAdjustmentOptions;
-  auto PyPosePriorBundleAdjustmentOptions =
-      py::classh<PosePriorBAOpts>(m, "PosePriorBundleAdjustmentOptions")
-          .def(py::init<>())
-          .def_readwrite(
-              "prior_position_fallback_stddev",
-              &PosePriorBAOpts::prior_position_fallback_stddev,
-              "Fallback if no prior position covariance is provided.")
-          .def_readwrite("alignment_ransac",
-                         &PosePriorBAOpts::alignment_ransac_options,
-                         "RANSAC options for Sim3 alignment.")
-          .def_readwrite("ceres",
-                         &PosePriorBAOpts::ceres,
-                         "Ceres-specific pose prior bundle adjustment options.")
-          .def("check", &PosePriorBAOpts::Check);
-  MakeDataclass(PyPosePriorBundleAdjustmentOptions);
+              "pose_priors",
+              &BundleAdjustmentPriors::pose_priors,
+              py::return_value_policy::copy,
+              "Pose priors on sensors. WGS84 position priors are converted in "
+              "memory to a local ENU frame anchored at the first finite WGS84 "
+              "prior. Note: the getter returns a copy; assign the list as a "
+              "whole (e.g. `priors.pose_priors = [...]` or "
+              "`BundleAdjustmentPriors(pose_priors=...)`) rather than mutating "
+              "it in place via `.append()`.");
+  MakeDataclass(PyBundleAdjustmentPriors);
 
   py::classh<BundleAdjuster, PyBundleAdjuster>(m, "BundleAdjuster")
       .def(py::init([](const BundleAdjustmentOptions& options,
@@ -420,33 +473,45 @@ void BindBundleAdjuster(py::module& m) {
            }),
            "options"_a,
            "config"_a)
-      .def_property_readonly("problem", &CeresBundleAdjuster::Problem);
+      .def_property_readonly(
+          "problem",
+          &CeresBundleAdjuster::Problem,
+          "Underlying Ceres Problem. When `normalized_from_metric` is not "
+          "None, residuals are constructed in that internally normalized "
+          "frame while `reconstruction` holds metric parameter values outside "
+          "`solve()`; custom residuals must map metric constants with "
+          "`normalized_from_metric`, and `problem` must not be solved directly "
+          "on metric parameters or passed to "
+          "`estimate_ba_covariance_from_problem`.")
+      .def_property_readonly(
+          "normalized_from_metric",
+          &CeresBundleAdjuster::NormalizedFromMetric,
+          "Similarity transform from metric reconstruction coordinates to the "
+          "internal normalized solver frame when metric priors are active, or "
+          "None otherwise.");
 
-  m.def("create_default_bundle_adjuster",
-        CreateDefaultBundleAdjuster,
-        "options"_a,
-        "config"_a,
-        "reconstruction"_a);
+  // The adjusters reference the reconstruction, so they must keep it alive.
+  m.def(
+      "create_default_bundle_adjuster",
+      CreateDefaultBundleAdjuster,
+      "options"_a,
+      "config"_a,
+      "reconstruction"_a,
+      py::arg_v("priors", BundleAdjustmentPriors(), "BundleAdjustmentPriors()"),
+      py::keep_alive<0, 3>(),
+      "Create a bundle adjuster. If options.pose_prior.use_position is "
+      "enabled and the position priors are usable, the reconstruction is "
+      "aligned to them at construction.");
 
-  m.def("create_default_ceres_bundle_adjuster",
-        CreateDefaultCeresBundleAdjuster,
-        "options"_a,
-        "config"_a,
-        "reconstruction"_a);
-
-  m.def("create_pose_prior_bundle_adjuster",
-        CreatePosePriorBundleAdjuster,
-        "options"_a,
-        "prior_options"_a,
-        "config"_a,
-        "pose_priors"_a,
-        "reconstruction"_a);
-
-  m.def("create_pose_prior_ceres_bundle_adjuster",
-        CreatePosePriorCeresBundleAdjuster,
-        "options"_a,
-        "prior_options"_a,
-        "config"_a,
-        "pose_priors"_a,
-        "reconstruction"_a);
+  m.def(
+      "create_default_ceres_bundle_adjuster",
+      CreateDefaultCeresBundleAdjuster,
+      "options"_a,
+      "config"_a,
+      "reconstruction"_a,
+      py::arg_v("priors", BundleAdjustmentPriors(), "BundleAdjustmentPriors()"),
+      py::keep_alive<0, 3>(),
+      "Create a Ceres bundle adjuster. If options.pose_prior.use_position is "
+      "enabled and the position priors are usable, the reconstruction is "
+      "aligned to them at construction.");
 }

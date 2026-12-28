@@ -192,7 +192,6 @@ std::string CreateSummary(const T& self, bool write_type) {
   std::ostringstream ss;
   auto pyself = py::cast(self);
   const std::string prefix = "    ";
-  bool after_subsummary = false;
   ss << pyself.attr("__class__").attr("__name__").template cast<std::string>()
      << ":";
   for (auto& handle : pyself.attr("__dir__")()) {
@@ -207,10 +206,7 @@ std::string CreateSummary(const T& self, bool write_type) {
     if (AttributeIsFunction(name, attribute)) {
       continue;
     }
-    ss << "\n";
-    if (!after_subsummary) {
-      ss << prefix;
-    }
+    ss << "\n" << prefix;
     ss << name.template cast<std::string>();
     if (py::hasattr(attribute, "summary")) {
       std::string summ = attribute.attr("summary")
@@ -225,7 +221,6 @@ std::string CreateSummary(const T& self, bool write_type) {
         const std::string type_str =
             py::str(py::type::of(attribute).attr("__name__"));
         ss << ": " << type_str;
-        after_subsummary = true;
       }
       std::string value = py::repr(attribute);
       if (value.length() > 80 && py::hasattr(attribute, "__len__")) {
@@ -234,7 +229,6 @@ std::string CreateSummary(const T& self, bool write_type) {
             "%c ... %d elements ... %c", value.front(), length, value.back());
       }
       ss << " = " << value;
-      after_subsummary = false;
     }
   }
   return ss.str();
@@ -341,6 +335,38 @@ template <typename T>
 struct is_hashable<T, std::void_t<decltype(std::hash<T>{}(std::declval<T>()))>>
     : std::true_type {};
 
+inline bool DictsEqual(const py::dict& left, const py::dict& right) {
+  if (left.size() != right.size()) {
+    return false;
+  }
+  for (const auto& item : left) {
+    if (!right.contains(item.first)) {
+      return false;
+    }
+    const py::object value = right[item.first];
+    if (item.second.is(value)) {
+      continue;
+    }
+    if (py::isinstance<py::dict>(item.second) &&
+        py::isinstance<py::dict>(value)) {
+      if (!DictsEqual(item.second.cast<py::dict>(), value.cast<py::dict>())) {
+        return false;
+      }
+    } else if (py::isinstance<py::array>(item.second) ||
+               py::isinstance<py::array>(value)) {
+      // NumPy's elementwise comparison cannot be converted directly to bool.
+      if (!py::module_::import("numpy")
+               .attr("array_equal")(item.second, value)
+               .cast<bool>()) {
+        return false;
+      }
+    } else if (!item.second.equal(value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 template <typename T, typename... options>
 void MakeDataclass(py::classh<T, options...> cls,
                    const std::vector<std::string>& attributes = {}) {
@@ -406,7 +432,7 @@ void MakeDataclass(py::classh<T, options...> cls,
         }
         py::dict self_dict = ConvertToDict(self, attributes, true);
         py::dict other_dict = ConvertToDict(other.cast<T>(), attributes, true);
-        return self_dict.equal(other_dict);
+        return DictsEqual(self_dict, other_dict);
       });
     }
     cls.attr("__hash__") = py::none();
@@ -448,7 +474,6 @@ struct PyInterrupt {
  private:
   std::mutex mutex_;
   bool found = false;
-  colmap::Timer timer_;
   clock::time_point start;
   double gap_;
 };

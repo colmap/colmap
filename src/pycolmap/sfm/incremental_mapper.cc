@@ -7,6 +7,7 @@
 #include "pycolmap/helpers.h"
 #include "pycolmap/pybind11_extension.h"
 
+#include <pybind11/eigen.h>
 #include <pybind11/functional.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -106,6 +107,17 @@ void BindIncrementalPipeline(py::module& m) {
                      &Opts::ba_refine_sensor_from_rig,
                      "Whether to refine rig poses during the reconstruction.")
       .def_readwrite(
+          "ba_extra_params_prior_weight",
+          &Opts::ba_extra_params_prior_weight,
+          "Inverse standard deviation of the soft Gaussian (L2) prior on "
+          "refined extra camera parameters during bundle adjustment. Zero "
+          "disables the prior.")
+      .def_readwrite(
+          "ba_bound_camera_params",
+          &Opts::ba_bound_camera_params,
+          "Whether to constrain the camera intrinsics during bundle "
+          "adjustment to bounds consistent with Camera.has_bogus_params.")
+      .def_readwrite(
           "ba_min_num_residuals_for_cpu_multi_threading",
           &Opts::ba_min_num_residuals_for_cpu_multi_threading,
           "The minimum number of residuals per bundle adjustment problem to "
@@ -198,6 +210,17 @@ void BindIncrementalPipeline(py::module& m) {
       .def_readwrite("use_prior_position",
                      &Opts::use_prior_position,
                      "Whether to use priors on the camera positions.")
+      .def_readwrite(
+          "prior_position_stddev",
+          &Opts::prior_position_stddev,
+          "Per-axis fallback position standard deviation [m] used when a "
+          "PosePrior lacks a finite covariance, or unconditionally when "
+          "overwrite_prior_position_covariance is True.")
+      .def_readwrite(
+          "overwrite_prior_position_covariance",
+          &Opts::overwrite_prior_position_covariance,
+          "Whether to ignore per-prior covariances and overwrite them in "
+          "memory with diag(prior_position_stddev^2).")
       .def_readwrite("use_robust_loss_on_prior_position",
                      &Opts::use_robust_loss_on_prior_position,
                      "Whether to use a robust loss on prior camera positions.")

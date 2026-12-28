@@ -31,7 +31,6 @@ else()
         ${CHOLMOD_INCLUDE_DIR_HINTS}
         /usr/include
         /usr/local/include
-        /sw/include
         /opt/include
         /opt/local/include)
 
@@ -60,7 +59,6 @@ else()
         /usr/lib
         /usr/local/lib64
         /usr/local/lib
-        /sw/lib
         /opt/lib
         /opt/local/lib)
 
@@ -69,21 +67,21 @@ else()
         message(STATUS "Found CHOLMOD")
         message(STATUS "  Includes : ${CHOLMOD_INCLUDE_DIRS}")
         message(STATUS "  Libraries : ${CHOLMOD_LIBRARIES}")
+
+        if(EXISTS "${CHOLMOD_INCLUDE_DIRS}/suitesparse/cholmod.h")
+            set(CHOLMOD_INTERFACE_INCLUDE_DIRS "${CHOLMOD_INCLUDE_DIRS}/suitesparse")
+        else()
+            set(CHOLMOD_INTERFACE_INCLUDE_DIRS "${CHOLMOD_INCLUDE_DIRS}")
+        endif()
+
+        add_library(CHOLMOD::CHOLMOD INTERFACE IMPORTED)
+        target_include_directories(
+            CHOLMOD::CHOLMOD INTERFACE ${CHOLMOD_INTERFACE_INCLUDE_DIRS})
+        target_link_libraries(
+            CHOLMOD::CHOLMOD INTERFACE ${CHOLMOD_LIBRARIES})
     else()
         set(CHOLMOD_FOUND FALSE)
     endif()
-
-    if(EXISTS "${CHOLMOD_INCLUDE_DIRS}/suitesparse/cholmod.h")
-        set(CHOLMOD_INTERFACE_INCLUDE_DIRS "${CHOLMOD_INCLUDE_DIRS}/suitesparse")
-    else()
-        set(CHOLMOD_INTERFACE_INCLUDE_DIRS "${CHOLMOD_INCLUDE_DIRS}")
-    endif()
-
-    add_library(CHOLMOD::CHOLMOD INTERFACE IMPORTED)
-    target_include_directories(
-        CHOLMOD::CHOLMOD INTERFACE ${CHOLMOD_INTERFACE_INCLUDE_DIRS})
-    target_link_libraries(
-        CHOLMOD::CHOLMOD INTERFACE ${CHOLMOD_LIBRARIES})
 endif()
 
 if(NOT CHOLMOD_FOUND AND CHOLMOD_FIND_REQUIRED)

@@ -42,9 +42,6 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.AddAllOptions();
 
   *option_manager_.image_path = options_.image_path;
-  option_manager_.image_reader->image_names = options_.image_names;
-  option_manager_.mapper->image_names = {options_.image_names.begin(),
-                                         options_.image_names.end()};
   *option_manager_.database_path = options_.workspace_path / "database.db";
 
   if (options_.data_type == DataType::VIDEO) {
@@ -96,7 +93,13 @@ AutomaticReconstructionController::AutomaticReconstructionController(
     option_manager_.ModifyForExtremeQuality();
   }
 
-  // Must come after quality, which sets the number of SIFT features.
+  // Apply the requested image scope after presets, which can reset options.
+  option_manager_.image_reader->image_names = options_.image_names;
+  option_manager_.global_mapper->image_names = options_.image_names;
+  option_manager_.mapper->image_names = {options_.image_names.begin(),
+                                         options_.image_names.end()};
+
+  // Must come after quality, which sets the feature count per extractor.
   if (options_.max_num_features > 0) {
     option_manager_.feature_extraction->sift->max_num_features =
         options_.max_num_features;
@@ -125,11 +128,16 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.delaunay_meshing->num_threads = options_.num_threads;
 #endif
 
-  option_manager_.vocab_tree_pairing->vocab_tree_path =
-      GetVocabTreeUriForFeatureType(option_manager_.feature_extraction->type);
-  option_manager_.sequential_pairing->vocab_tree_path =
-      GetVocabTreeUriForFeatureType(option_manager_.feature_extraction->type);
-  option_manager_.sequential_pairing->loop_detection = true;
+  // Use the given vocabulary tree or otherwise the default one for the
+  // feature type, which is empty if downloads are disabled.
+  const std::filesystem::path& vocab_tree_path =
+      options_.vocab_tree_path.empty()
+          ? GetVocabTreeUriForFeatureType(
+                option_manager_.feature_extraction->type)
+          : options_.vocab_tree_path;
+  option_manager_.vocab_tree_pairing->vocab_tree_path = vocab_tree_path;
+  option_manager_.sequential_pairing->vocab_tree_path = vocab_tree_path;
+  option_manager_.sequential_pairing->loop_detection = !vocab_tree_path.empty();
 
   // Apply mapper-appropriate two-view geometry defaults.
   // Global uses stricter thresholds; Incremental/Hierarchical use standard.
@@ -199,8 +207,7 @@ void AutomaticReconstructionController::Setup() {
   if (options_.extraction) {
     ImageReaderOptions& reader_options = *option_manager_.image_reader;
     reader_options.mask_path = options_.mask_path;
-    reader_options.single_camera = options_.single_camera;
-    reader_options.single_camera_per_folder = options_.single_camera_per_folder;
+    reader_options.camera_mode = options_.camera_mode;
     reader_options.camera_model = options_.camera_model;
     reader_options.camera_params = options_.camera_params;
     reader_options.image_path = *option_manager_.image_path;
@@ -247,7 +254,7 @@ void AutomaticReconstructionController::Setup() {
                                        *option_manager_.two_view_geometry,
                                        *option_manager_.database_path);
 
-    if (!options_.vocab_tree_path.empty()) {
+    if (!option_manager_.vocab_tree_pairing->vocab_tree_path.empty()) {
       vocab_tree_matcher_ =
           CreateVocabTreeFeatureMatcher(*option_manager_.vocab_tree_pairing,
                                         *option_manager_.feature_matching,
@@ -338,7 +345,7 @@ void AutomaticReconstructionController::RunFeatureMatching() {
              options_.data_type == DataType::INTERNET) {
     auto database = Database::Open(*option_manager_.database_path);
     const size_t num_images = database->NumImages();
-    if (options_.vocab_tree_path.empty() || num_images < 200) {
+    if (vocab_tree_matcher_ == nullptr || num_images < 200) {
       matcher = exhaustive_matcher_.get();
     } else {
       matcher = vocab_tree_matcher_.get();

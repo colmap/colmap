@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -234,6 +235,16 @@ def test_database_transaction(
     assert database.num_cameras() == 1
 
 
+def test_database_transaction_keeps_database_alive(tmp_path: Path) -> None:
+    database = pycolmap.Database.open(str(tmp_path / "test.db"))
+    transaction = pycolmap.DatabaseTransaction(database)
+    database_ref = weakref.ref(database)
+    del database
+    assert database_ref() is not None
+    with transaction:
+        pass
+
+
 def test_database_camera_sources(
     database: pycolmap.Database, simple_camera: pycolmap.Camera
 ) -> None:
@@ -270,3 +281,18 @@ def test_database_camera_sources(
     assert not database.exists_camera_source(
         camera_id, pycolmap.CameraSource.EXIF
     )
+
+
+def test_database_write_and_read_pose_prior(
+    populated_database: tuple[pycolmap.Database, int, int],
+) -> None:
+    database, _, image_id = populated_database
+    image = database.read_image(image_id)
+    pose_prior = pycolmap.PosePrior(
+        position=np.array([1.0, 2.0, 3.0]),
+        corr_data_id=image.data_id,
+    )
+    pose_prior_id = database.write_pose_prior(pose_prior)
+    assert database.exists_pose_prior(pose_prior_id)
+    read_prior = database.read_pose_prior(pose_prior_id)
+    np.testing.assert_allclose(read_prior.position, [1.0, 2.0, 3.0])
