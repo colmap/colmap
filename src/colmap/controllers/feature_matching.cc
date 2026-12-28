@@ -7,7 +7,6 @@
 #include "colmap/feature/matcher.h"
 #include "colmap/feature/utils.h"
 #include "colmap/scene/database.h"
-#include "colmap/util/cancellation.h"
 #include "colmap/util/file.h"
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/misc.h"
@@ -21,7 +20,8 @@ namespace {
 void RigVerification(const std::shared_ptr<Database>& database,
                      const std::shared_ptr<FeatureMatcherCache>& cache,
                      const TwoViewGeometryOptions& geometry_options,
-                     const int num_threads) {
+                     const int num_threads,
+                     const std::function<bool()>& is_stopped) {
   NodeHashMap<rig_t, Rig> rigs;
   for (auto& rig : database->ReadAllRigs()) {
     rigs[rig.RigId()] = std::move(rig);
@@ -58,6 +58,9 @@ void RigVerification(const std::shared_ptr<Database>& database,
 
   ThreadPool thread_pool(num_threads);
   for (const auto& [frame_pair, stats] : frame_pair_stats) {
+    if (is_stopped()) {
+      break;
+    }
     // If the frame pair has only matches between one pair of images, then
     // there is no need to run rig verification, as there are no rig
     // constraints.
@@ -67,10 +70,11 @@ void RigVerification(const std::shared_ptr<Database>& database,
     }
     thread_pool.AddTask([&cache,
                          &rigs,
+                         &is_stopped,
                          geometry_options,
                          frame_id1 = frame_pair.first,
                          frame_id2 = frame_pair.second]() {
-      if (ScopedSignalHandler::IsInterruptRequested()) {
+      if (is_stopped()) {
         return;
       }
 
@@ -202,12 +206,15 @@ class FeatureMatcherThread : public Thread {
     // feature matching operates on pairs of images instead of pairs of frames.
     // Rig verification operates on pairs of frames and we require all image
     // pairs between two frames to be matched before running rig verification.
-    if (!matching_options_.skip_geometric_verification &&
+    if (!IsStopped() && !matching_options_.skip_geometric_verification &&
         matching_options_.rig_verification) {
       run_timer.Restart();
       LOG_HEADING1("Rig verification");
-      RigVerification(
-          database_, cache_, geometry_options_, matching_options_.num_threads);
+      RigVerification(database_,
+                      cache_,
+                      geometry_options_,
+                      matching_options_.num_threads,
+                      [this]() { return IsStopped(); });
       run_timer.PrintMinutes();
     }
   }
@@ -283,13 +290,14 @@ class GeometricVerifierThread : public Thread {
       LOG(INFO) << StringPrintf("in %.3fs", timer.ElapsedSeconds());
     }
 
-    if (verifier_.Options().rig_verification) {
+    if (!IsStopped() && verifier_.Options().rig_verification) {
       run_timer.Restart();
       LOG_HEADING1("Rig verification");
       RigVerification(database_,
                       cache_,
                       geometry_options_,
-                      verifier_.Options().num_threads);
+                      verifier_.Options().num_threads,
+                      [this]() { return IsStopped(); });
       run_timer.PrintMinutes();
     }
 
