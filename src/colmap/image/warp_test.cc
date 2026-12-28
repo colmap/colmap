@@ -43,31 +43,13 @@ WarpImageOptions DirectWarpMinScaleOptions(const double min_scale) {
   return options;
 }
 
-// Check that the two bitmaps are equal, ignoring a 1px boundary.
-void CheckBitmapsEqual(const Bitmap& bitmap1, const Bitmap& bitmap2) {
-  ASSERT_EQ(bitmap1.IsGrey(), bitmap2.IsGrey());
-  ASSERT_EQ(bitmap1.IsRGB(), bitmap2.IsRGB());
-  ASSERT_EQ(bitmap1.Width(), bitmap2.Width());
-  ASSERT_EQ(bitmap1.Height(), bitmap2.Height());
-  for (int x = 1; x < bitmap1.Width() - 1; ++x) {
-    for (int y = 1; y < bitmap1.Height() - 1; ++y) {
-      const auto color1 = bitmap1.GetPixel(x, y);
-      const auto color2 = bitmap2.GetPixel(x, y);
-      ASSERT_TRUE(color1.has_value());
-      ASSERT_TRUE(color2.has_value());
-      EXPECT_EQ(*color1, *color2);
-    }
-  }
-}
-
-// Check that the two bitmaps are equal, ignoring a 1px boundary.
 void CheckBitmapsTransposed(const Bitmap& bitmap1, const Bitmap& bitmap2) {
   ASSERT_EQ(bitmap1.IsGrey(), bitmap2.IsGrey());
   ASSERT_EQ(bitmap1.IsRGB(), bitmap2.IsRGB());
   ASSERT_EQ(bitmap1.Width(), bitmap2.Width());
   ASSERT_EQ(bitmap1.Height(), bitmap2.Height());
-  for (int x = 1; x < bitmap1.Width() - 1; ++x) {
-    for (int y = 1; y < bitmap1.Height() - 1; ++y) {
+  for (int x = 0; x < bitmap1.Width(); ++x) {
+    for (int y = 0; y < bitmap1.Height(); ++y) {
       const auto color1 = bitmap1.GetPixel(x, y);
       const auto color2 = bitmap2.GetPixel(y, x);
       ASSERT_TRUE(color1.has_value());
@@ -81,16 +63,44 @@ void CheckBitmapsTransposed(const Bitmap& bitmap1, const Bitmap& bitmap2) {
 
 TEST(Warp, IdenticalCameras) {
   const Camera target =
-      Camera::CreateFromModelId(1, CameraModelId::kPinhole, 4, 4, 3);
-  for (const auto model :
-       {CameraModelId::kSimplePinhole, CameraModelId::kPinhole}) {
-    const Camera source = Camera::CreateFromModelId(1, model, 4, 4, 3);
+      Camera::CreateFromModelId(1, CameraModelId::kPinhole, 500.37, 4, 3);
+  for (const auto model : {CameraModelId::kSimplePinhole,
+                           CameraModelId::kPinhole,
+                           CameraModelId::kSimpleRadial}) {
+    const Camera source = Camera::CreateFromModelId(1, model, 500.37, 4, 3);
     for (const bool as_rgb : {false, true}) {
       const Bitmap image = GenerateRandomBitmap(4, 3, as_rgb);
       Bitmap warped;
       WarpImageBetweenCameras(
           WarpImageOptions(), source, target, image, &warped);
       CheckBitmapsExactlyEqual(image, warped);
+    }
+  }
+
+  // Edge case: 1x1 image.
+  const Camera tiny_cam =
+      Camera::CreateFromModelId(1, CameraModelId::kPinhole, 1, 1, 1);
+  const Bitmap tiny_image = GenerateRandomBitmap(1, 1, true);
+  Bitmap tiny_warped;
+  WarpImageBetweenCameras(
+      WarpImageOptions(), tiny_cam, tiny_cam, tiny_image, &tiny_warped);
+  CheckBitmapsExactlyEqual(tiny_image, tiny_warped);
+
+  // Downsampling below direct_warp_min_scale warps at source resolution before
+  // resizing; border pixels must not turn black and darken the downsampled
+  // edges.
+  const Camera full_cam =
+      Camera::CreateFromModelId(1, CameraModelId::kPinhole, 20, 20, 20);
+  Camera small_cam = full_cam;
+  small_cam.Rescale(8, 8);
+  Bitmap uniform_image(20, 20, false);
+  uniform_image.Fill(BitmapColor<uint8_t>(200));
+  Bitmap downsampled;
+  WarpImageBetweenCameras(
+      WarpImageOptions(), full_cam, small_cam, uniform_image, &downsampled);
+  for (int y = 0; y < downsampled.Height(); ++y) {
+    for (int x = 0; x < downsampled.Width(); ++x) {
+      EXPECT_EQ(downsampled.GetPixel(x, y), BitmapColor<uint8_t>(200));
     }
   }
 }
@@ -225,9 +235,8 @@ TEST(Warp, ShiftedCameras) {
         EXPECT_EQ(*color, BitmapColor<uint8_t>(0));
       } else {
         const auto source_color = source_image_gray.GetPixel(x + 50, y);
-        if (source_color && *color != BitmapColor<uint8_t>(0)) {
-          EXPECT_EQ(*color, *source_color);
-        }
+        ASSERT_TRUE(source_color.has_value());
+        EXPECT_EQ(*color, *source_color);
       }
     }
   }
@@ -238,13 +247,13 @@ TEST(Warp, WarpImageWithHomographyIdentity) {
   Bitmap target_image_gray(100, 100, false);
   WarpImageWithHomography(
       Eigen::Matrix3d::Identity(), source_image_gray, &target_image_gray);
-  CheckBitmapsEqual(source_image_gray, target_image_gray);
+  CheckBitmapsExactlyEqual(source_image_gray, target_image_gray);
 
   const Bitmap source_image_rgb = GenerateRandomBitmap(100, 100, true);
   Bitmap target_image_rgb(100, 100, true);
   WarpImageWithHomography(
       Eigen::Matrix3d::Identity(), source_image_rgb, &target_image_rgb);
-  CheckBitmapsEqual(source_image_rgb, target_image_rgb);
+  CheckBitmapsExactlyEqual(source_image_rgb, target_image_rgb);
 }
 
 TEST(Warp, WarpImageWithHomographyTransposed) {
@@ -273,7 +282,7 @@ TEST(Warp, WarpImageWithHomographyBetweenCamerasIdentity) {
                                         camera,
                                         source_image_gray,
                                         &target_image_gray);
-  CheckBitmapsEqual(source_image_gray, target_image_gray);
+  CheckBitmapsExactlyEqual(source_image_gray, target_image_gray);
 
   const Bitmap source_image_rgb = GenerateRandomBitmap(100, 100, true);
   Bitmap target_image_rgb;
@@ -283,7 +292,7 @@ TEST(Warp, WarpImageWithHomographyBetweenCamerasIdentity) {
                                         camera,
                                         source_image_rgb,
                                         &target_image_rgb);
-  CheckBitmapsEqual(source_image_rgb, target_image_rgb);
+  CheckBitmapsExactlyEqual(source_image_rgb, target_image_rgb);
 }
 
 TEST(Warp, HomographyDirectWarpMinScale) {
@@ -599,6 +608,35 @@ TEST(Warp, CameraModelsMatchPerPixelProjection) {
           }
         } else if (const auto c = source_image.InterpolateBilinear(sx, sy)) {
           expected.SetPixel(x, y, c->Cast<uint8_t>());
+        } else if (sx > -0.5 && sx < source_image.Width() - 0.5 && sy > -0.5 &&
+                   sy < source_image.Height() - 0.5) {
+          const double cx = std::clamp(
+              sx, 0.0, static_cast<double>(source_image.Width() - 1));
+          const double cy = std::clamp(
+              sy, 0.0, static_cast<double>(source_image.Height() - 1));
+          const int x0 = static_cast<int>(cx);
+          const int y0 = static_cast<int>(cy);
+          const int x1 = std::min(x0 + 1, source_image.Width() - 1);
+          const int y1 = std::min(y0 + 1, source_image.Height() - 1);
+          const double fx = cx - x0;
+          const double fy = cy - y0;
+          const auto c00 = *source_image.GetPixel(x0, y0);
+          const auto c01 = *source_image.GetPixel(x1, y0);
+          const auto c10 = *source_image.GetPixel(x0, y1);
+          const auto c11 = *source_image.GetPixel(x1, y1);
+          const auto interp =
+              [&](uint8_t v00, uint8_t v01, uint8_t v10, uint8_t v11) {
+                return static_cast<float>((1.0 - fy) *
+                                              ((1.0 - fx) * v00 + fx * v01) +
+                                          fy * ((1.0 - fx) * v10 + fx * v11));
+              };
+          expected.SetPixel(
+              x,
+              y,
+              BitmapColor<float>(interp(c00.r, c01.r, c10.r, c11.r),
+                                 interp(c00.g, c01.g, c10.g, c11.g),
+                                 interp(c00.b, c01.b, c10.b, c11.b))
+                  .Cast<uint8_t>());
         }
       }
     }

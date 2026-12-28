@@ -295,6 +295,40 @@ TEST(COLMAPUndistorter, TargetCamera) {
   }
 }
 
+TEST(COLMAPUndistorter, CopiesWithinMaxImageSize) {
+  const auto temp_dir = CreateTestDir();
+  const auto image_path = temp_dir / "input_images";
+  const auto output_path = temp_dir / "output";
+  CreateDirIfNotExists(image_path);
+  CreateDirIfNotExists(output_path);
+
+  const Reconstruction reconstruction =
+      CreateSyntheticReconstructionWithBitmaps(
+          image_path,
+          /*num_images=*/1,
+          /*image_width=*/100,
+          /*image_height=*/80,
+          /*image_extension=*/".jpg",
+          PinholeCameraModel::model_id,
+          /*camera_params=*/{100, 100, 50, 40});
+  const Image& image = reconstruction.Images().begin()->second;
+
+  UndistortCameraOptions camera_options;
+  camera_options.max_image_size = 200;
+  COLMAPUndistorter::Options options;
+  // Would alter bytes if re-encoded instead of copied.
+  options.jpeg_quality = 10;
+  COLMAPUndistorter undistorter(
+      options, camera_options, reconstruction, image_path, output_path);
+  undistorter.Run();
+
+  std::vector<char> input_bytes;
+  std::vector<char> output_bytes;
+  ReadBinaryBlob(image_path / image.Name(), &input_bytes);
+  ReadBinaryBlob(output_path / "images" / image.Name(), &output_bytes);
+  EXPECT_EQ(output_bytes, input_bytes);
+}
+
 TEST(PMVSUndistorter, Integration) {
   const auto temp_dir = CreateTestDir();
   const auto image_path = temp_dir / "input_images";
