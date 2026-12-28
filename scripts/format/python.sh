@@ -52,5 +52,5 @@ fi
 num_files=$(echo "$all_files" | wc -l)
 echo "Formatting ${num_files} files"
 
-echo "$all_files" | tr '\n' '\0' | xargs -0 ruff format --config "${root_folder}/ruff.toml"
-echo "$all_files" | tr '\n' '\0' | xargs -0 ruff check --config "${root_folder}/ruff.toml" --fix
+echo "$all_files" | tr '\n' '\0' | xargs -0 ruff format
+echo "$all_files" | tr '\n' '\0' | xargs -0 ruff check --fix

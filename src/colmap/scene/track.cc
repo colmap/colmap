@@ -4,7 +4,7 @@
 
 namespace colmap {
 
-Track::Track() {}
+Track::Track() = default;
 
 TrackElement::TrackElement()
     : image_id(kInvalidImageId), point2D_idx(kInvalidPoint2DIdx) {}

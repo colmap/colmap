@@ -97,13 +97,11 @@ class FaissVisualIndex : public VisualIndex {
 
   size_t NumImages() const override { return image_ids_.size(); }
 
-  virtual int DescDim() const override { return kDescDim; }
+  int DescDim() const override { return kDescDim; }
 
-  virtual int EmbeddingDim() const override { return kEmbeddingDim; }
+  int EmbeddingDim() const override { return kEmbeddingDim; }
 
-  virtual FeatureExtractorType FeatureType() const override {
-    return feature_type_;
-  }
+  FeatureExtractorType FeatureType() const override { return feature_type_; }
 
   void Add(const IndexOptions& options,
            int image_id,

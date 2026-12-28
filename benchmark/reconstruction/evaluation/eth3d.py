@@ -46,6 +46,12 @@ class _DatasetETH3D(Dataset):
         return 0.001
 
     @property
+    def rotation_accuracy_gt(self) -> float:
+        # Empirically calibrated from laser-registered DSLR GT (~0.12-0.16 deg
+        # pairwise median dR against COLMAP).
+        return 0.1
+
+    @property
     def supports_covisibility_filtering(self) -> bool:
         return True
 

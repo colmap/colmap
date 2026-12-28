@@ -73,13 +73,8 @@ class PyDatabaseImpl : public Database, py::trampoline_self_life_support {
     PYBIND11_OVERRIDE_PURE(bool, Database, ExistsImageWithName, name);
   }
 
-  bool ExistsPosePrior(pose_prior_t pose_prior_id,
-                       bool is_deprecated_image_prior = true) const override {
-    PYBIND11_OVERRIDE_PURE(bool,
-                           Database,
-                           ExistsPosePrior,
-                           pose_prior_id,
-                           is_deprecated_image_prior);
+  bool ExistsPosePrior(pose_prior_t pose_prior_id) const override {
+    PYBIND11_OVERRIDE_PURE(bool, Database, ExistsPosePrior, pose_prior_id);
   }
 
   bool ExistsKeypoints(image_t image_id) const override {
@@ -228,14 +223,8 @@ class PyDatabaseImpl : public Database, py::trampoline_self_life_support {
     PYBIND11_OVERRIDE_PURE(std::vector<Image>, Database, ReadAllImages);
   }
 
-  PosePrior ReadPosePrior(
-      pose_prior_t pose_prior_id,
-      bool is_deprecated_image_prior = true) const override {
-    PYBIND11_OVERRIDE_PURE(PosePrior,
-                           Database,
-                           ReadPosePrior,
-                           pose_prior_id,
-                           is_deprecated_image_prior);
+  PosePrior ReadPosePrior(pose_prior_t pose_prior_id) const override {
+    PYBIND11_OVERRIDE_PURE(PosePrior, Database, ReadPosePrior, pose_prior_id);
   }
 
   std::vector<PosePrior> ReadAllPosePriors() const override {
@@ -514,10 +503,7 @@ void BindDatabase(py::module& m) {
       .def("exists_frame", &Database::ExistsFrame, "frame_id"_a)
       .def("exists_image", &Database::ExistsImage, "image_id"_a)
       .def("exists_image", &Database::ExistsImageWithName, "name"_a)
-      .def("exists_pose_prior",
-           &Database::ExistsPosePrior,
-           "pose_prior_id"_a,
-           "is_deprecated_image_prior"_a = true)
+      .def("exists_pose_prior", &Database::ExistsPosePrior, "pose_prior_id"_a)
       .def("exists_keypoints", &Database::ExistsKeypoints, "image_id"_a)
       .def("exists_descriptors", &Database::ExistsDescriptors, "image_id"_a)
       .def("exists_matches",
@@ -601,10 +587,7 @@ void BindDatabase(py::module& m) {
       .def("read_image", &Database::ReadImage, "image_id"_a)
       .def("read_image_with_name", &Database::ReadImageWithName, "name"_a)
       .def("read_all_images", &Database::ReadAllImages)
-      .def("read_pose_prior",
-           &Database::ReadPosePrior,
-           "pose_prior_id"_a,
-           "is_deprecated_image_prior"_a = true)
+      .def("read_pose_prior", &Database::ReadPosePrior, "pose_prior_id"_a)
       .def("read_all_pose_priors", &Database::ReadAllPosePriors)
       .def("read_keypoints", &Database::ReadKeypointsBlob, "image_id"_a)
       .def("read_descriptors", &Database::ReadDescriptors, "image_id"_a)

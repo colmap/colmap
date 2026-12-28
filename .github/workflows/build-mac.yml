@@ -83,7 +83,6 @@ jobs:
 
       - name: Configure and build
         run: |
-          export PATH="/usr/local/opt/qt/bin:$PATH"
           cmake --version
           mkdir -p build
           cd build

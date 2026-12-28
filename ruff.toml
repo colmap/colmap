@@ -16,6 +16,3 @@ select = [
     "I",
 ]
 ignore = ["SIM117"]
-
-[lint.per-file-ignores]
-"scripts/python/*.py" = ["E", "SIM", "UP", "B"]

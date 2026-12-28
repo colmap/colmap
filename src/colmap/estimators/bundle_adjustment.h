@@ -29,6 +29,14 @@ MAKE_ENUM_CLASS_OVERLOAD_STREAM(BundleAdjustmentTerminationType,
 
 // Backend for bundle adjustment solver.
 MAKE_ENUM_CLASS_OVERLOAD_STREAM(BundleAdjustmentBackend, 0, CERES, CASPAR);
+MAKE_ENUM_CLASS_OVERLOAD_STREAM(CameraParamBoundsMode, 0, OFF, ON, AUTO);
+
+// Returns whether camera parameter bounds should be applied for the given
+// camera model under the selected mode. AUTO targets models whose ImgFromCam
+// can fail outside a parameter domain (returning false and yielding zero
+// reprojection residual — currently EUCM with alpha in [0, 1], beta > 0).
+bool ShouldBoundCameraParams(CameraParamBoundsMode mode,
+                             CameraModelId model_id);
 
 // Summary of bundle adjustment results, independent of solver backend.
 struct BundleAdjustmentSummary {
@@ -37,6 +45,10 @@ struct BundleAdjustmentSummary {
   // Number of residuals connected to at least one variable parameter block.
   // Excludes residuals where all connected parameters are constant.
   int num_residuals = 0;
+  // Number of active 2D-3D reprojection observations connected to at least one
+  // variable parameter block (excludes non-reprojection prior/buffer
+  // residuals).
+  int num_reprojection_observations = 0;
 
   bool IsSolutionUsable() const;
   virtual std::string BriefReport() const;
@@ -157,6 +169,39 @@ struct BundleAdjustmentPosePriorOptions {
   bool Check() const;
 };
 
+// Camera parameter bounds options for bundle adjustment.
+struct BundleAdjustmentCameraBoundsOptions {
+  // Whether to constrain refined camera parameters to bounds consistent with
+  // Camera::HasBogusParams. AUTO targets models whose ImgFromCam can fail
+  // outside a parameter domain (returning false and yielding zero reprojection
+  // residual — currently EUCM with alpha in [0, 1], beta > 0) and leaves other
+  // models unbounded to avoid box-constrained solver overhead.
+  CameraParamBoundsMode mode = CameraParamBoundsMode::AUTO;
+
+  // Bounds for the camera parameters, used when mode is active.
+  // The focal length bounds are relative to the maximum image dimension.
+  double min_focal_length_ratio = kDefaultMinFocalLengthRatio;
+  double max_focal_length_ratio = kDefaultMaxFocalLengthRatio;
+  double max_extra_param = kDefaultMaxExtraParam;
+
+  bool Check() const;
+};
+
+// Camera parameter prior options for bundle adjustment.
+struct BundleAdjustmentCameraPriorOptions {
+  // Weight for a soft Gaussian (L2) prior pulling refined extra camera
+  // parameters toward each camera model's neutral default (zero for distortion
+  // models, alpha = 0 and beta = 1 for EUCM) — not toward a user-provided
+  // initial calibration. The weight is the inverse standard deviation of the
+  // dimensionless parameter residual (weight = 1 / stddev, e.g. weight = 5 =>
+  // stddev = 0.2), so 0 disables the prior. For SkewedPinholeCameraModel, the
+  // skew residual is normalized by |mean_focal_length| (consistent with
+  // HasBogusExtraParams).
+  double extra_params_weight = 5.0;
+
+  bool Check() const;
+};
+
 // Solver-agnostic bundle adjustment options.
 struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
   // Whether to refine the focal length parameter group.
@@ -192,6 +237,12 @@ struct BundleAdjustmentOptions : public BundleAdjustmentBackendOptions {
 
   // Whether to print a final summary.
   bool print_summary = true;
+
+  // Camera parameter prior options.
+  BundleAdjustmentCameraPriorOptions camera_prior;
+
+  // Camera parameter bounds options.
+  BundleAdjustmentCameraBoundsOptions camera_bounds;
 
   // Solver backend to use for bundle adjustment.
   BundleAdjustmentBackend backend = BundleAdjustmentBackend::CERES;

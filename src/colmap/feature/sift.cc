@@ -129,7 +129,7 @@ class SiftCPUFeatureExtractor : public FeatureExtractor {
 
   bool Extract(const Bitmap& bitmap,
                FeatureKeypoints* keypoints,
-               FeatureDescriptors* descriptors) {
+               FeatureDescriptors* descriptors) override {
     THROW_CHECK(bitmap.IsGrey());
     THROW_CHECK_NOTNULL(keypoints);
 
@@ -330,7 +330,7 @@ class CovariantSiftCPUFeatureExtractor : public FeatureExtractor {
 
   bool Extract(const Bitmap& bitmap,
                FeatureKeypoints* keypoints,
-               FeatureDescriptors* descriptors) {
+               FeatureDescriptors* descriptors) override {
     THROW_CHECK(bitmap.IsGrey());
     THROW_CHECK_NOTNULL(keypoints);
 

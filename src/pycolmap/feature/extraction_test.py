@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
+from pathlib import Path
+
+import pytest
+
 import pycolmap
 
 
@@ -106,3 +110,37 @@ def test_feature_extraction_options_check() -> None:
 def test_feature_extractor_create() -> None:
     extractor = pycolmap.FeatureExtractor.create(device=pycolmap.Device.cpu)
     assert extractor is not None
+
+
+def test_feature_extractor_is_supported_and_options(tmp_path: Path) -> None:
+    assert not pycolmap.FeatureExtractor.is_supported(
+        pycolmap.FeatureExtractorType.UNDEFINED
+    )
+    assert pycolmap.FeatureExtractor.is_supported(
+        pycolmap.FeatureExtractorType.SIFT
+    )
+    options = pycolmap.FeatureExtractionOptions()
+    options.use_gpu = False
+    assert isinstance(options.aliked, pycolmap.AlikedExtractionOptions)
+    assert isinstance(options.loma, pycolmap.LomaExtractionOptions)
+    for extractor_type in (
+        pycolmap.FeatureExtractorType.SIFT,
+        pycolmap.FeatureExtractorType.ALIKED_N16ROT,
+        pycolmap.FeatureExtractorType.ALIKED_N32,
+        pycolmap.FeatureExtractorType.LOMA_B,
+        pycolmap.FeatureExtractorType.LOMA_B128,
+    ):
+        options.type = extractor_type
+        supported = pycolmap.FeatureExtractor.is_supported(extractor_type)
+        assert isinstance(supported, bool)
+        assert options.check() is supported
+        if not supported:
+            with pytest.raises(RuntimeError):
+                pycolmap.FeatureExtractor.create(options, pycolmap.Device.cpu)
+            with pytest.raises(ValueError):
+                pycolmap.extract_features(
+                    tmp_path / "database.db",
+                    tmp_path,
+                    extraction_options=options,
+                    device=pycolmap.Device.cpu,
+                )

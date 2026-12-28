@@ -161,6 +161,11 @@ BundleAdjustmentOptions IncrementalPipelineOptions::LocalBundleAdjustment()
   options.refine_principal_point = ba_refine_principal_point;
   options.refine_extra_params = ba_refine_extra_params;
   options.refine_sensor_from_rig = ba_refine_sensor_from_rig;
+  options.camera_prior.extra_params_weight = ba_extra_params_prior_weight;
+  options.camera_bounds.mode = ba_bound_camera_params;
+  options.camera_bounds.min_focal_length_ratio = min_focal_length_ratio;
+  options.camera_bounds.max_focal_length_ratio = max_focal_length_ratio;
+  options.camera_bounds.max_extra_param = max_extra_param;
   if (options.ceres) {
     options.ceres->solver_options.function_tolerance =
         ba_local_function_tolerance;
@@ -172,9 +177,6 @@ BundleAdjustmentOptions IncrementalPipelineOptions::LocalBundleAdjustment()
     options.ceres->solver_options.max_linear_solver_iterations = 100;
     options.ceres->solver_options.logging_type = ceres::LoggingType::SILENT;
     options.ceres->solver_options.num_threads = num_threads;
-#if CERES_VERSION_MAJOR < 2
-    options.ceres->solver_options.num_linear_solver_threads = num_threads;
-#endif  // CERES_VERSION_MAJOR
     options.ceres->min_num_residuals_for_cpu_multi_threading =
         ba_min_num_residuals_for_cpu_multi_threading;
     options.ceres->loss_function_scale = 1.0;
@@ -213,6 +215,11 @@ BundleAdjustmentOptions IncrementalPipelineOptions::GlobalBundleAdjustment()
   options.refine_principal_point = ba_refine_principal_point;
   options.refine_extra_params = ba_refine_extra_params;
   options.refine_sensor_from_rig = ba_refine_sensor_from_rig;
+  options.camera_prior.extra_params_weight = ba_extra_params_prior_weight;
+  options.camera_bounds.mode = ba_bound_camera_params;
+  options.camera_bounds.min_focal_length_ratio = min_focal_length_ratio;
+  options.camera_bounds.max_focal_length_ratio = max_focal_length_ratio;
+  options.camera_bounds.max_extra_param = max_extra_param;
   options.pose_prior.use_position = use_prior_position;
   options.pose_prior.position_stddev = prior_position_stddev;
   options.pose_prior.overwrite_position_covariance =
@@ -235,9 +242,6 @@ BundleAdjustmentOptions IncrementalPipelineOptions::GlobalBundleAdjustment()
           ceres::LoggingType::PER_MINIMIZER_ITERATION;
     }
     options.ceres->solver_options.num_threads = num_threads;
-#if CERES_VERSION_MAJOR < 2
-    options.ceres->solver_options.num_linear_solver_threads = num_threads;
-#endif  // CERES_VERSION_MAJOR
     options.ceres->min_num_residuals_for_cpu_multi_threading =
         ba_min_num_residuals_for_cpu_multi_threading;
     options.ceres->loss_function_type = CeresLossFunctionType::TRIVIAL;
@@ -295,9 +299,13 @@ bool IncrementalPipelineOptions::Check() const {
   CHECK_OPTION_GT(max_model_overlap, 0);
   CHECK_OPTION_GE(min_model_size, 0);
   CHECK_OPTION_GT(init_num_trials, 0);
-  CHECK_OPTION_GT(min_focal_length_ratio, 0);
-  CHECK_OPTION_GT(max_focal_length_ratio, 0);
-  CHECK_OPTION_GE(max_extra_param, 0);
+  CHECK_OPTION(std::isfinite(min_focal_length_ratio) &&
+               min_focal_length_ratio > 0);
+  CHECK_OPTION(std::isfinite(max_focal_length_ratio) &&
+               max_focal_length_ratio >= min_focal_length_ratio);
+  CHECK_OPTION(std::isfinite(max_extra_param) && max_extra_param >= 0);
+  CHECK_OPTION(std::isfinite(ba_extra_params_prior_weight) &&
+               ba_extra_params_prior_weight >= 0);
   CHECK_OPTION_GE(ba_local_max_num_iterations, -1);
   CHECK_OPTION_GT(ba_global_frames_ratio, 1.0);
   CHECK_OPTION_GT(ba_global_points_ratio, 1.0);
@@ -327,6 +335,7 @@ bool IncrementalPipelineOptions::Check() const {
 #endif
   CHECK_OPTION(Mapper().Check());
   CHECK_OPTION(Triangulation().Check());
+  CHECK_OPTION(LocalBundleAdjustment().Check());
   CHECK_OPTION(GlobalBundleAdjustment().Check());
   return true;
 }

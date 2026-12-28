@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "colmap/feature/matcher.h"
-#include "colmap/feature/sift.h"
-#include "colmap/feature/utils.h"
-#ifdef COLMAP_ONNX_ENABLED
 #include "colmap/feature/aliked.h"
 #include "colmap/feature/flexglue.h"
 #include "colmap/feature/lightglue.h"
 #include "colmap/feature/loma.h"
+#include "colmap/feature/matcher.h"
 #include "colmap/feature/onnx_matchers.h"
-#endif
+#include "colmap/feature/sift.h"
+#include "colmap/feature/utils.h"
 
 #include "pycolmap/feature/types.h"
 #include "pycolmap/helpers.h"
@@ -86,7 +84,6 @@ void BindFeatureMatching(py::module& m) {
       .value("LOMA_G", FeatureMatcherType::LOMA_G)
       .value("FLEXGLUE", FeatureMatcherType::FLEXGLUE);
 
-#ifdef COLMAP_ONNX_ENABLED
   auto PyBruteForceONNXMatchingOptions =
       py::classh<BruteForceONNXMatchingOptions>(m,
                                                 "BruteForceONNXMatchingOptions")
@@ -226,7 +223,6 @@ void BindFeatureMatching(py::module& m) {
                          "per CUDA GPU across the shared worker threads.")
           .def("check", &FlexGlueMatchingOptions::Check);
   MakeDataclass(PyFlexGlueMatchingOptions);
-#endif
 
   auto PySiftMatchingOptions =
       py::classh<SiftMatchingOptions>(m, "SiftMatchingOptions")
@@ -245,11 +241,9 @@ void BindFeatureMatching(py::module& m) {
               "cpu_brute_force_matcher",
               &SiftMatchingOptions::cpu_brute_force_matcher,
               "Whether to use brute-force instead of faiss based CPU matching.")
-#ifdef COLMAP_ONNX_ENABLED
           .def_readwrite("lightglue",
                          &SiftMatchingOptions::lightglue,
                          "LightGlue matching options.")
-#endif
           .def("check", &SiftMatchingOptions::Check);
   MakeDataclass(PySiftMatchingOptions);
 
@@ -293,20 +287,21 @@ void BindFeatureMatching(py::module& m) {
               "Whether to skip matching images within the same frame. This is "
               "useful for the case of non-overlapping cameras in a rig.")
           .def_readwrite("sift", &FeatureMatchingOptions::sift)
+          .def_readwrite("aliked", &FeatureMatchingOptions::aliked)
+          .def_readwrite("loma", &FeatureMatchingOptions::loma)
+          .def_readwrite("flexglue", &FeatureMatchingOptions::flexglue)
           .def("check", &FeatureMatchingOptions::Check);
-#ifdef COLMAP_ONNX_ENABLED
-  PyFeatureMatchingOptions.def_readwrite("aliked",
-                                         &FeatureMatchingOptions::aliked);
-  PyFeatureMatchingOptions.def_readwrite("loma", &FeatureMatchingOptions::loma);
-  PyFeatureMatchingOptions.def_readwrite("flexglue",
-                                         &FeatureMatchingOptions::flexglue);
-#endif
   MakeDataclass(PyFeatureMatchingOptions);
 
   auto PyFeatureMatcherCls =
       py::classh<FeatureMatcher, PyFeatureMatcher>(m, "FeatureMatcher");
 
   PyFeatureMatcherCls
+      .def_static("is_supported",
+                  &FeatureMatcher::IsSupported,
+                  "type"_a,
+                  "Whether the given feature matcher type is supported in this "
+                  "build.")
       .def_static("create",
                   &PyFeatureMatcher::CreateOnDevice,
                   "options"_a = std::nullopt,

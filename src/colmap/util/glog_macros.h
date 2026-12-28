@@ -67,7 +67,7 @@
 #define COLMAP_PREDICT_BRANCH_NOT_TAKEN(x) x
 #endif
 
-#ifndef COLMAP_PREDICT_TRUE
+#ifndef COLMAP_PREDICT_FALSE
 #define COLMAP_PREDICT_FALSE(x) x
 #endif
 

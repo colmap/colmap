@@ -102,7 +102,7 @@ TEST(RunThreadWithOpenGLContext, RunsThreadBody) {
     bool ran = false;
 
    private:
-    void Run() { ran = true; }
+    void Run() override { ran = true; }
   };
 
   TestThread thread;

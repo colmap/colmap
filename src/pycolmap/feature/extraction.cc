@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "colmap/feature/extractor.h"
-#include "colmap/feature/sift.h"
-#ifdef COLMAP_ONNX_ENABLED
 #include "colmap/feature/aliked.h"
+#include "colmap/feature/extractor.h"
 #include "colmap/feature/loma.h"
-#endif
+#include "colmap/feature/sift.h"
 
 #include "pycolmap/helpers.h"
 #include "pycolmap/sensor/bitmap.h"
@@ -120,7 +118,6 @@ void BindFeatureExtraction(py::module& m) {
           .def("check", &SiftExtractionOptions::Check);
   MakeDataclass(PySiftExtractionOptions);
 
-#ifdef COLMAP_ONNX_ENABLED
   auto PyAlikedExtractionOptions =
       py::classh<AlikedExtractionOptions>(m, "AlikedExtractionOptions")
           .def(py::init<>())
@@ -183,7 +180,6 @@ void BindFeatureExtraction(py::module& m) {
               "Path to the ONNX model file for the LOMA_B128 descriptor.")
           .def("check", &LomaExtractionOptions::Check);
   MakeDataclass(PyLomaExtractionOptions);
-#endif
 
   auto PyFeatureExtractionOptions =
       py::classh<FeatureExtractionOptions>(m, "FeatureExtractionOptions")
@@ -207,20 +203,20 @@ void BindFeatureExtraction(py::module& m) {
                          "multi-GPU matching, you should separate multiple "
                          "GPU indices by comma, e.g., '0,1,2,3'.")
           .def_readwrite("sift", &FeatureExtractionOptions::sift)
-
+          .def_readwrite("aliked", &FeatureExtractionOptions::aliked)
+          .def_readwrite("loma", &FeatureExtractionOptions::loma)
           .def("requires_rgb", &FeatureExtractionOptions::RequiresRGB)
           .def("requires_opengl", &FeatureExtractionOptions::RequiresOpenGL)
           .def("eff_max_image_size", &FeatureExtractionOptions::EffMaxImageSize)
           .def("check", &FeatureExtractionOptions::Check);
-#ifdef COLMAP_ONNX_ENABLED
-  PyFeatureExtractionOptions.def_readwrite("aliked",
-                                           &FeatureExtractionOptions::aliked);
-  PyFeatureExtractionOptions.def_readwrite("loma",
-                                           &FeatureExtractionOptions::loma);
-#endif
   MakeDataclass(PyFeatureExtractionOptions);
 
   py::classh<FeatureExtractor, PyFeatureExtractor>(m, "FeatureExtractor")
+      .def_static("is_supported",
+                  &FeatureExtractor::IsSupported,
+                  "type"_a,
+                  "Whether the given feature extractor type is supported in "
+                  "this build.")
       .def_static("create",
                   &PyFeatureExtractor::CreateOnDevice,
                   "options"_a = std::nullopt,

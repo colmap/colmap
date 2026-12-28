@@ -31,8 +31,6 @@ COLMAP_ADD_LIBRARY(
         glog::glog
         ${COLMAP_BOOST_HEADER_LIBS}
         OpenImageIO::OpenImageIO
-    PRIVATE_LINK_LIBS
-        $<$<AND:$<CXX_COMPILER_ID:GNU>,$<VERSION_LESS:$<CXX_COMPILER_VERSION>,9.0>>:-lstdc++fs>
 )
 if(DOWNLOAD_ENABLED)
     target_link_libraries(colmap_util PRIVATE CURL::libcurl)

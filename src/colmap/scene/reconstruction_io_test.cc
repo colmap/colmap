@@ -74,19 +74,11 @@ struct ReaderWriterTextStringStream : public ReaderWriter {
     WritePoints3DText(reconstruction, points3D_stream_);
   }
 
-  virtual std::string RigsStr() const override { return rigs_stream_.str(); }
-  virtual std::string CamerasStr() const override {
-    return cameras_stream_.str();
-  }
-  virtual std::string FramesStr() const override {
-    return frames_stream_.str();
-  }
-  virtual std::string ImagesStr() const override {
-    return images_stream_.str();
-  }
-  virtual std::string Points3DStr() const override {
-    return points3D_stream_.str();
-  }
+  std::string RigsStr() const override { return rigs_stream_.str(); }
+  std::string CamerasStr() const override { return cameras_stream_.str(); }
+  std::string FramesStr() const override { return frames_stream_.str(); }
+  std::string ImagesStr() const override { return images_stream_.str(); }
+  std::string Points3DStr() const override { return points3D_stream_.str(); }
 
  private:
   std::stringstream rigs_stream_;
@@ -129,19 +121,11 @@ struct ReaderWriterBinaryStringStream : public ReaderWriter {
     WritePoints3DBinary(reconstruction, points3D_stream_);
   }
 
-  virtual std::string RigsStr() const override { return rigs_stream_.str(); }
-  virtual std::string CamerasStr() const override {
-    return cameras_stream_.str();
-  }
-  virtual std::string FramesStr() const override {
-    return frames_stream_.str();
-  }
-  virtual std::string ImagesStr() const override {
-    return images_stream_.str();
-  }
-  virtual std::string Points3DStr() const override {
-    return points3D_stream_.str();
-  }
+  std::string RigsStr() const override { return rigs_stream_.str(); }
+  std::string CamerasStr() const override { return cameras_stream_.str(); }
+  std::string FramesStr() const override { return frames_stream_.str(); }
+  std::string ImagesStr() const override { return images_stream_.str(); }
+  std::string Points3DStr() const override { return points3D_stream_.str(); }
 
  private:
   std::stringstream rigs_stream_;
@@ -168,19 +152,17 @@ struct ReaderWriterFileStream : public ReaderWriter {
         images_path_(test_dir_ / ("images." + ext)),
         points3D_path_(test_dir_ / ("points3D." + ext)) {}
 
-  virtual std::string RigsStr() const override {
-    return ReadFileAsString(rigs_path_);
-  }
-  virtual std::string CamerasStr() const override {
+  std::string RigsStr() const override { return ReadFileAsString(rigs_path_); }
+  std::string CamerasStr() const override {
     return ReadFileAsString(cameras_path_);
   }
-  virtual std::string FramesStr() const override {
+  std::string FramesStr() const override {
     return ReadFileAsString(frames_path_);
   }
-  virtual std::string ImagesStr() const override {
+  std::string ImagesStr() const override {
     return ReadFileAsString(images_path_);
   }
-  virtual std::string Points3DStr() const override {
+  std::string Points3DStr() const override {
     return ReadFileAsString(points3D_path_);
   }
 

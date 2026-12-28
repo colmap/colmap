@@ -14,7 +14,7 @@ After conversion, use the database with:
     colmap rotation_averager --database_path database.db --output_path output/
 
 Usage:
-    python legacy_rotation_averaging_io.py \
+    python convert_legacy_rotation_averaging_format.py \
         --relpose_path relative_poses.txt \
         --database_path database.db \
         [--gravity_path gravity_priors.txt]

@@ -58,7 +58,6 @@ endif()
 # there they have to be named one by one. COLMAP_BOOST_HEADER_LIBS below is what
 # the targets link against.
 set(COLMAP_BOOST_HEADER_COMPONENTS
-    algorithm
     container_hash
     heap
     preprocessor
@@ -70,9 +69,7 @@ set(COLMAP_BOOST_HEADER_COMPONENTS
 if(COLMAP_BOOST_FROM_SYSTEM)
     find_package(Boost ${COLMAP_FIND_TYPE} COMPONENTS
                  graph
-                 program_options
-                 OPTIONAL_COMPONENTS
-                 system)
+                 program_options)
     set(COLMAP_BOOST_HEADER_LIBS Boost::headers)
     if("${Boost_VERSION_STRING}" VERSION_LESS "${COLMAP_MIN_BOOST_VERSION}")
         message(FATAL_ERROR
@@ -138,11 +135,16 @@ elseif(FETCH_BOOST)
     set(COLMAP_BOOST_INSTALL_CMAKEDIR
         "${BOOST_INSTALL_CMAKEDIR}/Boost-${COLMAP_FETCH_BOOST_VERSION}")
     message(STATUS "Configuring Boost ${COLMAP_FETCH_BOOST_VERSION}...")
+    set(_boost_fetch_args "")
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.25")
+        set(_boost_fetch_args SYSTEM)
+    endif()
     FetchContent_Declare(Boost
         URL https://github.com/boostorg/boost/releases/download/boost-${COLMAP_FETCH_BOOST_VERSION}/boost-${COLMAP_FETCH_BOOST_VERSION}-cmake.tar.xz
         URL_HASH SHA256=9bed76128d4e46755dbe818487788c6fceb6f72b378f4daa49b7e1e600d9088d
-        SYSTEM
+        ${_boost_fetch_args}
     )
+    unset(_boost_fetch_args)
     FetchContent_MakeAvailable(Boost)
     set(CMAKE_INSTALL_INCLUDEDIR "${_colmap_install_includedir}")
     set(CMAKE_INSTALL_LIBDIR "${_colmap_install_libdir}")
@@ -192,15 +194,7 @@ endif()
 # with a "target already exists" error (see issue #3347). By finding Ceres first,
 # Ceres creates glog::glog itself, and our subsequent find_package(Glog) reuses
 # the existing target instead.
-find_package(Ceres ${COLMAP_FIND_TYPE})
-if(NOT TARGET Ceres::ceres)
-    # Older Ceres versions don't come with an imported interface target.
-    add_library(Ceres::ceres INTERFACE IMPORTED)
-    target_include_directories(
-        Ceres::ceres INTERFACE ${CERES_INCLUDE_DIRS})
-    target_link_libraries(
-        Ceres::ceres INTERFACE ${CERES_LIBRARIES})
-endif()
+find_package(Ceres 2.0 ${COLMAP_FIND_TYPE})
 
 find_package(Glog ${COLMAP_FIND_TYPE})
 if(DEFINED glog_VERSION_MAJOR)
@@ -349,46 +343,13 @@ endif()
 
 set(COLMAP_LINK_DIRS ${Boost_LIBRARY_DIRS})
 
-set(CUDA_MIN_VERSION "7.0")
 if(CUDA_ENABLED)
-    if(CMAKE_VERSION VERSION_LESS 3.17)
-        find_package(CUDA QUIET)
-        if(CUDA_FOUND)
-            message(STATUS "Found CUDA version ${CUDA_VERSION} installed in "
-                    "${CUDA_TOOLKIT_ROOT_DIR} via legacy CMake (<3.17) module. "
-                    "Using the legacy CMake module means that any installation of "
-                    "COLMAP will require that the CUDA libraries are "
-                    "available under LD_LIBRARY_PATH.")
-            message(STATUS "Found CUDA ")
-            message(STATUS "  Includes : ${CUDA_INCLUDE_DIRS}")
-            message(STATUS "  Libraries : ${CUDA_LIBRARIES}")
-
-            enable_language(CUDA)
-
-            macro(declare_imported_cuda_target module)
-                add_library(CUDA::${module} INTERFACE IMPORTED)
-                target_include_directories(
-                    CUDA::${module} INTERFACE ${CUDA_INCLUDE_DIRS})
-                target_link_libraries(
-                    CUDA::${module} INTERFACE ${CUDA_${module}_LIBRARY} ${ARGN})
-            endmacro()
-
-            declare_imported_cuda_target(cudart ${CUDA_LIBRARIES})
-            declare_imported_cuda_target(curand ${CUDA_LIBRARIES})
-
-            set(CUDAToolkit_VERSION "${CUDA_VERSION_STRING}")
-            set(CUDAToolkit_BIN_DIR "${CUDA_TOOLKIT_ROOT_DIR}/bin")
-        else()
-            message(STATUS "Disabling CUDA support (not found)")
-        endif()
+    find_package(CUDAToolkit QUIET)
+    if(CUDAToolkit_FOUND)
+        set(CUDA_FOUND ON)
+        enable_language(CUDA)
     else()
-        find_package(CUDAToolkit QUIET)
-        if(CUDAToolkit_FOUND)
-            set(CUDA_FOUND ON)
-            enable_language(CUDA)
-        else()
-            message(STATUS "Disabling CUDA support (not found)")
-        endif()
+        message(STATUS "Disabling CUDA support (not found)")
     endif()
 else()
     message(STATUS "Disabling CUDA support")
@@ -497,14 +458,18 @@ if(ONNX_ENABLED)
         set(_onnx_base_url
             "https://github.com/colmap/colmap/releases/download/deps-onnxruntime-v${ONNX_VERSION}")
         # ONNX Runtime ships separate GPU binaries per CUDA major version
-        # (gpu_cuda12 / gpu_cuda13). We consume the CUDA 12 build below, so CUDA
-        # >= 12 is required for the GPU execution provider.
+        # (gpu_cuda12 / gpu_cuda13). Select the matching build when CUDA >= 12.
         if(CUDA_ENABLED AND CUDA_FOUND AND CUDAToolkit_VERSION VERSION_LESS "12.0")
             message(WARNING
                 "ONNX Runtime ${ONNX_VERSION} GPU binary is built with CUDA >= 12, "
                 "but CUDA ${CUDAToolkit_VERSION} was detected. The ONNX Runtime CUDA "
                 "execution provider may fail at runtime, CPU execution will continue to work. "
                 "Consider upgrading CUDA to >= 12 or using a source-built onnxruntime.")
+        endif()
+
+        set(_onnx_use_cuda13 FALSE)
+        if(CUDA_ENABLED AND CUDA_FOUND AND CUDAToolkit_VERSION VERSION_GREATER_EQUAL "13.0")
+            set(_onnx_use_cuda13 TRUE)
         endif()
 
         if(IS_MACOS)
@@ -522,6 +487,9 @@ if(ONNX_ENABLED)
             if(IS_ARM64)
                 set(_onnx_archive "onnxruntime-linux-aarch64-${ONNX_VERSION}.tgz")
                 set(_onnx_sha256 "19eca8c4a541089421e29d8b4818a631c615ec484ca7a41591b32ddfe276bf58")
+            elseif(_onnx_use_cuda13)
+                set(_onnx_archive "onnxruntime-linux-x64-gpu_cuda13-${ONNX_VERSION}.tgz")
+                set(_onnx_sha256 "335f58026f622ef733e5b13ca5d023e84678194efe44f6e79d60327584d69aa6")
             elseif(CUDA_ENABLED)
                 set(_onnx_archive "onnxruntime-linux-x64-gpu_cuda12-${ONNX_VERSION}.tgz")
                 set(_onnx_sha256 "f87f984fa2d10052b9933fbd37ca465836167a6e4452d219e24e44def720324f")
@@ -530,7 +498,10 @@ if(ONNX_ENABLED)
                 set(_onnx_sha256 "b7fa2a77d6781ebc9aca9efd90fd8efe7729fbefd3f484a9ba9a09f22ac4cc38")
             endif()
         elseif(IS_WINDOWS)
-            if(CUDA_ENABLED)
+            if(_onnx_use_cuda13)
+                set(_onnx_archive "onnxruntime-win-x64-gpu_cuda13-${ONNX_VERSION}.zip")
+                set(_onnx_sha256 "56ea6384c60660b53462d57489ffd71f6ae4564cca09e6108e21a9ac9bc0a095")
+            elseif(CUDA_ENABLED)
                 set(_onnx_archive "onnxruntime-win-x64-gpu_cuda12-${ONNX_VERSION}.zip")
                 set(_onnx_sha256 "1a0fd941cb36410eb2dd33afd2132012b16aeb912890430de53bdf533e44f47d")
             else()
