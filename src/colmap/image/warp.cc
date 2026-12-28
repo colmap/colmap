@@ -172,6 +172,21 @@ void WarpBetweenCamerasImpl(const WarpImageOptions& options,
                                                         : source_camera.height),
                          source_image.IsRGB());
 
+  // An identity warp must preserve the last row and column, where bilinear
+  // interpolation would require neighbors outside the image.
+  const auto is_pinhole = [](const Camera& camera) {
+    return camera.model_id == CameraModelId::kSimplePinhole ||
+           camera.model_id == CameraModelId::kPinhole;
+  };
+  if (H == nullptr && source_camera.width == target_camera.width &&
+      source_camera.height == target_camera.height &&
+      is_pinhole(source_camera) && is_pinhole(target_camera) &&
+      source_camera.CalibrationMatrix() == target_camera.CalibrationMatrix()) {
+    THROW_CHECK_EQ(source_image.NumBytes(), target_image->NumBytes());
+    target_image->RowMajorData() = source_image.RowMajorData();
+    return;
+  }
+
   const int width = target_image->Width();
   const int height = target_image->Height();
   std::vector<Eigen::Vector2d> img_points(width);

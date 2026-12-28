@@ -80,21 +80,19 @@ void CheckBitmapsTransposed(const Bitmap& bitmap1, const Bitmap& bitmap2) {
 }  // namespace
 
 TEST(Warp, IdenticalCameras) {
-  const Camera camera =
-      Camera::CreateFromModelId(1, CameraModelId::kPinhole, 1, 100, 100);
-  const Bitmap source_image_gray = GenerateRandomBitmap(100, 100, false);
-  Bitmap target_image_gray;
-  WarpImageBetweenCameras(WarpImageOptions(),
-                          camera,
-                          camera,
-                          source_image_gray,
-                          &target_image_gray);
-  CheckBitmapsEqual(source_image_gray, target_image_gray);
-  const Bitmap source_image_rgb = GenerateRandomBitmap(100, 100, true);
-  Bitmap target_image_rgb;
-  WarpImageBetweenCameras(
-      WarpImageOptions(), camera, camera, source_image_rgb, &target_image_rgb);
-  CheckBitmapsEqual(source_image_rgb, target_image_rgb);
+  const Camera target =
+      Camera::CreateFromModelId(1, CameraModelId::kPinhole, 4, 4, 3);
+  for (const auto model :
+       {CameraModelId::kSimplePinhole, CameraModelId::kPinhole}) {
+    const Camera source = Camera::CreateFromModelId(1, model, 4, 4, 3);
+    for (const bool as_rgb : {false, true}) {
+      const Bitmap image = GenerateRandomBitmap(4, 3, as_rgb);
+      Bitmap warped;
+      WarpImageBetweenCameras(
+          WarpImageOptions(), source, target, image, &warped);
+      CheckBitmapsExactlyEqual(image, warped);
+    }
+  }
 }
 
 TEST(Warp, DirectWarpMinScale) {
