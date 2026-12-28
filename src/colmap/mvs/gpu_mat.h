@@ -8,7 +8,9 @@
 #include "colmap/util/logging.h"
 #include "colmap/util/string.h"
 
+#include <algorithm>
 #include <fstream>
+#include <utility>
 
 #if defined(__CUDACC__) || defined(__HIPCC__)
 #include "colmap/mvs/cuda_flip.h"
@@ -123,6 +125,9 @@ class GpuMat {
   // Rotate array in counter-clockwise direction.
   void Rotate(GpuMat<T>* output);
 
+  // Swap width and height without reallocating. The contents become undefined.
+  void SwapDimensions();
+
   void Read(const std::filesystem::path& path);
   void Write(const std::filesystem::path& path);
   void Write(const std::filesystem::path& path, const size_t slice);
@@ -133,11 +138,16 @@ class GpuMat {
   const static size_t kBlockDimX = 32;
   const static size_t kBlockDimY = 16;
 
+  // Rows start at multiples of this number of bytes.
+  const static size_t kPitchAlignment = 512;
+
+  static size_t ComputePitch(size_t width);
+
   T* array_ptr_;
 
   size_t pitch_;
-  const size_t width_;
-  const size_t height_;
+  size_t width_;
+  size_t height_;
   const size_t depth_;
 
   dim3 blockSize_;
@@ -156,13 +166,28 @@ class GpuMat {
 template <typename T>
 GpuMat<T>::GpuMat(const size_t width, const size_t height, const size_t depth)
     : array_ptr_(nullptr),
-      pitch_(0),
+      pitch_(ComputePitch(width)),
       width_(width),
       height_(height),
       depth_(depth) {
-  CUDA_SAFE_CALL(cudaMallocPitch(
-      (void**)&array_ptr_, &pitch_, width_ * sizeof(T), height_ * depth_));
+  // Large enough for both orientations, see SwapDimensions().
+  const size_t num_slice_bytes =
+      std::max(ComputePitch(width_) * height_, ComputePitch(height_) * width_);
+  CUDA_SAFE_CALL(cudaMalloc((void**)&array_ptr_, num_slice_bytes * depth_));
 
+  ComputeCudaConfig();
+}
+
+template <typename T>
+size_t GpuMat<T>::ComputePitch(const size_t width) {
+  return (width * sizeof(T) + kPitchAlignment - 1) / kPitchAlignment *
+         kPitchAlignment;
+}
+
+template <typename T>
+void GpuMat<T>::SwapDimensions() {
+  std::swap(width_, height_);
+  pitch_ = ComputePitch(width_);
   ComputeCudaConfig();
 }
 

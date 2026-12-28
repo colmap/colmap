@@ -65,8 +65,9 @@ class PatchMatchCuda {
   // calls to `rotate` mod 4.
   int rotation_in_half_pi_;
 
-  // Reference and source image input data.
-  std::unique_ptr<CudaArrayLayeredTexture<uint8_t>> ref_image_texture_;
+  // Reference and source image input data. The reference image has one texture
+  // for each value of rotation_in_half_pi_.
+  std::unique_ptr<CudaArrayLayeredTexture<uint8_t>> ref_image_texture_[4];
   std::unique_ptr<CudaArrayLayeredTexture<uint8_t>> src_images_texture_;
   std::unique_ptr<CudaArrayLayeredTexture<float>> src_depth_maps_texture_;
 
@@ -100,6 +101,12 @@ class PatchMatchCuda {
   std::unique_ptr<GpuMat<float>> cost_map_;
   std::unique_ptr<GpuMatPRNG> rand_state_map_;
   std::unique_ptr<GpuMat<uint8_t>> consistency_mask_;
+
+  // Targets of the next rotation, swapped with the maps above by Rotate().
+  std::unique_ptr<GpuMatRefImage> rotated_ref_image_;
+  std::unique_ptr<GpuMat<float>> rotated_depth_map_;
+  std::unique_ptr<GpuMat<float>> rotated_normal_map_;
+  std::unique_ptr<GpuMatPRNG> rotated_rand_state_map_;
 
   // Shared memory is too small to hold local state for each thread,
   // so this is workspace memory in global memory.

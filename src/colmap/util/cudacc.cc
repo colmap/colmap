@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
+// The kernels are compiled with one default stream per host thread. Without
+// this, the timer and synchronization below would use the default stream that
+// all threads share and wait for the work of all of them.
+#define CUDA_API_PER_THREAD_DEFAULT_STREAM
+
 #include "colmap/util/cudacc.h"
 
 #include "colmap/util/logging.h"
@@ -72,7 +77,7 @@ void CudaCheck(const char* file, const int line) {
 }
 
 void CudaSyncAndCheck(const char* file, const int line) {
-  // Synchronizes the default stream which is a nullptr.
+  // Synchronizes the default stream of this host thread, which is a nullptr.
   const cudaError_t error = cudaStreamSynchronize(nullptr);
   if (cudaSuccess != error) {
     LOG(FATAL_THROW)
