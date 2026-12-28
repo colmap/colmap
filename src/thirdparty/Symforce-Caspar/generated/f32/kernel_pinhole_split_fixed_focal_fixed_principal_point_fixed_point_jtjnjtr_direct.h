@@ -7,9 +7,8 @@
 namespace caspar {
 
 void PinholeSplitFixedFocalFixedPrincipalPointFixedPointJtjnjtrDirect(
-    float *pose_njtr, unsigned int pose_njtr_num_alloc,
-    SharedIndex *pose_njtr_indices, float *pose_jac,
-    unsigned int pose_jac_num_alloc, float *const out_pose_njtr,
+    float* pose_njtr, unsigned int pose_njtr_num_alloc, SharedIndex* pose_njtr_indices,
+    float* pose_jac, unsigned int pose_jac_num_alloc, float* const out_pose_njtr,
     unsigned int out_pose_njtr_num_alloc, size_t problem_size);
 
-} // namespace caspar
+}  // namespace caspar

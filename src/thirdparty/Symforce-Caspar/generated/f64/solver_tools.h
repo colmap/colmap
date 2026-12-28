@@ -5,7 +5,25 @@
 
 #pragma once
 
+#include <stdexcept>
+#include <string>
+
+#include <cuda_runtime.h>
+
 namespace caspar {
+
+inline void CheckCudaError(const cudaError_t err, const char* expr, const char* file,
+                           const int line) {
+  if (err != cudaSuccess) {
+    // Clear the thread-local error state so recoverable errors (e.g. OOM) don't poison later calls.
+    (void)cudaGetLastError();
+    throw std::runtime_error(std::string("Caspar CUDA error in ") + expr + " at " + file + ":" +
+                             std::to_string(line) + ": " + cudaGetErrorName(err) + " (" +
+                             cudaGetErrorString(err) + ")");
+  }
+}
+
+#define CASPAR_CUDA_CHECK(expr) ::caspar::CheckCudaError((expr), #expr, __FILE__, __LINE__)
 
 template <typename T>
 void Zero(T* start, T* end);

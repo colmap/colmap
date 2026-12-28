@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "colmap/util/logging.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -65,7 +67,7 @@ class Bitmap {
   // Scan line size in bytes, also known as stride.
   inline int Pitch() const;
 
-  // Check whether the image is empty (i.e., width/height=0).
+  // Check whether the image has no pixel data (i.e., NumBytes() == 0).
   inline bool IsEmpty() const;
 
   // Check whether image is grey- or colorscale.
@@ -90,10 +92,29 @@ class Bitmap {
       double x, double y) const;
   inline std::optional<BitmapColor<float>> InterpolateBilinear(double x,
                                                                double y) const;
+  // Interpolate grayscale intensity and optional spatial derivatives
+  // (dI/dx, dI/dy) in double precision for a single-channel bitmap.
+  // Throws if the bitmap is not grayscale; returns std::nullopt if (x, y) lies
+  // outside [0, width - 1) x [0, height - 1).
+  inline std::optional<double> InterpolateBilinearGrey(
+      double x, double y, double* dx = nullptr, double* dy = nullptr) const;
+
+  // Structured EXIF camera identity tags, each independently optional.
+  // Focal lengths are only populated when finite and strictly positive.
+  struct ExifCameraInfo {
+    std::optional<std::string> make;
+    std::optional<std::string> model;
+    std::optional<float> focal_length_in_35mm;
+    std::optional<float> focal_length;
+
+    bool operator==(const ExifCameraInfo& other) const;
+    bool operator!=(const ExifCameraInfo& other) const;
+  };
 
   // Extract EXIF information from bitmap. Returns std::nullopt if no EXIF
   // information is embedded in the bitmap.
   std::optional<int> ExifOrientation() const;
+  ExifCameraInfo GetExifCameraInfo() const;
   std::optional<std::string> ExifCameraModel() const;
   std::optional<double> ExifFocalLength() const;
   std::optional<double> ExifLatitude() const;
@@ -102,13 +123,22 @@ class Bitmap {
 
   // Read bitmap at given path and convert to grey- or colorscale. Defaults to
   // keeping the original colorspace (potentially non-linear) for image
-  // processing.
+  // processing. Failures return false and leave the bitmap unchanged.
+  // Linearization assumes sRGB when the source colorspace is unspecified.
+  // An unsupported conversion throws.
   bool Read(const std::filesystem::path& path,
             bool as_rgb = true,
             bool linearize_colorspace = false);
 
-  // Write bitmap to file at given path. Defaults to converting to sRGB
-  // colorspace for file storage.
+  // Read only image dimensions and metadata (e.g., EXIF) from the file header
+  // without decoding pixel data. On success, the pixel buffer is cleared
+  // (IsEmpty() is true) while Width(), Height(), and metadata accessors remain
+  // populated. Failures return false and leave the bitmap unchanged.
+  bool ReadMetaData(const std::filesystem::path& path);
+
+  // Write bitmap to file at given path. By default, linearized pixels are
+  // converted back to the source colorspace. Disabling it writes linearized
+  // pixels with linear colorspace metadata.
   bool Write(const std::filesystem::path& path,
              bool delinearize_colorspace = true) const;
 
@@ -166,6 +196,11 @@ class Bitmap {
   // Replace the image dimensions and pixel data, updating the metadata
   // accordingly. The channel count is preserved.
   void SetImageData(int width, int height, std::vector<uint8_t>&& data);
+
+  // Returns true if (x, y) is finite and inside [0, width_ - 1) x
+  // [0, height_ - 1) so that the 2x2 neighborhood for bilinear interpolation
+  // lies within bounds.
+  inline bool IsValidBilinearCoord(double x, double y) const;
 
   int width_;
   int height_;
@@ -315,59 +350,84 @@ std::optional<BitmapColor<uint8_t>> Bitmap::InterpolateNearestNeighbor(
   return GetPixel(xx, yy);
 }
 
-std::optional<BitmapColor<float>> Bitmap::InterpolateBilinear(
-    const double x, const double y) const {
-  const int x0 = static_cast<int>(std::floor(x));
-  const int x1 = x0 + 1;
-  const int y0 = static_cast<int>(std::floor(y));
-  const int y1 = y0 + 1;
+bool Bitmap::IsValidBilinearCoord(const double x, const double y) const {
+  return x >= 0.0 && x < static_cast<double>(width_ - 1) && y >= 0.0 &&
+         y < static_cast<double>(height_ - 1);
+}
 
-  if (x0 < 0 || x1 >= width_ || y0 < 0 || y1 >= height_) {
+std::optional<double> Bitmap::InterpolateBilinearGrey(const double x,
+                                                      const double y,
+                                                      double* dx,
+                                                      double* dy) const {
+  THROW_CHECK(IsGrey());
+  if (!IsValidBilinearCoord(x, y)) {
     return std::nullopt;
   }
 
+  const int x0 = static_cast<int>(x);
+  const int y0 = static_cast<int>(y);
+  const double fx = x - static_cast<double>(x0);
+  const double fy = y - static_cast<double>(y0);
+
+  const uint8_t* line0 = &data_[static_cast<size_t>(y0) * width_ + x0];
+  const uint8_t* line1 = line0 + width_;
+  const double i00 = static_cast<double>(line0[0]);
+  const double i01 = static_cast<double>(line0[1]);
+  const double i10 = static_cast<double>(line1[0]);
+  const double i11 = static_cast<double>(line1[1]);
+
+  const double v0 = i00 + fx * (i01 - i00);
+  const double v1 = i10 + fx * (i11 - i10);
+
+  if (dx != nullptr) {
+    *dx = (1.0 - fy) * (i01 - i00) + fy * (i11 - i10);
+  }
+  if (dy != nullptr) {
+    *dy = v1 - v0;
+  }
+  return v0 + fy * (v1 - v0);
+}
+
+std::optional<BitmapColor<float>> Bitmap::InterpolateBilinear(
+    const double x, const double y) const {
+  if (IsGrey()) {
+    if (const std::optional<double> val = InterpolateBilinearGrey(x, y)) {
+      return BitmapColor<float>(static_cast<float>(*val));
+    }
+    return std::nullopt;
+  }
+
+  if (!IsValidBilinearCoord(x, y)) {
+    return std::nullopt;
+  }
+  THROW_CHECK(IsRGB());
+
+  const int x0 = static_cast<int>(x);
+  const int y0 = static_cast<int>(y);
   const double dx = x - x0;
   const double dy = y - y0;
   const double dx_1 = 1 - dx;
   const double dy_1 = 1 - dy;
 
-  const int pitch = width_ * channels_;
-  const uint8_t* line0 = &data_[y0 * pitch];
-  const uint8_t* line1 = &data_[y1 * pitch];
+  const size_t pitch = static_cast<size_t>(width_) * channels_;
+  const uint8_t* line0 = &data_[static_cast<size_t>(y0) * pitch];
+  const uint8_t* line1 = line0 + pitch;
+  const uint8_t* p00 = &line0[3 * static_cast<size_t>(x0)];
+  const uint8_t* p01 = p00 + 3;
+  const uint8_t* p10 = &line1[3 * static_cast<size_t>(x0)];
+  const uint8_t* p11 = p10 + 3;
 
-  if (IsGrey()) {
-    // Top row, column-wise linear interpolation.
-    const double v0 = dx_1 * line0[x0] + dx * line0[x1];
+  const double v0_r = dx_1 * p00[0] + dx * p01[0];
+  const double v0_g = dx_1 * p00[1] + dx * p01[1];
+  const double v0_b = dx_1 * p00[2] + dx * p01[2];
 
-    // Bottom row, column-wise linear interpolation.
-    const double v1 = dx_1 * line1[x0] + dx * line1[x1];
+  const double v1_r = dx_1 * p10[0] + dx * p11[0];
+  const double v1_g = dx_1 * p10[1] + dx * p11[1];
+  const double v1_b = dx_1 * p10[2] + dx * p11[2];
 
-    // Row-wise linear interpolation.
-    const float r = dy_1 * v0 + dy * v1;
-    return BitmapColor<float>(r, r, r);
-  } else if (IsRGB()) {
-    const uint8_t* p00 = &line0[3 * x0];
-    const uint8_t* p01 = &line0[3 * x1];
-    const uint8_t* p10 = &line1[3 * x0];
-    const uint8_t* p11 = &line1[3 * x1];
-
-    // Top row, column-wise linear interpolation.
-    const double v0_r = dx_1 * p00[0] + dx * p01[0];
-    const double v0_g = dx_1 * p00[1] + dx * p01[1];
-    const double v0_b = dx_1 * p00[2] + dx * p01[2];
-
-    // Bottom row, column-wise linear interpolation.
-    const double v1_r = dx_1 * p10[0] + dx * p11[0];
-    const double v1_g = dx_1 * p10[1] + dx * p11[1];
-    const double v1_b = dx_1 * p10[2] + dx * p11[2];
-
-    // Row-wise linear interpolation.
-    return BitmapColor<float>(dy_1 * v0_r + dy * v1_r,
-                              dy_1 * v0_g + dy * v1_g,
-                              dy_1 * v0_b + dy * v1_b);
-  }
-
-  return std::nullopt;
+  return BitmapColor<float>(dy_1 * v0_r + dy * v1_r,
+                            dy_1 * v0_g + dy * v1_g,
+                            dy_1 * v0_b + dy * v1_b);
 }
 
 }  // namespace colmap

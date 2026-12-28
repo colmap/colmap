@@ -30,12 +30,13 @@ Eigen::Matrix<T, 3, 3> EssentialMatrixFromPoseParams(
 // points on the image plane, taken as 2D because the error is not invariant to
 // the scale of the homogeneous representative, so only (x, y, 1) is correct
 // here. For rays use TangentSampsonError. Returns 0 when the denominator
-// vanishes.
-template <typename T>
+// vanishes. Accepts plain-scalar points when T is a Jet.
+template <typename T, typename Derived1, typename Derived2>
 T SampsonError(const Eigen::Matrix<T, 3, 3>& E,
-               const Eigen::Matrix<T, 2, 1>& point1,
-               const Eigen::Matrix<T, 2, 1>& point2) {
-  const Eigen::Matrix<T, 3, 1> point2_homogeneous = point2.homogeneous();
+               const Eigen::MatrixBase<Derived1>& point1,
+               const Eigen::MatrixBase<Derived2>& point2) {
+  const Eigen::Matrix<typename Derived2::Scalar, 3, 1> point2_homogeneous =
+      point2.homogeneous();
   const Eigen::Matrix<T, 3, 1> epipolar_line1 = E * point1.homogeneous();
   const T num = point2_homogeneous.dot(epipolar_line1);
   const Eigen::Matrix<T, 4, 1> denom(point2_homogeneous.dot(E.col(0)),
@@ -51,13 +52,20 @@ T SampsonError(const Eigen::Matrix<T, 3, 3>& E,
 
 // Signed tangent Sampson error of one correspondence under E, in pixels, using
 // the unprojection Jacobians J_ray1 = d(ray1)/d(pixel1) and J_ray2. Returns 0
-// when the denominator vanishes. See ComputeSquaredTangentSampsonError.
-template <typename T>
+// when the denominator vanishes. See ComputeSquaredTangentSampsonError. Accepts
+// plain-scalar rays and Jacobians when T is a Jet.
+template <typename T,
+          typename Ray1Derived,
+          typename Jac1Derived,
+          typename Ray2Derived,
+          typename Jac2Derived>
 T TangentSampsonError(const Eigen::Matrix<T, 3, 3>& E,
-                      const Eigen::Matrix<T, 3, 1>& cam_ray1,
-                      const Eigen::Matrix<T, 3, 2>& J_ray1,
-                      const Eigen::Matrix<T, 3, 1>& cam_ray2,
-                      const Eigen::Matrix<T, 3, 2>& J_ray2) {
+                      const Eigen::MatrixBase<Ray1Derived>& cam_ray1,
+                      const Eigen::MatrixBase<Jac1Derived>& J_ray1,
+                      const Eigen::MatrixBase<Ray2Derived>& cam_ray2,
+                      const Eigen::MatrixBase<Jac2Derived>& J_ray2) {
+  EIGEN_STATIC_ASSERT_MATRIX_SPECIFIC_SIZE(Jac1Derived, 3, 2);
+  EIGEN_STATIC_ASSERT_MATRIX_SPECIFIC_SIZE(Jac2Derived, 3, 2);
   const Eigen::Matrix<T, 3, 1> Eray1 = E * cam_ray1;
   const Eigen::Matrix<T, 3, 1> Etray2 = E.transpose() * cam_ray2;
   const T num = cam_ray2.dot(Eray1);
@@ -117,7 +125,7 @@ class SampsonErrorCostFunctor
   bool operator()(const T* const cam2_from_cam1, T* residuals) const {
     const Eigen::Matrix<T, 3, 3> E =
         EssentialMatrixFromPoseParams(cam2_from_cam1);
-    residuals[0] = SampsonError<T>(E, point1_.cast<T>(), point2_.cast<T>());
+    residuals[0] = SampsonError<T>(E, point1_, point2_);
     return true;
   }
 
@@ -142,12 +150,11 @@ class TangentSampsonErrorCostFunctor
   bool operator()(const T* const cam2_from_cam1, T* residuals) const {
     const Eigen::Matrix<T, 3, 3> E =
         EssentialMatrixFromPoseParams(cam2_from_cam1);
-    residuals[0] =
-        TangentSampsonError<T>(E,
-                               cam_ray1_with_jac_.ray.cast<T>(),
-                               cam_ray1_with_jac_.jacobian.cast<T>(),
-                               cam_ray2_with_jac_.ray.cast<T>(),
-                               cam_ray2_with_jac_.jacobian.cast<T>());
+    residuals[0] = TangentSampsonError<T>(E,
+                                          cam_ray1_with_jac_.ray,
+                                          cam_ray1_with_jac_.jacobian,
+                                          cam_ray2_with_jac_.ray,
+                                          cam_ray2_with_jac_.jacobian);
     return true;
   }
 

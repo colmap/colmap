@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
+import gc
+import weakref
+from collections.abc import Callable
+
 import numpy as np
+import pytest
 
 import pycolmap
 
@@ -95,3 +100,36 @@ def test_image_map_insert_and_access() -> None:
     image_map[1] = image
     assert len(image_map) == 1
     assert image_map[1].name == "test.jpg"
+
+
+@pytest.mark.parametrize(
+    "get_view",
+    [
+        lambda r: r.image(1).camera,
+        lambda r: r.image(1).frame,
+        lambda r: r.frame(1).rig,
+    ],
+    ids=["image.camera", "image.frame", "frame.rig"],
+)
+def test_scene_pointer_property_keeps_reconstruction_alive(
+    simple_camera: pycolmap.Camera,
+    get_view: Callable[[pycolmap.Reconstruction], object],
+) -> None:
+    reconstruction = pycolmap.Reconstruction()
+    reconstruction.add_camera_with_trivial_rig(simple_camera)
+    reconstruction.add_image_with_trivial_frame(
+        pycolmap.Image(name="image.jpg", image_id=1, camera_id=1)
+    )
+    view = get_view(reconstruction)
+    reconstruction_ref = weakref.ref(reconstruction)
+    del reconstruction
+    gc.collect()
+    assert reconstruction_ref() is not None
+    del view
+    gc.collect()
+    assert reconstruction_ref() is None
+
+
+def test_unset_image_pointer_properties() -> None:
+    assert pycolmap.Image().camera is None
+    assert pycolmap.Image().frame is None

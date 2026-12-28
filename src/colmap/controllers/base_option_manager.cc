@@ -147,8 +147,10 @@ void BaseOptionManager::ResetImpl(bool reset_logging) {
   options_double_.clear();
   options_string_.clear();
   options_path_.clear();
+  enum_options_.clear();
 
   added_option_groups_.clear();
+  option_sources_.clear();
 }
 
 void BaseOptionManager::ResetOptionsImpl(const bool reset_paths) {
@@ -178,6 +180,21 @@ bool BaseOptionManager::Check() {
 
 void BaseOptionManager::PostParse() {
   // Default implementation does nothing. Subclasses can override.
+}
+
+BaseOptionManager::OptionSource BaseOptionManager::GetOptionSource(
+    const std::string& name) const {
+  const auto it = option_sources_.find(name);
+  return it != option_sources_.end() ? it->second : OptionSource::DEFAULT;
+}
+
+void BaseOptionManager::RecordOptionSources(const config::variables_map& vmap,
+                                            OptionSource source) {
+  for (const auto& [key, val] : vmap) {
+    if (!val.defaulted()) {
+      option_sources_.try_emplace(key, source);
+    }
+  }
 }
 
 void BaseOptionManager::ApplyEnumConversions() {
@@ -237,6 +254,7 @@ void BaseOptionManager::AddAllOptions() {
 
 bool BaseOptionManager::Parse(const int argc, char** argv) {
   config::variables_map vmap;
+  option_sources_.clear();
 
   try {
     config::store(config::parse_command_line(argc, argv, *desc_), vmap);
@@ -247,10 +265,13 @@ bool BaseOptionManager::Parse(const int argc, char** argv) {
       exit(EXIT_SUCCESS);
     }
 
+    RecordOptionSources(vmap, OptionSource::COMMAND_LINE);
+
     if (vmap.count("project_path")) {
       *project_path = vmap["project_path"].as<std::string>();
       ParseConfigFile(
           *project_path, *desc_, /*allow_unregistered=*/true, &vmap);
+      RecordOptionSources(vmap, OptionSource::CONFIG_FILE);
     }
 
     vmap.notify();
@@ -276,9 +297,11 @@ bool BaseOptionManager::Parse(const int argc, char** argv) {
 bool BaseOptionManager::Read(const std::filesystem::path& path,
                              bool allow_unregistered) {
   config::variables_map vmap;
+  option_sources_.clear();
 
   try {
     ParseConfigFile(path, *desc_, allow_unregistered, &vmap);
+    RecordOptionSources(vmap, OptionSource::CONFIG_FILE);
     vmap.notify();
     ApplyEnumConversions();
   } catch (const std::exception& e) {
@@ -301,6 +324,10 @@ bool BaseOptionManager::ReRead(const std::filesystem::path& path,
 }
 
 void BaseOptionManager::Write(const std::filesystem::path& path) const {
+  for (const auto& info : enum_options_) {
+    info->sync();
+  }
+
   boost::property_tree::ptree pt;
 
   // First, put all options without a section and then those with a section.

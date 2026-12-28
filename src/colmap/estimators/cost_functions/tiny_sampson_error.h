@@ -158,8 +158,7 @@ class TinyFocalSampsonErrorCostFunctor {
     F.template block<2, 1>(0, 2) *= inv_f;
     F.template block<1, 2>(2, 0) *= inv_f;
     for (size_t i = 0; i < points1_.size(); ++i) {
-      residuals[i] =
-          SampsonError<T>(F, points1_[i].cast<T>(), points2_[i].cast<T>());
+      residuals[i] = SampsonError<T>(F, points1_[i], points2_[i]);
     }
     return true;
   }
@@ -239,16 +238,13 @@ class TinyOneSidedFocalTangentSampsonErrorCostFunctor {
     Eigen::Matrix<T, 3, 3> M = EssentialMatrixFromPoseParams(params);
     M.template leftCols<2>() *= ceres::exp(-params[7]);
     // Measurement Jacobian d(x, y, 1) / d(x, y) of the uncalibrated view.
-    Eigen::Matrix<T, 3, 2> J1 = Eigen::Matrix<T, 3, 2>::Zero();
-    J1(0, 0) = T(1);
-    J1(1, 1) = T(1);
+    const Eigen::Matrix3x2d J1 = Eigen::Matrix3x2d::Identity();
     for (size_t i = 0; i < img_points1_.size(); ++i) {
-      residuals[i] =
-          TangentSampsonError<T>(M,
-                                 img_points1_[i].cast<T>().homogeneous(),
-                                 J1,
-                                 cam_rays2_with_jac_[i].ray.cast<T>(),
-                                 cam_rays2_with_jac_[i].jacobian.cast<T>());
+      residuals[i] = TangentSampsonError<T>(M,
+                                            img_points1_[i].homogeneous(),
+                                            J1,
+                                            cam_rays2_with_jac_[i].ray,
+                                            cam_rays2_with_jac_[i].jacobian);
     }
     return true;
   }

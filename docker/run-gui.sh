@@ -59,12 +59,12 @@ DOCKER_ARGS=(
 # --- GPU Detection and Configuration ---
 echo "Testing for GPU acceleration..."
 # A successful `nvidia-smi` call is the most reliable test.
-if docker run --rm --runtime=nvidia "${COLMAP_IMAGE}" nvidia-smi >/dev/null 2>&1; then
-    echo "✅ GPU detected. Using --runtime=nvidia and mapping all graphics devices."
-    # Use the nvidia runtime AND also pass through the host's render devices.
-    # This can solve driver conflicts on hybrid graphics systems.
+if docker run --rm --gpus all "${COLMAP_IMAGE}" nvidia-smi >/dev/null 2>&1; then
+    echo "✅ GPU detected. Using --gpus all and mapping all graphics devices."
+    # Pass through NVIDIA GPUs and the host's render devices, which avoids
+    # driver conflicts on hybrid graphics systems.
     DOCKER_ARGS+=(
-        --runtime=nvidia
+        --gpus all
         -e NVIDIA_DRIVER_CAPABILITIES=all
     )
     if [ -d /dev/dri ]; then
@@ -88,4 +88,3 @@ echo "Launching GUI..."
 # "${@:2}" accepts extra arguments for the COLMAP GUI.
 docker run "${DOCKER_ARGS[@]}" "${COLMAP_IMAGE}" colmap gui "${@:2}"
 
-# The `trap` will automatically call the `cleanup` function here,

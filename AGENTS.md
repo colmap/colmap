@@ -39,7 +39,9 @@ COLMAP is a general-purpose Structure-from-Motion (SfM) and Multi-View Stereo (M
 | math/ | Random, polynomials, graph algorithms (cuts, union-find, spanning trees) |
 | geometry/ | Rigid3d, Sim3d, essential/homography matrices, triangulation, GPS |
 | sensor/ | Camera distortion models, Bitmap (image I/O), Rig, sensor specs DB |
-| feature/ | SIFT (CPU/GPU), ALIKED (ONNX), LightGlue, descriptor indexing (FAISS) |
+| feature/ | SIFT (CPU/GPU), ALIKED, LoMa, LightGlue, FlexGlue (ONNX), descriptor indexing (FAISS) |
+| calibration/ | Learned single-view camera calibration (AnyCalib via ONNX) and ray fitting |
+| inertial/ | IMU preintegration and visual-inertial Ceres cost functions |
 | optim/ | RANSAC, LO-RANSAC, SPRT, samplers, support measurers |
 | scene/ | Camera, Image, Frame, Point2D/3D, Track, Reconstruction, Database (SQLite), CorrespondenceGraph |
 | estimators/ | Bundle adjustment (Ceres), absolute/relative pose, two-view geometry, triangulation, alignment |
@@ -214,8 +216,10 @@ scripts/format/python.sh
 
 | Library | Role | Gate |
 |---------|------|------|
-| CUDA | GPU PatchMatch, SiftGPU, Ceres GPU BA | CUDA_ENABLED |
-| ONNX Runtime | ALIKED, LightGlue neural features | ONNX_ENABLED |
+| CUDA | GPU PatchMatch, SiftGPU, Ceres/Caspar GPU BA | CUDA_ENABLED |
+| HIP / ROCm | AMD GPU PatchMatch and SiftGPU | HIP_ENABLED |
+| Caspar | Experimental GPU-accelerated bundle adjustment (requires CUDA) | CASPAR_ENABLED |
+| ONNX Runtime | ALIKED, LoMa, LightGlue, FlexGlue, AnyCalib neural models | ONNX_ENABLED |
 | Qt5/6 | GUI | GUI_ENABLED |
 | OpenGL/GLEW | 3D visualization, SiftGPU | OPENGL_ENABLED |
 | CGAL | Delaunay meshing | CGAL_ENABLED |

@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+#pragma once
+
+#ifndef CASPAR_ENABLED
+@CASPAR_CONFIG_ENABLED_DEFINE@
+#endif
+#ifndef CASPAR_USE_DOUBLE
+@CASPAR_CONFIG_USE_DOUBLE_DEFINE@
+#endif

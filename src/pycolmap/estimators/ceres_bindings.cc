@@ -216,9 +216,6 @@ void BindCeresSolver(py::module& m) {
           [](Options& self, int n_threads) {
             int effective_n_threads = colmap::GetEffectiveNumThreads(n_threads);
             self.num_threads = effective_n_threads;
-#if CERES_VERSION_MAJOR < 2
-            self.num_linear_solver_threads = effective_n_threads;
-#endif  // CERES_VERSION_MAJOR
           })
       .def_readwrite("initial_trust_region_radius",
                      &Options::initial_trust_region_radius)
@@ -335,12 +332,6 @@ void BindCeresSolver(py::module& m) {
       .def_readwrite("is_constrained", &Summary::is_constrained)
       .def_readwrite("num_threads_given", &Summary::num_threads_given)
       .def_readwrite("num_threads_used", &Summary::num_threads_used)
-#if CERES_VERSION_MAJOR < 2
-      .def_readwrite("num_linear_solver_threads_given",
-                     &Summary::num_linear_solver_threads_given)
-      .def_readwrite("num_linear_solver_threads_used",
-                     &Summary::num_linear_solver_threads_used)
-#endif
       .def_readwrite("linear_solver_type_given",
                      &Summary::linear_solver_type_given)
       .def_readwrite("linear_solver_type_used",

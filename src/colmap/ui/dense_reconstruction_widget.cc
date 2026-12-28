@@ -13,6 +13,8 @@
 #include "colmap/ui/main_window.h"
 #include "colmap/util/controller_thread.h"
 
+#include <exception>
+
 namespace colmap {
 namespace {
 
@@ -86,7 +88,7 @@ class FusionOptionsTab : public OptionsWidget {
   FusionOptionsTab(QWidget* parent, OptionManager* options)
       : OptionsWidget(parent) {
     AddOptionInt(&options->stereo_fusion->max_image_size, "max_image_size", -1);
-    AddOptionInt(&options->stereo_fusion->min_num_pixels, "min_num_pixels", 0);
+    AddOptionInt(&options->stereo_fusion->min_num_pixels, "min_num_pixels", 1);
     AddOptionInt(&options->stereo_fusion->max_num_pixels, "max_num_pixels", 0);
     AddOptionInt(
         &options->stereo_fusion->max_traversal_depth, "max_traversal_depth", 1);
@@ -614,11 +616,18 @@ QWidget* DenseReconstructionWidget::GenerateTableButtonWidget(
             &QPushButton::released,
             [this, image_name, depth_map_path]() {
 #if defined(COLMAP_MVS_ENABLED)
-              mvs::DepthMap depth_map;
-              depth_map.Read(depth_map_path);
-              image_viewer_widget_->setWindowTitle(
-                  QString("Depth map for %1").arg(image_name.c_str()));
-              image_viewer_widget_->ShowBitmap(depth_map.ToBitmap(2, 98));
+              try {
+                mvs::DepthMap depth_map;
+                depth_map.Read(depth_map_path);
+                const Bitmap bitmap = depth_map.ToBitmap(2, 98);
+                image_viewer_widget_->setWindowTitle(
+                    QString("Depth map for %1").arg(image_name.c_str()));
+                image_viewer_widget_->ShowBitmap(bitmap);
+              } catch (const std::exception& e) {
+                QMessageBox::critical(this,
+                                      tr("Failed to show depth map"),
+                                      QString::fromStdString(e.what()));
+              }
 #endif
             });
   } else {
@@ -637,11 +646,18 @@ QWidget* DenseReconstructionWidget::GenerateTableButtonWidget(
             &QPushButton::released,
             [this, image_name, normal_map_path]() {
 #if defined(COLMAP_MVS_ENABLED)
-              mvs::NormalMap normal_map;
-              normal_map.Read(normal_map_path);
-              image_viewer_widget_->setWindowTitle(
-                  QString("Normal map for %1").arg(image_name.c_str()));
-              image_viewer_widget_->ShowBitmap(normal_map.ToBitmap());
+              try {
+                mvs::NormalMap normal_map;
+                normal_map.Read(normal_map_path);
+                const Bitmap bitmap = normal_map.ToBitmap();
+                image_viewer_widget_->setWindowTitle(
+                    QString("Normal map for %1").arg(image_name.c_str()));
+                image_viewer_widget_->ShowBitmap(bitmap);
+              } catch (const std::exception& e) {
+                QMessageBox::critical(this,
+                                      tr("Failed to show normal map"),
+                                      QString::fromStdString(e.what()));
+              }
 #endif
             });
   } else {

@@ -163,7 +163,9 @@ std::unique_ptr<ONNXModel> CreateMatcherModel(
           options.num_threads,
           options.use_gpu,
           options.gpu_index,
-          inference_limiter);
+          inference_limiter,
+          /*allow_session_replicas=*/true,
+          /*shrink_arena_when_memory_low=*/true);
     } catch (const Ort::Exception& e) {
       LOG(WARNING) << "Failed to initialize the fp16 FlexGlue matcher ("
                    << e.what() << "); falling back to fp32";
@@ -173,7 +175,9 @@ std::unique_ptr<ONNXModel> CreateMatcherModel(
                                      options.num_threads,
                                      options.use_gpu,
                                      options.gpu_index,
-                                     inference_limiter);
+                                     inference_limiter,
+                                     /*allow_session_replicas=*/true,
+                                     /*shrink_arena_when_memory_low=*/true);
 }
 
 class FlexGlueFeatureMatcher : public FeatureMatcher {

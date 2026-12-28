@@ -122,6 +122,25 @@ bool CameraModelHasBogusParams(CameraModelId model_id,
                                double max_focal_length_ratio,
                                double max_extra_param);
 
+// Get lower and upper bounds for the camera parameters that are consistent with
+// CameraModelHasBogusParams: a parameter vector inside these bounds is never
+// bogus. Unconstrained parameters are bounded by +/- infinity.
+//
+// @param model_id                Unique identifier of camera model.
+// @param width                   Sensor width of the camera.
+// @param height                  Sensor height of the camera.
+// @param min_focal_length_ratio  Minimum ratio of focal length over
+//                                maximum sensor dimension.
+// @param max_focal_length_ratio  Maximum ratio of focal length over
+//                                maximum sensor dimension.
+// @param max_extra_param         Maximum magnitude of each extra parameter.
+CameraParamBounds CameraModelParamsBounds(CameraModelId model_id,
+                                          size_t width,
+                                          size_t height,
+                                          double min_focal_length_ratio,
+                                          double max_focal_length_ratio,
+                                          double max_extra_param);
+
 // Transform camera to image coordinates.
 //
 // This is the inverse of `CameraModelCamFromImg`.

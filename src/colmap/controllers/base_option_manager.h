@@ -75,6 +75,16 @@ class BaseOptionManager {
               bool allow_unregistered = true);
   void Write(const std::filesystem::path& path) const;
 
+  enum class OptionSource {
+    DEFAULT = 0,
+    CONFIG_FILE = 1,
+    COMMAND_LINE = 2,
+  };
+
+  // Returns where an option's value came from during the last Parse() or
+  // Read(). COMMAND_LINE > CONFIG_FILE > DEFAULT.
+  OptionSource GetOptionSource(const std::string& name) const;
+
   std::shared_ptr<std::filesystem::path> project_path;
   std::shared_ptr<std::filesystem::path> database_path;
   std::shared_ptr<std::filesystem::path> image_path;
@@ -120,6 +130,7 @@ class BaseOptionManager {
   struct EnumOptionInfo {
     std::string value;            // String value for parsing
     std::function<void()> apply;  // Callback to apply string->enum conversion
+    std::function<void()> sync;   // Callback to sync enum->string before Write
   };
   std::vector<std::unique_ptr<EnumOptionInfo>> enum_options_;
 
@@ -136,8 +147,15 @@ class BaseOptionManager {
   // Apply string->enum conversions for all registered enum options.
   void ApplyEnumConversions();
 
+  // Record options in `vmap` that are not defaulted at `source` (first-writer
+  // wins, so COMMAND_LINE is recorded before CONFIG_FILE).
+  void RecordOptionSources(const boost::program_options::variables_map& vmap,
+                           OptionSource source);
+
   // Map simplified log output options to glog flags.
   void ApplyLogFlags();
+
+  FlatHashMap<std::string, OptionSource> option_sources_;
 };
 
 template <typename T>
@@ -222,6 +240,9 @@ void BaseOptionManager::AddDefaultEnumOption(
   EnumOptionInfo* info_ptr = info.get();
   info->apply = [info_ptr, option, from_string_fn]() {
     *option = from_string_fn(info_ptr->value);
+  };
+  info->sync = [info_ptr, option, to_string_fn]() {
+    info_ptr->value = std::string(to_string_fn(*option));
   };
 
   // Register as a string option pointing to our storage

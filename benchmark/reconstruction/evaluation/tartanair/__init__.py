@@ -7,7 +7,11 @@ import numpy as np
 import pycolmap
 
 from ..utils import Dataset, SceneInfo
-from .depth_covisibility import covisibility_is_current, write_covisibility
+from .depth_covisibility import (
+    compute_depth_image_depths,
+    covisibility_is_current,
+    write_covisibility,
+)
 
 # Precomputed TartanAir panoramas have a -90 degree longitude shift: panorama
 # +X is NED forward, +Y is down, and +Z is left.
@@ -36,6 +40,11 @@ class DatasetTartanAir(Dataset):
     @property
     def position_accuracy_gt(self) -> float:
         return 0.001
+
+    @property
+    def rotation_accuracy_gt(self) -> float:
+        # Exact synthetic ground truth from simulation.
+        return 0.0
 
     @property
     def supports_covisibility_filtering(self) -> bool:
@@ -91,6 +100,7 @@ class DatasetTartanAir(Dataset):
                         reconstruction_subdir=reconstruction_subdir,
                         covisibility_path=scene_path / "covisibility.npz",
                         covisibility_min_shared_points=1,
+                        scene_depth=metadata.get("scene_depth"),
                     )
                 )
         return scene_infos
@@ -100,6 +110,19 @@ class DatasetTartanAir(Dataset):
         metadata = json.loads((scene_path / "scene.json").read_text())
         image_names = [frame["image_name"] for frame in metadata["frames"]]
         depth_path = scene_path / "depth"
+        if not scene_info.image_depths and depth_path.exists():
+            depth_pairs = [
+                (depth_path / frame["depth_name"], frame["image_name"])
+                for frame in metadata["frames"]
+                if "depth_name" in frame
+                and (depth_path / frame["depth_name"]).is_file()
+            ]
+            if depth_pairs:
+                scene_info.image_depths = compute_depth_image_depths(
+                    [pair[0] for pair in depth_pairs],
+                    [pair[1] for pair in depth_pairs],
+                    float(metadata["depth_scale"]),
+                )
         covisibility_path = scene_info.covisibility_path
         if covisibility_path is None or not depth_path.exists():
             needs_covisibility = False

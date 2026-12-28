@@ -3,15 +3,24 @@
 #pragma once
 
 #include "colmap/estimators/bundle_adjustment.h"
+#include "colmap/util/caspar_config.h"
 
 #include <array>
 #include <cstddef>
 #include <vector>
 #ifdef CASPAR_ENABLED
 #ifdef CASPAR_USE_DOUBLE
+#if __has_include("colmap/thirdparty/Symforce-Caspar/generated/f64/solver.h")
+#include "colmap/thirdparty/Symforce-Caspar/generated/f64/solver.h"
+#else
 #include "thirdparty/Symforce-Caspar/generated/f64/solver.h"
+#endif
+#else
+#if __has_include("colmap/thirdparty/Symforce-Caspar/generated/f32/solver.h")
+#include "colmap/thirdparty/Symforce-Caspar/generated/f32/solver.h"
 #else
 #include "thirdparty/Symforce-Caspar/generated/f32/solver.h"
+#endif
 #endif
 #endif
 

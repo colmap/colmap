@@ -13,9 +13,14 @@ Pre-built wheels for Linux, macOS, and Windows can be installed using pip::
    pip install pycolmap
 
 The wheels are automatically built and pushed to `PyPI
-<https://pypi.org/project/pycolmap/>`_ at each release.
-To benefit from GPU acceleration, wheels built for CUDA 12 (only for Linux - for now)
-are available under the `package pycolmap-cuda12 <https://pypi.org/project/pycolmap-cuda12/>`_.
+<https://pypi.org/project/pycolmap/>`_ at each release, with ONNX support
+enabled for neural feature extraction and matching (:ref:`features`).
+To benefit from GPU acceleration on Linux, CUDA wheels are available under:
+
+- `pycolmap-cuda13 <https://pypi.org/project/pycolmap-cuda13/>`_ (recommended;
+  includes CUDA 13 and ONNX support via ``onnxruntime-gpu``).
+- `pycolmap-cuda12 <https://pypi.org/project/pycolmap-cuda12/>`_ (CUDA 12,
+  built without ONNX support).
 
 To build PyCOLMAP from source, follow these steps:
 

@@ -306,5 +306,28 @@ TEST(RelativePoseSharedFocalEstimator, IsFocalIdentifiable) {
   }
 }
 
+TEST(RelativePoseSharedFocalEstimator, ExtremeFocalResidualsFinite) {
+  SetPRNGSeed(42);
+  const Rigid3d pose = TestCam2FromCam1();
+  std::vector<Eigen::Vector2d> points1;
+  std::vector<Eigen::Vector2d> points2;
+  RandomSharedFocalCorrespondences(
+      pose, /*focal=*/500.0, /*num_points=*/16, false, points1, points2);
+
+  for (const double focal : {1e-200, 1e200}) {
+    M_t model;
+    model.E = EssentialMatrixFromPose(pose);
+    model.focal = focal;
+    std::vector<double> residuals;
+    RelativePoseSharedFocalEstimator::Residuals(
+        points1, points2, model, &residuals);
+    ASSERT_EQ(residuals.size(), points1.size());
+    for (const double r : residuals) {
+      EXPECT_TRUE(std::isfinite(r));
+      EXPECT_GE(r, 0.0);
+    }
+  }
+}
+
 }  // namespace
 }  // namespace colmap

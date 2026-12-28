@@ -111,7 +111,8 @@ struct GlobalMapperOptions {
   RotationEstimatorOptions RotationAveraging() const;
   GlobalPositionerOptions GlobalPositioning() const;
   BundleAdjustmentOptions BundleAdjustment() const;
-  IncrementalTriangulator::Options Retriangulation() const;
+  IncrementalTriangulator::Options Retriangulation(
+      const Reconstruction* reconstruction = nullptr) const;
 };
 
 class GlobalMapper {

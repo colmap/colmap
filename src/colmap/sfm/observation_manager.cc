@@ -51,6 +51,8 @@ ObservationManager::ObservationManager(
 
   // If an existing model was loaded from disk and there were already images
   // registered previously, we need to initialize the observation bookkeeping.
+  const auto& reg_frame_ids = reconstruction_.RegFrameIds();
+  reg_frame_ids_.insert(reg_frame_ids.begin(), reg_frame_ids.end());
   for (const image_t image_id : reconstruction_.RegImageIds()) {
     const Image& image = reconstruction_.Image(image_id);
     for (point2D_t point2D_idx = 0; point2D_idx < image.NumPoints2D();
@@ -81,55 +83,51 @@ void ObservationManager::AddImage(const image_t image_id) {
         << " must be added to the CorrespondenceGraph first";
   }
   const Image& image = reconstruction_.Image(image_id);
-  image_stats_.emplace(image_id, InitImageStat(image_id, image));
+  auto& stats = image_stats_.emplace(image_id, InitImageStat(image_id, image))
+                    .first->second;
+  if (!correspondence_graph_) {
+    return;
+  }
 
-  if (correspondence_graph_) {
-    // Add image pair stats for all pairs involving the new image and refresh
-    // the cached stats for existing images, whose observation/correspondence
-    // counts may have increased when AddTwoViewGeometry added new
-    // correspondences.
-    for (auto& [other_image_id, other_stats] : image_stats_) {
-      if (other_image_id == image_id) {
+  // Collect neighbor images and catch up visibility from already-registered
+  // neighbors (both correspondences and already-triangulated 3D points).
+  const auto& images = reconstruction_.Images();
+  FlatHashSet<image_t> neighbors;
+  for (point2D_t point2D_idx = 0; point2D_idx < image.NumPoints2D();
+       ++point2D_idx) {
+    const auto range =
+        correspondence_graph_->FindCorrespondences(image_id, point2D_idx);
+    for (const auto* corr = range.beg; corr < range.end; ++corr) {
+      const auto image_it = images.find(corr->image_id);
+      if (image_it == images.end()) {
         continue;
       }
-      const point2D_t num_matches =
-          correspondence_graph_->NumMatchesBetweenImages(image_id,
-                                                         other_image_id);
-      if (num_matches > 0) {
-        const image_pair_t pair_id =
-            ImagePairToPairId(image_id, other_image_id);
-        ImagePairStat image_pair_stat;
-        image_pair_stat.num_total_corrs = num_matches;
-        image_pair_stats_.emplace(pair_id, image_pair_stat);
-
-        other_stats.num_observations =
-            correspondence_graph_->NumObservationsForImage(other_image_id);
-        other_stats.num_correspondences =
-            correspondence_graph_->NumCorrespondencesForImage(other_image_id);
-      }
-    }
-
-    // Propagate visibility from already-triangulated points.
-    // In the batch pipeline, the constructor handles this by iterating
-    // all registered images and propagating triangulation visibility to
-    // their correspondences. Since this image was not present during
-    // construction, it missed that propagation. We catch up here by
-    // scanning the new image for correspondences to points that are
-    // already triangulated in other images.
-    for (point2D_t point2D_idx = 0; point2D_idx < image.NumPoints2D();
-         ++point2D_idx) {
-      const auto corr_range =
-          correspondence_graph_->FindCorrespondences(image_id, point2D_idx);
-      for (const auto* corr = corr_range.beg; corr < corr_range.end; ++corr) {
-        const Image& corr_image = reconstruction_.Image(corr->image_id);
-        if (corr_image.HasPose()) {
-          const Point2D& corr_point2D = corr_image.Point2D(corr->point2D_idx);
-          if (corr_point2D.HasPoint3D()) {
-            IncrementCorrespondenceHasPoint3D(image_id, point2D_idx);
-          }
+      neighbors.insert(corr->image_id);
+      const Image& neighbor = image_it->second;
+      if (reg_frame_ids_.contains(neighbor.FrameId())) {
+        ++stats.num_visible_correspondences;
+        if (neighbor.Point2D(corr->point2D_idx).HasPoint3D()) {
+          IncrementCorrespondenceHasPoint3D(image_id, point2D_idx);
         }
       }
     }
+  }
+
+  for (const image_t neighbor_id : neighbors) {
+    const auto it = image_stats_.find(neighbor_id);
+    if (it == image_stats_.end()) {
+      continue;
+    }
+    const image_pair_t pair_id = ImagePairToPairId(image_id, neighbor_id);
+    ImagePairStat pair_stats;
+    pair_stats.num_total_corrs =
+        correspondence_graph_->NumMatchesBetweenImages(image_id, neighbor_id);
+    image_pair_stats_.try_emplace(pair_id, pair_stats);
+    auto& neighbor_stats = it->second;
+    neighbor_stats.num_observations =
+        correspondence_graph_->NumObservationsForImage(neighbor_id);
+    neighbor_stats.num_correspondences =
+        correspondence_graph_->NumCorrespondencesForImage(neighbor_id);
   }
 }
 
@@ -588,6 +586,7 @@ void ObservationManager::RegisterFrame(const frame_t frame_id) {
     }
   }
   reconstruction_.RegisterFrame(frame_id);
+  reg_frame_ids_.insert(frame_id);
 }
 
 void ObservationManager::DeRegisterFrame(const frame_t frame_id) {
@@ -613,6 +612,7 @@ void ObservationManager::DeRegisterFrame(const frame_t frame_id) {
     }
   }
   reconstruction_.DeRegisterFrame(frame_id);
+  reg_frame_ids_.erase(frame_id);
 }
 
 std::vector<frame_t> ObservationManager::FindFramesToFilter(

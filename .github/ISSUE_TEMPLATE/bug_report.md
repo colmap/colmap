@@ -21,6 +21,6 @@ A clear and concise description of what you expected to happen.
 If applicable, add screenshots to help explain your problem. Input images and/or output reconstructions are usually helpful.
 
 **Environment:**
- - OS: [e.g. Windows 11]
- - COLMAP Version [e.g. 3.8 or git commit hash]
- - Capture Device [e.g. iPhone X]
+ - OS: [e.g. Windows 11, Ubuntu 24.04, macOS 15]
+ - COLMAP Version [e.g. 4.2.1 or git commit hash]
+ - Capture Device [e.g. iPhone 16]

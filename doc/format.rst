@@ -197,7 +197,9 @@ COLMAP uses the following workspace folder structure::
     │   +── image2.jpg
     │   +── ...
     +── sparse
+    │   +── rigs.txt
     │   +── cameras.txt
+    │   +── frames.txt
     │   +── images.txt
     │   +── points3D.txt
     +── stereo
@@ -218,6 +220,7 @@ COLMAP uses the following workspace folder structure::
     +── fused.ply
     +── meshed-poisson.ply
     +── meshed-delaunay.ply
+    +── meshed-advancing-front.ply
     +── textured
     │   +── mesh.ply
     │   +── texture.png
@@ -227,7 +230,8 @@ COLMAP uses the following workspace folder structure::
 Here, the ``images`` folder contains the undistorted images, the ``sparse`` folder
 contains the sparse reconstruction with undistorted cameras, the ``stereo`` folder
 contains the stereo reconstruction results, ``fused.ply``, ``meshed-poisson.ply``,
-and ``meshed-delaunay.ply`` are the results of the fusion and meshing procedure,
+``meshed-delaunay.ply``, and ``meshed-advancing-front.ply`` are the results of the
+fusion and meshing procedure,
 the ``textured`` folder contains the textured mesh (``mesh.ply`` with per-face UV
 coordinates and ``texture.png`` with the texture atlas) produced by
 ``mesh_texturer``, and ``run-colmap-geometric.sh`` and
@@ -254,6 +258,6 @@ The consistency graph defines, for all pixels in an image, the source images a
 pixel is consistent with. The graph is stored as a mixed text and binary file,
 while the text part is equivalent to the depth and normal maps and the binary
 part is a continuous list of ``int32`` values in the format
-``<row><col><N><image_idx1>...<image_idxN>``. Here, ``(row, col)``  defines the
+``<col><row><N><image_idx1>...<image_idxN>``. Here, ``(row, col)``  defines the
 location of the pixel in the image followed by a list of ``N`` image indices.
 The indices are specified w.r.t. the ordering in the ``images.txt`` file.

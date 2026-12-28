@@ -30,12 +30,16 @@ using RelativePoseSharedFocalManifold = ProductManifold<EigenQuaternionManifold,
                                                         EuclideanManifold<1>>;
 
 // Pixel-space fundamental matrix F = Kinv * E * Kinv with Kinv = diag(1/f, 1/f,
-// 1), from a calibrated essential matrix and the shared focal length.
+// 1), from a calibrated essential matrix and the shared focal length. When
+// focal < 1, scales homogeneously by f^2 so the diagonal entries stay in (0, 1]
+// and cannot overflow for arbitrarily small focal lengths.
 Eigen::Matrix3d FundamentalFromEssentialSharedFocal(const Eigen::Matrix3d& E,
                                                     const double focal) {
-  const double inv_f = 1.0 / focal;
-  const Eigen::DiagonalMatrix<double, 3> K_inv(inv_f, inv_f, 1.0);
-  return K_inv * E * K_inv;
+  const Eigen::DiagonalMatrix<double, 3> D =
+      focal < 1.0
+          ? Eigen::DiagonalMatrix<double, 3>(1.0, 1.0, focal)
+          : Eigen::DiagonalMatrix<double, 3>(1.0 / focal, 1.0 / focal, 1.0);
+  return D * E * D;
 }
 
 // Sine of the angle between the baseline and the plane spanned by the two
@@ -197,9 +201,15 @@ bool RelativePoseSharedFocalEstimator::Refine(const std::vector<X_t>& points1,
     return false;
   }
 
+  const double refined_focal = std::exp(x[7]);
+  if (!x.allFinite() || !std::isfinite(refined_focal) ||
+      !(refined_focal > 0.0)) {
+    return false;
+  }
+
   cam2_from_cam1 = Rigid3dFromRelPoseParams(x.data());
   model->E = EssentialMatrixFromPose(cam2_from_cam1);
-  model->focal = std::exp(x[7]);
+  model->focal = refined_focal;
   return true;
 }
 

@@ -104,12 +104,6 @@ float ProjectPointDepth(const float* P, const Eigen::Vector3f& point) {
   return (P_m.row(2) * ph)(0, 0);
 }
 
-Eigen::Vector3f ComputeCameraCenter(const float* R, const float* T) {
-  const Eigen::Map<const Eigen::Matrix<float, 3, 3, Eigen::RowMajor>> R_m(R);
-  const Eigen::Map<const Eigen::Vector3f> T_m(T);
-  return -R_m.transpose() * T_m;
-}
-
 std::vector<Eigen::Vector3f> ComputeFaceNormals(const PlyMesh& mesh) {
   const size_t num_faces = mesh.faces.size();
   std::vector<Eigen::Vector3f> normals(num_faces);
@@ -130,23 +124,34 @@ std::vector<Eigen::Vector3f> ComputeFaceNormals(const PlyMesh& mesh) {
 }
 
 FaceAdjacencyMap BuildFaceAdjacency(const PlyMesh& mesh) {
+  struct EdgeFaces {
+    std::array<size_t, 2> face_ids;
+    int num_faces = 0;
+  };
+
   const size_t num_faces = mesh.faces.size();
-  NodeHashMap<uint64_t, std::vector<size_t>> edge_to_faces;
+  FlatHashMap<uint64_t, EdgeFaces> edge_to_faces;
   edge_to_faces.reserve(num_faces * 3);
 
   for (size_t fi = 0; fi < num_faces; ++fi) {
     const std::array<size_t, 3> idx = GetFaceIndices(mesh.faces[fi]);
     for (int e = 0; e < 3; ++e) {
       const uint64_t key = EdgeKey(idx[e], idx[(e + 1) % 3]);
-      edge_to_faces[key].push_back(fi);
+      EdgeFaces& faces = edge_to_faces[key];
+      if (faces.num_faces < 2) {
+        faces.face_ids[faces.num_faces++] = fi;
+      } else {
+        // Edges with more than two occurrences do not connect any faces.
+        faces.num_faces = 3;
+      }
     }
   }
 
   FaceAdjacencyMap adjacency(num_faces);
-  for (const auto& [edge_key, face_list] : edge_to_faces) {
-    if (face_list.size() == 2) {
-      adjacency[face_list[0]].push_back(face_list[1]);
-      adjacency[face_list[1]].push_back(face_list[0]);
+  for (const auto& [edge_key, faces] : edge_to_faces) {
+    if (faces.num_faces == 2) {
+      adjacency[faces.face_ids[0]].push_back(faces.face_ids[1]);
+      adjacency[faces.face_ids[1]].push_back(faces.face_ids[0]);
     }
   }
 
@@ -203,7 +208,6 @@ struct OcclusionTester {
       triangle_to_face.push_back(i);
     }
     tree.rebuild(triangles.begin(), triangles.end());
-    tree.accelerate_distance_queries();
   }
 
   bool IsOccluded(const Eigen::Vector3f& camera_center,
@@ -263,8 +267,18 @@ std::vector<int> SelectViews(const PlyMesh& mesh,
   occlusion_tester.Build(mesh);
 #endif
 
-  // Flat score buffer: scores[fi * num_images + ii].
-  std::vector<double> scores(num_faces * num_images, -1.0);
+  std::vector<Eigen::Vector3f> camera_centers(num_images);
+  for (size_t ii = 0; ii < num_images; ++ii) {
+    ComputeProjectionCenter(
+        images[ii].GetR(), images[ii].GetT(), camera_centers[ii].data());
+  }
+
+  std::vector<int> view_per_face(num_faces, -1);
+  // Smoothing only needs positive-score eligibility, not the scores themselves.
+  std::vector<uint8_t> eligible_views;
+  if (options.view_selection_smoothing_iterations > 0) {
+    eligible_views.resize(num_faces * num_images, 0);
+  }
 
 #ifdef _OPENMP
   [[maybe_unused]] const int num_threads =
@@ -283,11 +297,11 @@ std::vector<int> SelectViews(const PlyMesh& mesh,
     const Eigen::Vector3f v2 = GetVertex(mesh, idx[2]);
     const Eigen::Vector3f centroid = (v0 + v1 + v2) / 3.0f;
     const std::array<Eigen::Vector3f, 3> verts = {v0, v1, v2};
+    double best_score = -1.0;
 
     for (size_t ii = 0; ii < num_images; ++ii) {
       const Image& img = images[ii];
-      const Eigen::Vector3f cam_center =
-          ComputeCameraCenter(img.GetR(), img.GetT());
+      const Eigen::Vector3f& cam_center = camera_centers[ii];
 
       const Eigen::Vector3f view_dir = (cam_center - centroid).normalized();
       const float cos_angle = normal.dot(view_dir);
@@ -331,17 +345,11 @@ std::vector<int> SelectViews(const PlyMesh& mesh,
       const double area =
           std::abs(static_cast<double>(e1.x()) * static_cast<double>(e2.y()) -
                    static_cast<double>(e1.y()) * static_cast<double>(e2.x()));
-      scores[fi * num_images + ii] = area;
-    }
-  }
-
-  std::vector<int> view_per_face(num_faces, -1);
-  for (size_t fi = 0; fi < num_faces; ++fi) {
-    double best_score = -1.0;
-    for (size_t ii = 0; ii < num_images; ++ii) {
-      const double s = scores[fi * num_images + ii];
-      if (s > best_score) {
-        best_score = s;
+      if (!eligible_views.empty()) {
+        eligible_views[fi * num_images + ii] = area > 0;
+      }
+      if (area > best_score) {
+        best_score = area;
         view_per_face[fi] = static_cast<int>(ii);
       }
     }
@@ -364,7 +372,7 @@ std::vector<int> SelectViews(const PlyMesh& mesh,
       int best_count =
           label_counts.count(best_label) ? label_counts[best_label] : 0;
       for (const auto& [label, count] : label_counts) {
-        if (count > best_count && scores[fi * num_images + label] > 0) {
+        if (count > best_count && eligible_views[fi * num_images + label]) {
           best_count = count;
           best_label = label;
         }
@@ -800,15 +808,18 @@ void ApplyGlobalColorCorrection(
   const int ah = layout.atlas_height;
   const double beta = options.color_correction_regularization;
 
-  std::vector<std::array<double, 3>> offsets(total_vars, {0.0, 0.0, 0.0});
+  std::array<Eigen::VectorXd, 3> offsets;
+  for (Eigen::VectorXd& channel : offsets) {
+    channel = Eigen::VectorXd::Zero(total_vars);
+  }
 
-  // Estimate triplet count: 4 per seam vertex pair + 1 per variable.
-  const size_t estimated_triplets = seam_edges.size() * 8 + total_vars;
-
-  for (int ch = 0; ch < 3; ++ch) {
+  // Assemble and factor the shared system once. Retain only the offsets
+  // for rasterization.
+  {
+    // Estimate triplet count: 4 per seam vertex pair + 1 per variable.
+    const size_t estimated_triplets = seam_edges.size() * 8 + total_vars;
     std::vector<Eigen::Triplet<double>> triplets;
     triplets.reserve(estimated_triplets);
-    Eigen::VectorXd rhs = Eigen::VectorXd::Zero(total_vars);
 
     for (const SeamEdge& se : seam_edges) {
       const int ri_l = face_to_region[se.face_l];
@@ -844,19 +855,17 @@ void ApplyGlobalColorCorrection(
           continue;
         }
 
-        const double f_l = (ch == 0)   ? color_l->r
-                           : (ch == 1) ? color_l->g
-                                       : color_l->b;
-        const double f_r = (ch == 0)   ? color_r->r
-                           : (ch == 1) ? color_r->g
-                                       : color_r->b;
-
         triplets.emplace_back(var_l, var_l, 1.0);
         triplets.emplace_back(var_r, var_r, 1.0);
         triplets.emplace_back(var_l, var_r, -1.0);
         triplets.emplace_back(var_r, var_l, -1.0);
-        rhs(var_l) += (f_r - f_l);
-        rhs(var_r) += (f_l - f_r);
+        const std::array<double, 3> left = {color_l->r, color_l->g, color_l->b};
+        const std::array<double, 3> right = {
+            color_r->r, color_r->g, color_r->b};
+        for (size_t ch = 0; ch < offsets.size(); ++ch) {
+          offsets[ch](var_l) += right[ch] - left[ch];
+          offsets[ch](var_r) += left[ch] - right[ch];
+        }
       }
     }
 
@@ -874,14 +883,12 @@ void ApplyGlobalColorCorrection(
       return;
     }
 
-    const Eigen::VectorXd x = solver.solve(rhs);
-    if (solver.info() != Eigen::Success) {
-      LOG(WARNING) << "Color correction: failed to solve system";
-      return;
-    }
-
-    for (size_t i = 0; i < total_vars; ++i) {
-      offsets[i][ch] = x(i);
+    for (Eigen::VectorXd& channel : offsets) {
+      channel = solver.solve(channel).eval();
+      if (solver.info() != Eigen::Success) {
+        LOG(WARNING) << "Color correction: failed to solve system";
+        return;
+      }
     }
   }
 
@@ -898,7 +905,9 @@ void ApplyGlobalColorCorrection(
       std::array<std::array<double, 3>, 3> vert_offsets;
       for (int vi = 0; vi < 3; ++vi) {
         const size_t var_id = region_vert_maps[ri].vert_to_var[idx[vi]];
-        vert_offsets[vi] = offsets[var_id];
+        for (size_t ch = 0; ch < offsets.size(); ++ch) {
+          vert_offsets[vi][ch] = offsets[ch](var_id);
+        }
       }
 
       const std::array<Eigen::Vector2f, 3> atlas_verts =

@@ -7,10 +7,9 @@
 namespace caspar {
 
 void SimpleRadialSplitFixedPoseFixedPrincipalPointFixedPointJtjnjtrDirect(
-    float *focal_and_extra_njtr, unsigned int focal_and_extra_njtr_num_alloc,
-    SharedIndex *focal_and_extra_njtr_indices, float *focal_and_extra_jac,
-    unsigned int focal_and_extra_jac_num_alloc,
-    float *const out_focal_and_extra_njtr,
+    float* focal_and_extra_njtr, unsigned int focal_and_extra_njtr_num_alloc,
+    SharedIndex* focal_and_extra_njtr_indices, float* focal_and_extra_jac,
+    unsigned int focal_and_extra_jac_num_alloc, float* const out_focal_and_extra_njtr,
     unsigned int out_focal_and_extra_njtr_num_alloc, size_t problem_size);
 
-} // namespace caspar
+}  // namespace caspar

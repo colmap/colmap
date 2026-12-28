@@ -37,14 +37,12 @@ class DatabaseCache {
     // correspondences. If false (default), only images that participate in at
     // least one valid match pair are loaded.
     bool load_all_images = false;
-
-    // Whether to convert pose priors to ENU coordinate system.
-    bool convert_pose_priors_to_enu = false;
   };
 
   DatabaseCache();
 
-  // Load cameras, images, features, and matches from database.
+  // Load cameras, images, features, and matches from database, replacing
+  // previously cached data.
   void Load(const Database& database, const Options& options);
 
   static std::shared_ptr<DatabaseCache> Create(const Database& database,

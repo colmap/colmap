@@ -181,6 +181,48 @@ TEST(EstimateGeneralizedAbsolutePose, Nominal) {
       Rigid3dNear(problem.gt_rig_from_world, /*rtol=*/1e-6, /*ttol=*/1e-6));
 }
 
+TEST(EstimateGeneralizedAbsolutePose, TranslationPreservesPointIdentity) {
+  const Eigen::Vector3d world_offset(1e6, 1e6, 1e6);
+  const auto solve_translated = [&](auto& problem, auto estimate) {
+    for (Eigen::Vector3d& point : problem.points3D) {
+      point += world_offset;
+    }
+    RANSACOptions options;
+    options.max_error = 2;
+    options.random_seed = 0;
+    decltype(problem.gt_rig_from_world) rig_from_world;
+    size_t num_inliers = 0;
+    std::vector<char> inlier_mask;
+    EXPECT_TRUE(estimate(options,
+                         problem.points2D,
+                         problem.points3D,
+                         problem.camera_idxs,
+                         problem.cams_from_rig,
+                         problem.cameras,
+                         &rig_from_world,
+                         &num_inliers,
+                         &inlier_mask));
+    const FlatHashSet<size_t> unique_ids(problem.point3D_ids.begin(),
+                                         problem.point3D_ids.end());
+    EXPECT_EQ(num_inliers, unique_ids.size());
+    EXPECT_EQ(inlier_mask, std::vector<char>(problem.points3D.size(), true));
+    return rig_from_world;
+  };
+  SetPRNGSeed(0);
+  auto rigid = BuildGeneralizedAbsolutePoseProblem();
+  EXPECT_THAT(
+      solve_translated(rigid, EstimateGeneralizedAbsolutePose) *
+          Rigid3d(Eigen::Quaterniond::Identity(), world_offset),
+      Rigid3dNear(rigid.gt_rig_from_world, /*rtol=*/1e-4, /*ttol=*/1e-4));
+  auto scaled = BuildScaledGeneralizedAbsolutePoseProblem();
+  EXPECT_THAT(solve_translated(scaled, EstimateScaledGeneralizedAbsolutePose) *
+                  Sim3d(1.0, Eigen::Quaterniond::Identity(), world_offset),
+              Sim3dNear(scaled.gt_rig_from_world,
+                        /*stol=*/1e-4,
+                        /*rtol=*/1e-4,
+                        /*ttol=*/1e-4));
+}
+
 TEST(EstimateGeneralizedAbsolutePose, EmptyInputsFail) {
   GeneralizedAbsolutePoseProblem problem =
       BuildGeneralizedAbsolutePoseProblem();

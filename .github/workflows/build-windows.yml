@@ -159,7 +159,7 @@ jobs:
           ./bootstrap-vcpkg.bat
 
       - name: Install CMake and Ninja
-        uses: lukka/get-cmake@latest
+        uses: lukka/get-cmake@v4.5.2
         with:
           # CMake >= 4.1 knows the CUDA 13 architecture set, so "all-major"
           # expands to Turing..Blackwell (75..120). Older CMake predates CUDA 13
