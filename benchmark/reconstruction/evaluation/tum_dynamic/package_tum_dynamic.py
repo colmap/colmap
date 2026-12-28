@@ -25,8 +25,7 @@ from typing import Any
 import numpy as np
 import requests
 
-from ..smerf.package_smerf import download_cc_by_4_license
-from ..tartanair.package_tartanair_v2 import add_bytes
+from ..packaging import MAX_ASSET_BYTES, add_bytes, download_cc_by_4_license
 from ..tum_format import (
     interpolate_pose,
     parse_groundtruth_poses,
@@ -34,8 +33,6 @@ from ..tum_format import (
 )
 from ..utils import sha256
 from . import CHECKSUMS_PATH, MANIFEST_PATH, archive_name, load_manifest
-
-MAX_ASSET_BYTES = 2 * 1024**3
 
 
 def _download_archive(url: str, target: Path) -> None:

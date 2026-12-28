@@ -16,7 +16,6 @@ Example (from benchmark/reconstruction):
 
 import argparse
 import concurrent.futures
-import hashlib
 import json
 import tarfile
 import tempfile
@@ -24,11 +23,10 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-import requests
-
 import pycolmap
 
-from ..tartanair.package_tartanair_v2 import RemoteZip, add_bytes
+from ..packaging import MAX_ASSET_BYTES, add_bytes, download_cc_by_4_license
+from ..tartanair.package_tartanair_v2 import RemoteZip
 from ..utils import sha256
 from . import (
     CHECKSUMS_PATH,
@@ -37,24 +35,6 @@ from . import (
     filter_reconstruction,
     load_manifest,
 )
-
-CC_BY_4_0_LICENSE_URL = (
-    "https://creativecommons.org/licenses/by/4.0/legalcode.txt"
-)
-CC_BY_4_0_LICENSE_SHA256 = (
-    "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411"
-)
-MAX_ASSET_BYTES = 2 * 1024**3
-
-
-def download_cc_by_4_license() -> bytes:
-    response = requests.get(CC_BY_4_0_LICENSE_URL, timeout=60)
-    response.raise_for_status()
-    license_data = response.content
-    digest = hashlib.sha256(license_data).hexdigest()
-    if digest != CC_BY_4_0_LICENSE_SHA256:
-        raise RuntimeError(f"Unexpected CC BY 4.0 license SHA-256: {digest}")
-    return license_data
 
 
 def _read_members_from_local_zip(
