@@ -448,14 +448,17 @@ def parse_args() -> argparse.Namespace:
         "--categories",
         nargs="+",
         default=[],
-        help="Categories to download (TartanAir, TUM Dynamic); empty = all.",
+        help=(
+            "Categories to download (TartanAir, TUM/Bonn Dynamic); "
+            "empty downloads all."
+        ),
     )
     parser.add_argument(
         "--scenes",
         nargs="+",
         default=[],
         help=(
-            "Scenes to download (TartanAir, SMERF, TUM Dynamic); "
+            "Scenes to download (TartanAir, SMERF, TUM/Bonn Dynamic); "
             "empty downloads all."
         ),
     )

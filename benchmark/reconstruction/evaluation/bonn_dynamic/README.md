@@ -62,5 +62,5 @@ at the University of Bonn (see https://www.ipb.uni-bonn.de/data/rgbd-dynamic-dat
 ```bash
 cd benchmark/reconstruction
 python download.py --datasets bonn-dynamic
-python evaluate.py --datasets bonn-dynamic --run_name default
+python evaluate.py --datasets bonn-dynamic --colmap_path /path/to/colmap --run_name default
 ```

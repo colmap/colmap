@@ -26,7 +26,7 @@ from typing import Any
 import numpy as np
 import requests
 
-from ..tartanair.package_tartanair_v2 import add_bytes
+from ..packaging import MAX_ASSET_BYTES, add_bytes
 from ..tum_format import (
     interpolate_pose,
     parse_groundtruth_poses,
@@ -34,8 +34,6 @@ from ..tum_format import (
 )
 from ..utils import sha256
 from . import CHECKSUMS_PATH, MANIFEST_PATH, archive_name, load_manifest
-
-MAX_ASSET_BYTES = 2 * 1024**3
 
 # Official Bonn RGB-D Dynamic marker-to-optical-camera calibration from
 # https://www.ipb.uni-bonn.de/html/projects/rgbd_dynamic2019/compute_global_transformation.py:
@@ -281,13 +279,17 @@ def main() -> None:
     args = parse_args()
     manifest = load_manifest()
     all_entries = manifest["scenes"]
+    all_scenes = [e["scene"] for e in all_entries]
+    unknown = sorted(set(args.scenes) - set(all_scenes))
+    if unknown:
+        raise ValueError(
+            f"Unknown scene(s): {unknown}. Valid scenes: {all_scenes}"
+        )
     entries = (
         [e for e in all_entries if e["scene"] in args.scenes]
         if args.scenes
         else list(all_entries)
     )
-    if not entries:
-        raise ValueError("No Bonn Dynamic scenes matched --scenes")
 
     checksums: dict[str, str] = {}
     if args.write_checksums and args.write_checksums.exists():
