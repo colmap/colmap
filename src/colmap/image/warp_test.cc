@@ -606,37 +606,16 @@ TEST(Warp, CameraModelsMatchPerPixelProjection) {
           if (const auto c = source_image.InterpolateNearestNeighbor(sx, sy)) {
             expected.SetPixel(x, y, *c);
           }
-        } else if (const auto c = source_image.InterpolateBilinear(sx, sy)) {
-          expected.SetPixel(x, y, c->Cast<uint8_t>());
         } else if (sx > -0.5 && sx < source_image.Width() - 0.5 && sy > -0.5 &&
                    sy < source_image.Height() - 0.5) {
-          const double cx = std::clamp(
-              sx, 0.0, static_cast<double>(source_image.Width() - 1));
-          const double cy = std::clamp(
-              sy, 0.0, static_cast<double>(source_image.Height() - 1));
-          const int x0 = static_cast<int>(cx);
-          const int y0 = static_cast<int>(cy);
-          const int x1 = std::min(x0 + 1, source_image.Width() - 1);
-          const int y1 = std::min(y0 + 1, source_image.Height() - 1);
-          const double fx = cx - x0;
-          const double fy = cy - y0;
-          const auto c00 = *source_image.GetPixel(x0, y0);
-          const auto c01 = *source_image.GetPixel(x1, y0);
-          const auto c10 = *source_image.GetPixel(x0, y1);
-          const auto c11 = *source_image.GetPixel(x1, y1);
-          const auto interp =
-              [&](uint8_t v00, uint8_t v01, uint8_t v10, uint8_t v11) {
-                return static_cast<float>((1.0 - fy) *
-                                              ((1.0 - fx) * v00 + fx * v01) +
-                                          fy * ((1.0 - fx) * v10 + fx * v11));
-              };
-          expected.SetPixel(
-              x,
-              y,
-              BitmapColor<float>(interp(c00.r, c01.r, c10.r, c11.r),
-                                 interp(c00.g, c01.g, c10.g, c11.g),
-                                 interp(c00.b, c01.b, c10.b, c11.b))
-                  .Cast<uint8_t>());
+          if (const auto c = source_image.InterpolateBilinear(
+                  std::clamp(
+                      sx, 0.0, static_cast<double>(source_image.Width() - 1)),
+                  std::clamp(sy,
+                             0.0,
+                             static_cast<double>(source_image.Height() - 1)))) {
+            expected.SetPixel(x, y, c->Cast<uint8_t>());
+          }
         }
       }
     }

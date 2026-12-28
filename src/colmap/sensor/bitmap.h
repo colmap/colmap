@@ -351,8 +351,9 @@ std::optional<BitmapColor<uint8_t>> Bitmap::InterpolateNearestNeighbor(
 }
 
 bool Bitmap::IsValidBilinearCoord(const double x, const double y) const {
-  return x >= 0.0 && x < static_cast<double>(width_ - 1) && y >= 0.0 &&
-         y < static_cast<double>(height_ - 1);
+  return width_ > 0 && height_ > 0 && x >= 0.0 &&
+         x <= static_cast<double>(width_ - 1) && y >= 0.0 &&
+         y <= static_cast<double>(height_ - 1);
 }
 
 std::optional<double> Bitmap::InterpolateBilinearGrey(const double x,
@@ -364,17 +365,19 @@ std::optional<double> Bitmap::InterpolateBilinearGrey(const double x,
     return std::nullopt;
   }
 
-  const int x0 = static_cast<int>(x);
-  const int y0 = static_cast<int>(y);
+  const int x0 = std::max(0, std::min(static_cast<int>(x), width_ - 2));
+  const int y0 = std::max(0, std::min(static_cast<int>(y), height_ - 2));
+  const int x1 = std::min(x0 + 1, width_ - 1);
+  const int y1 = std::min(y0 + 1, height_ - 1);
   const double fx = x - static_cast<double>(x0);
   const double fy = y - static_cast<double>(y0);
 
-  const uint8_t* line0 = &data_[static_cast<size_t>(y0) * width_ + x0];
-  const uint8_t* line1 = line0 + width_;
-  const double i00 = static_cast<double>(line0[0]);
-  const double i01 = static_cast<double>(line0[1]);
-  const double i10 = static_cast<double>(line1[0]);
-  const double i11 = static_cast<double>(line1[1]);
+  const uint8_t* line0 = &data_[static_cast<size_t>(y0) * width_];
+  const uint8_t* line1 = &data_[static_cast<size_t>(y1) * width_];
+  const double i00 = static_cast<double>(line0[x0]);
+  const double i01 = static_cast<double>(line0[x1]);
+  const double i10 = static_cast<double>(line1[x0]);
+  const double i11 = static_cast<double>(line1[x1]);
 
   const double v0 = i00 + fx * (i01 - i00);
   const double v1 = i10 + fx * (i11 - i10);
@@ -402,8 +405,10 @@ std::optional<BitmapColor<float>> Bitmap::InterpolateBilinear(
   }
   THROW_CHECK(IsRGB());
 
-  const int x0 = static_cast<int>(x);
-  const int y0 = static_cast<int>(y);
+  const int x0 = std::max(0, std::min(static_cast<int>(x), width_ - 2));
+  const int y0 = std::max(0, std::min(static_cast<int>(y), height_ - 2));
+  const int x1 = std::min(x0 + 1, width_ - 1);
+  const int y1 = std::min(y0 + 1, height_ - 1);
   const double dx = x - x0;
   const double dy = y - y0;
   const double dx_1 = 1 - dx;
@@ -411,11 +416,11 @@ std::optional<BitmapColor<float>> Bitmap::InterpolateBilinear(
 
   const size_t pitch = static_cast<size_t>(width_) * channels_;
   const uint8_t* line0 = &data_[static_cast<size_t>(y0) * pitch];
-  const uint8_t* line1 = line0 + pitch;
+  const uint8_t* line1 = &data_[static_cast<size_t>(y1) * pitch];
   const uint8_t* p00 = &line0[3 * static_cast<size_t>(x0)];
-  const uint8_t* p01 = p00 + 3;
+  const uint8_t* p01 = &line0[3 * static_cast<size_t>(x1)];
   const uint8_t* p10 = &line1[3 * static_cast<size_t>(x0)];
-  const uint8_t* p11 = p10 + 3;
+  const uint8_t* p11 = &line1[3 * static_cast<size_t>(x1)];
 
   const double v0_r = dx_1 * p00[0] + dx * p01[0];
   const double v0_g = dx_1 * p00[1] + dx * p01[1];

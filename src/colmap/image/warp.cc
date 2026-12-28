@@ -29,53 +29,6 @@ float GetPixelConstantBorder(const float* data,
   }
 }
 
-std::optional<BitmapColor<uint8_t>> InterpolateBilinearClampedBorder(
-    const Bitmap& image, const double x, const double y) {
-  if (const std::optional<BitmapColor<float>> color =
-          image.InterpolateBilinear(x, y)) {
-    return color->Cast<uint8_t>();
-  }
-  const int width = image.Width();
-  const int height = image.Height();
-  // Pixel centers span [0, width - 1] x [0, height - 1] inside the continuous
-  // image domain [-0.5, width - 0.5] x [-0.5, height - 0.5]. Match nearest-
-  // neighbor support by replicating edge pixels on the outer half-pixel strip
-  // and on the exact right/bottom pixel centers (width - 1, height - 1).
-  if (width == 0 || height == 0 ||
-      !(x > -0.5 && x < width - 0.5 && y > -0.5 && y < height - 0.5)) {
-    return std::nullopt;
-  }
-  const double cx = std::clamp(x, 0.0, static_cast<double>(width - 1));
-  const double cy = std::clamp(y, 0.0, static_cast<double>(height - 1));
-  const int x0 = static_cast<int>(cx);
-  const int y0 = static_cast<int>(cy);
-  const int x1 = std::min(x0 + 1, width - 1);
-  const int y1 = std::min(y0 + 1, height - 1);
-  const double fx = cx - x0;
-  const double fy = cy - y0;
-  const double fx_1 = 1.0 - fx;
-  const double fy_1 = 1.0 - fy;
-  const BitmapColor<uint8_t> c00 = *image.GetPixel(x0, y0);
-  const BitmapColor<uint8_t> c01 = *image.GetPixel(x1, y0);
-  const BitmapColor<uint8_t> c10 = *image.GetPixel(x0, y1);
-  const BitmapColor<uint8_t> c11 = *image.GetPixel(x1, y1);
-  const auto interp = [&](const uint8_t v00,
-                          const uint8_t v01,
-                          const uint8_t v10,
-                          const uint8_t v11) {
-    return static_cast<float>(fy_1 * (fx_1 * v00 + fx * v01) +
-                              fy * (fx_1 * v10 + fx * v11));
-  };
-  if (image.IsGrey()) {
-    return BitmapColor<float>(interp(c00.r, c01.r, c10.r, c11.r))
-        .Cast<uint8_t>();
-  }
-  return BitmapColor<float>(interp(c00.r, c01.r, c10.r, c11.r),
-                            interp(c00.g, c01.g, c10.g, c11.g),
-                            interp(c00.b, c01.b, c10.b, c11.b))
-      .Cast<uint8_t>();
-}
-
 template <WarpImageOptions::Interpolation interpolation>
 std::optional<BitmapColor<uint8_t>> InterpolatePixel(
     const Bitmap& image, const Eigen::Vector2d& point) {
@@ -86,7 +39,16 @@ std::optional<BitmapColor<uint8_t>> InterpolatePixel(
     return image.InterpolateNearestNeighbor(x, y);
   } else {
     static_assert(interpolation == WarpImageOptions::Interpolation::kBilinear);
-    return InterpolateBilinearClampedBorder(image, x, y);
+    // Match nearest-neighbor support (-0.5, width - 0.5) x (-0.5, height - 0.5)
+    // by clamping the outer half-pixel strip onto the border pixel centers.
+    if (!(x > -0.5 && x < image.Width() - 0.5 && y > -0.5 &&
+          y < image.Height() - 0.5)) {
+      return std::nullopt;
+    }
+    const std::optional<BitmapColor<float>> color = image.InterpolateBilinear(
+        std::clamp(x, 0.0, static_cast<double>(image.Width() - 1)),
+        std::clamp(y, 0.0, static_cast<double>(image.Height() - 1)));
+    return color ? std::make_optional(color->Cast<uint8_t>()) : std::nullopt;
   }
 }
 

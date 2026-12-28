@@ -436,10 +436,13 @@ TEST(Bitmap, InterpolateBilinearGreyWithGradients) {
   ASSERT_TRUE(vp_y.has_value() && vm_y.has_value());
   EXPECT_NEAR(dy, (*vp_y - *vm_y) / (2.0 * eps), 1e-8);
 
-  // Out-of-bounds and NaN return std::nullopt; RGB and empty bitmaps throw.
+  // Right/bottom boundaries are inclusive; strictly out-of-bounds and NaN
+  // return std::nullopt; RGB and empty bitmaps throw.
+  EXPECT_EQ(bitmap.InterpolateBilinearGrey(10.0, 9.0),
+            static_cast<double>(bitmap.GetPixel(10, 9)->r));
   EXPECT_FALSE(bitmap.InterpolateBilinearGrey(-0.1, 3.0).has_value());
-  EXPECT_FALSE(bitmap.InterpolateBilinearGrey(10.0, 3.0).has_value());
-  EXPECT_FALSE(bitmap.InterpolateBilinearGrey(3.0, 9.0).has_value());
+  EXPECT_FALSE(bitmap.InterpolateBilinearGrey(10.1, 3.0).has_value());
+  EXPECT_FALSE(bitmap.InterpolateBilinearGrey(3.0, 9.1).has_value());
   EXPECT_FALSE(bitmap
                    .InterpolateBilinearGrey(
                        std::numeric_limits<double>::quiet_NaN(), 3.0)
@@ -454,15 +457,17 @@ TEST(Bitmap, InterpolateBilinearGreyWithGradients) {
 TEST(Bitmap, InterpolateBilinearOutOfBounds) {
   Bitmap bitmap(11, 10, /*as_rgb=*/true);
   bitmap.Fill(BitmapColor<uint8_t>(1, 2, 3));
-  // x at the right boundary: x0=10, x1=11 >= width_=11
-  EXPECT_FALSE(bitmap.InterpolateBilinear(10.0, 5.0).has_value());
-  // y at the bottom boundary: y0=9, y1=10 >= height_=10
-  EXPECT_FALSE(bitmap.InterpolateBilinear(5.0, 9.0).has_value());
-  // Negative x: x0=-1 < 0
+  // Exact right/bottom boundaries are valid.
+  EXPECT_EQ(bitmap.InterpolateBilinear(10.0, 5.0), BitmapColor<float>(1, 2, 3));
+  EXPECT_EQ(bitmap.InterpolateBilinear(5.0, 9.0), BitmapColor<float>(1, 2, 3));
+  EXPECT_EQ(bitmap.InterpolateBilinear(10.0, 9.0), BitmapColor<float>(1, 2, 3));
+  // Past right/bottom boundaries.
+  EXPECT_FALSE(bitmap.InterpolateBilinear(10.1, 5.0).has_value());
+  EXPECT_FALSE(bitmap.InterpolateBilinear(5.0, 9.1).has_value());
+  // Negative x/y.
   EXPECT_FALSE(bitmap.InterpolateBilinear(-0.5, 5.0).has_value());
-  // Negative y: y0=-1 < 0
   EXPECT_FALSE(bitmap.InterpolateBilinear(5.0, -0.5).has_value());
-  // Empty bitmap
+  // Empty bitmap.
   EXPECT_FALSE(Bitmap().InterpolateBilinear(0.0, 0.0).has_value());
 }
 

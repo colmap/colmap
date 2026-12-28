@@ -22,8 +22,8 @@ struct GrayscaleImageLevel {
   // Bilinearly interpolate intensity and optional analytical derivatives w.r.t.
   // full-resolution COLMAP image coordinates (full_x, full_y).
   // Returns std::nullopt if the mapped level index (u, v) lies outside the
-  // valid interpolation domain [0, bitmap.Width() - 1) x
-  // [0, bitmap.Height() - 1).
+  // valid interpolation domain [0, bitmap.Width() - 1] x
+  // [0, bitmap.Height() - 1].
   inline std::optional<double> InterpolateBilinear(double full_x,
                                                    double full_y,
                                                    double* dx = nullptr,
