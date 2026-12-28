@@ -25,8 +25,12 @@ from typing import Any
 
 import pycolmap
 
-from ..packaging import MAX_ASSET_BYTES, add_bytes, download_cc_by_4_license
-from ..tartanair.package_tartanair_v2 import RemoteZip
+from ..packaging import (
+    MAX_ASSET_BYTES,
+    RemoteZip,
+    add_bytes,
+    download_cc_by_4_license,
+)
 from ..utils import sha256
 from . import (
     CHECKSUMS_PATH,
