@@ -10,7 +10,6 @@ from .tum_format import (
     interpolate_pose,
     parse_groundtruth_poses,
     parse_rgb_list,
-    slerp_xyzw,
 )
 
 
@@ -27,15 +26,13 @@ def test_parse_rgb_and_groundtruth_lists() -> None:
     np.testing.assert_allclose(gt[1][2], [0.0, 0.0, 0.0, 1.0])
 
 
-def test_slerp_and_interpolate_pose() -> None:
+def test_interpolate_pose() -> None:
     q0 = np.array([0.0, 0.0, 0.0, 1.0])
     # 90 deg around Z, stored with negated sign to test shortest-arc SLERP.
     q1 = -np.array([0.0, 0.0, math.sin(math.pi / 4), math.cos(math.pi / 4)])
-    q_mid = slerp_xyzw(q0, q1, 0.5)
     expected = np.array(
         [0.0, 0.0, math.sin(math.pi / 8), math.cos(math.pi / 8)]
     )
-    np.testing.assert_allclose(q_mid, expected, atol=1e-7)
 
     gt = [
         (1.0, np.array([0.0, 0.0, 0.0]), q0),
@@ -52,4 +49,7 @@ def test_slerp_and_interpolate_pose() -> None:
     assert res is not None
     trans, quat = res
     np.testing.assert_allclose(trans, [0.2, 0.0, 0.0], atol=1e-7)
+    # Quaternions q and -q represent the same SO(3) rotation.
+    if float(np.dot(quat, expected)) < 0.0:
+        quat = -quat
     np.testing.assert_allclose(quat, expected, atol=1e-7)

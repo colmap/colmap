@@ -91,6 +91,9 @@ class DatasetTUMDynamic(Dataset):
                         "--camera_mode",
                         "single",
                     ],
+                    scene_depth=metadata.get(
+                        "scene_depth", entry.get("scene_depth")
+                    ),
                 )
             )
         return scene_infos

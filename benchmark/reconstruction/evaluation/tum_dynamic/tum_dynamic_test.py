@@ -113,6 +113,7 @@ def test_dataset_list_and_prepare_scene(tmp_path: Path) -> None:
         "--camera_mode",
         "single",
     ]
+    assert info.scene_depth == 2.701
 
     dataset.prepare_scene(info)
     reloaded = pycolmap.Reconstruction(str(info.sparse_gt_path))

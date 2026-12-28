@@ -21,6 +21,7 @@ import PIL.Image
 import requests
 
 if TYPE_CHECKING:
+    from ..packaging import add_bytes, download_cc_by_4_license
     from .tartanair_v2 import (
         MANIFEST_PATH,
         SceneSelection,
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
     )
 else:
     try:
+        from ..packaging import add_bytes, download_cc_by_4_license
         from .tartanair_v2 import (
             MANIFEST_PATH,
             SceneSelection,
@@ -40,6 +42,7 @@ else:
             shard_name,
         )
     except ImportError:  # Support direct execution as a packaging script.
+        from packaging import add_bytes, download_cc_by_4_license
         from tartanair_v2 import (
             MANIFEST_PATH,
             SceneSelection,
@@ -200,39 +203,11 @@ class RemoteZip:
         return data, member
 
 
-def add_bytes(archive: tarfile.TarFile, name: str, data: bytes) -> None:
-    info = tarfile.TarInfo(name)
-    info.size = len(data)
-    info.mode = 0o644
-    info.mtime = 0
-    info.uid = 0
-    info.gid = 0
-    info.uname = ""
-    info.gname = ""
-    archive.addfile(info, io.BytesIO(data))
-
-
 DEPTH_SIZE = (512, 256)
 DEPTH_SCALE = 8.0
 DEPTH_INVALID_VALUE = 0
 IMAGE_QUALITY = 97
 IMAGE_SUBSAMPLING = 0
-TARTANAIR_LICENSE_URL = (
-    "https://creativecommons.org/licenses/by/4.0/legalcode.txt"
-)
-TARTANAIR_LICENSE_SHA256 = (
-    "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411"
-)
-
-
-def download_tartanair_license() -> bytes:
-    response = requests.get(TARTANAIR_LICENSE_URL, timeout=60)
-    response.raise_for_status()
-    license_data = response.content
-    digest = hashlib.sha256(license_data).hexdigest()
-    if digest != TARTANAIR_LICENSE_SHA256:
-        raise RuntimeError(f"Unexpected TartanAir license SHA-256: {digest}")
-    return license_data
 
 
 def encode_image_jpeg(source_png: bytes) -> bytes:
@@ -435,7 +410,7 @@ def build_shard(
 
     temporary = target.with_suffix(target.suffix + ".part")
     remote_zips: dict[str, RemoteZip] = {}
-    license_data = download_tartanair_license()
+    license_data = download_cc_by_4_license()
     with tarfile.open(temporary, "w", format=tarfile.PAX_FORMAT) as archive:
         root = Path(__file__).parent
         add_bytes(archive, "TARTANAIR_LICENSE", license_data)

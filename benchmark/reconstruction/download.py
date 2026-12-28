@@ -448,13 +448,16 @@ def parse_args() -> argparse.Namespace:
         "--categories",
         nargs="+",
         default=[],
-        help="TartanAir categories to download; empty downloads all.",
+        help="Categories to download (TartanAir, TUM Dynamic); empty = all.",
     )
     parser.add_argument(
         "--scenes",
         nargs="+",
         default=[],
-        help="TartanAir or SMERF scenes to download; empty downloads all.",
+        help=(
+            "Scenes to download (TartanAir, SMERF, TUM Dynamic); "
+            "empty downloads all."
+        ),
     )
     return parser.parse_args()
 
