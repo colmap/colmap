@@ -402,6 +402,35 @@ def test_smerf_rejects_corrupt_archive(
     assert not (data_path / "nyc").exists()
 
 
+def test_bonn_dynamic_downloads_directly_and_skips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, download: ModuleType
+) -> None:
+    calls: list[str] = []
+
+    def fake_download_scene(
+        manifest: dict[str, object],
+        entry: dict[str, str],
+        scene_dir: Path,
+    ) -> None:
+        calls.append(entry["scene"])
+        (scene_dir / "images").mkdir(parents=True)
+        (scene_dir / "images/1548266469.91959.png").write_bytes(b"png")
+        (scene_dir / "poses.txt").write_text("# poses\n", encoding="ascii")
+        (scene_dir / "scene.json").write_text("{}\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        download.bonn_dynamic_dataset, "download_scene", fake_download_scene
+    )
+    data_path = tmp_path / "bonn-dynamic"
+    download.download_bonn_dynamic(data_path, scenes=["balloon"])
+    assert calls == ["balloon"]
+    assert (data_path / "balloon/balloon/poses.txt").is_file()
+
+    # Second call skips the already-downloaded scene.
+    download.download_bonn_dynamic(data_path, scenes=["balloon"])
+    assert calls == ["balloon"]
+
+
 @pytest.fixture
 def tum_dynamic_release(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, download: ModuleType

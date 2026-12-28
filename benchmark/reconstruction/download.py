@@ -11,6 +11,7 @@ from pathlib import Path
 
 import py7zr
 import requests
+from evaluation import bonn_dynamic as bonn_dynamic_dataset
 from evaluation import package_eth3d_undistorted
 from evaluation import smerf as smerf_dataset
 from evaluation import tum_dynamic as tum_dynamic_dataset
@@ -331,6 +332,39 @@ def download_smerf(data_path: Path, scenes: list[str] | None = None) -> None:
         archive_path.unlink()
 
 
+def download_bonn_dynamic(
+    data_path: Path,
+    categories: list[str] | None = None,
+    scenes: list[str] | None = None,
+) -> None:
+    """Downloads Bonn Dynamic scenes directly from ipb.uni-bonn.de."""
+    manifest = bonn_dynamic_dataset.load_manifest()
+    selected = [
+        entry
+        for entry in manifest["scenes"]
+        if (not categories or entry["category"] in categories)
+        and (not scenes or entry["scene"] in scenes)
+    ]
+    if not selected:
+        pycolmap.logging.warning("No Bonn Dynamic scenes matched the filters")
+        return
+
+    data_path.mkdir(parents=True, exist_ok=True)
+    for entry in selected:
+        category = entry["category"]
+        scene = entry["scene"]
+        scene_dir = data_path / category / scene
+        if (
+            (scene_dir / "images").is_dir()
+            and (scene_dir / "poses.txt").is_file()
+            and (scene_dir / "scene.json").is_file()
+        ):
+            pycolmap.logging.info(f"Skipping extracted Bonn Dynamic {scene}")
+            continue
+        pycolmap.logging.info(f"Downloading Bonn Dynamic {scene}")
+        bonn_dynamic_dataset.download_scene(manifest, entry, scene_dir)
+
+
 def download_tum_dynamic(
     data_path: Path,
     categories: list[str] | None = None,
@@ -388,6 +422,7 @@ DOWNLOADERS = {
     "imc2024": download_imc2024,
     "imc2025": download_imc2025,
     "blended-mvs": download_blended_mvs,
+    "bonn-dynamic": download_bonn_dynamic,
     "smerf": download_smerf,
     "tartanair-v2": download_tartanair_v2,
     "tum-dynamic": download_tum_dynamic,
@@ -420,14 +455,17 @@ def parse_args() -> argparse.Namespace:
         "--categories",
         nargs="+",
         default=[],
-        help="Categories to download (TartanAir, TUM Dynamic); empty = all.",
+        help=(
+            "Categories to download (TartanAir, TUM/Bonn Dynamic); "
+            "empty downloads all."
+        ),
     )
     parser.add_argument(
         "--scenes",
         nargs="+",
         default=[],
         help=(
-            "Scenes to download (TartanAir, SMERF, TUM Dynamic); "
+            "Scenes to download (TartanAir, SMERF, TUM/Bonn Dynamic); "
             "empty downloads all."
         ),
     )
@@ -446,6 +484,10 @@ def main() -> None:
             )
         elif dataset == "smerf":
             download_smerf(args.data_path / dataset, args.scenes)
+        elif dataset == "bonn-dynamic":
+            download_bonn_dynamic(
+                args.data_path / dataset, args.categories, args.scenes
+            )
         elif dataset == "tum-dynamic":
             download_tum_dynamic(
                 args.data_path / dataset, args.categories, args.scenes

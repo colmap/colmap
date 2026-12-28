@@ -39,6 +39,10 @@ import json
 import pickle
 
 from evaluation.blended_mvs import DatasetBlendedMVS
+from evaluation.bonn_dynamic import DatasetBonnDynamic
+from evaluation.bonn_dynamic import (
+    load_manifest as load_bonn_dynamic_manifest,
+)
 from evaluation.eth3d import (
     DatasetETH3DDistorted,
     DatasetETH3DUndistorted,
@@ -81,6 +85,7 @@ def _dataset_classes() -> dict[str, type[Dataset]]:
         "eth3d-undistorted-legacy": DatasetETH3DUndistortedLegacy,
         "eth3d-distorted": DatasetETH3DDistorted,
         "blended-mvs": DatasetBlendedMVS,
+        "bonn-dynamic": DatasetBonnDynamic,
         "imc2023": DatasetIMC2023,
         "imc2024": DatasetIMC2024,
         "imc2025": DatasetIMC2025,
@@ -153,6 +158,10 @@ def run_once(args: argparse.Namespace) -> MetricsByDatasetByCatByScene | None:
         metadata["smerf_manifest_version"] = load_smerf_manifest()["version"]
     if any(name.startswith("tartanair-v2-") for name in args.datasets):
         metadata["tartanair_manifest_version"] = load_manifest()["version"]
+    if "bonn-dynamic" in args.datasets:
+        metadata["bonn_dynamic_manifest_version"] = (
+            load_bonn_dynamic_manifest()["version"]
+        )
     if "tum-dynamic" in args.datasets:
         metadata["tum_dynamic_manifest_version"] = load_tum_dynamic_manifest()[
             "version"
