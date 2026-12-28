@@ -4,7 +4,6 @@
 
 import bisect
 import json
-import math
 from pathlib import Path
 
 import numpy as np
@@ -47,23 +46,6 @@ def parse_groundtruth_poses(
     return poses
 
 
-def slerp_xyzw(q0: np.ndarray, q1: np.ndarray, alpha: float) -> np.ndarray:
-    """Shortest-arc spherical linear interpolation for xyzw unit quaternions."""
-    dot = float(np.dot(q0, q1))
-    q1_adj = -q1 if dot < 0.0 else q1
-    dot = abs(dot)
-    if dot >= 0.999999:
-        out = (1.0 - alpha) * q0 + alpha * q1_adj
-    else:
-        theta = math.acos(min(dot, 1.0))
-        sin_theta = math.sin(theta)
-        w0 = math.sin((1.0 - alpha) * theta) / sin_theta
-        w1 = math.sin(alpha * theta) / sin_theta
-        out = w0 * q0 + w1 * q1_adj
-    out /= float(np.linalg.norm(out))
-    return out
-
-
 def interpolate_pose(
     timestamp: float,
     gt_timestamps: list[float],
@@ -88,9 +70,13 @@ def interpolate_pose(
         return None
 
     alpha = (timestamp - t0) / gap
-    trans = (1.0 - alpha) * trans0 + alpha * trans1
-    quat = slerp_xyzw(quat0, quat1, alpha)
-    return trans, quat
+    p0 = pycolmap.Rigid3d(pycolmap.Rotation3d(quat0), trans0)
+    p1 = pycolmap.Rigid3d(pycolmap.Rotation3d(quat1), trans1)
+    interp = pycolmap.Rigid3d.interpolate(p0, p1, alpha)
+    return (
+        np.asarray(interp.translation, dtype=np.float64).copy(),
+        np.asarray(interp.rotation.quat, dtype=np.float64).copy(),
+    )
 
 
 def build_gt_reconstruction(

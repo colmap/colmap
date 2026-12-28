@@ -24,42 +24,50 @@
     {
       "category": "sitting",
       "scene": "freiburg3_sitting_halfsphere",
-      "archive": "rgbd_dataset_freiburg3_sitting_halfsphere.tgz"
+      "archive": "rgbd_dataset_freiburg3_sitting_halfsphere.tgz",
+      "scene_depth": 2.156
     },
     {
       "category": "sitting",
       "scene": "freiburg3_sitting_rpy",
-      "archive": "rgbd_dataset_freiburg3_sitting_rpy.tgz"
+      "archive": "rgbd_dataset_freiburg3_sitting_rpy.tgz",
+      "scene_depth": 2.503
     },
     {
       "category": "sitting",
       "scene": "freiburg3_sitting_static",
-      "archive": "rgbd_dataset_freiburg3_sitting_static.tgz"
+      "archive": "rgbd_dataset_freiburg3_sitting_static.tgz",
+      "scene_depth": 2.541
     },
     {
       "category": "sitting",
       "scene": "freiburg3_sitting_xyz",
-      "archive": "rgbd_dataset_freiburg3_sitting_xyz.tgz"
+      "archive": "rgbd_dataset_freiburg3_sitting_xyz.tgz",
+      "scene_depth": 2.68
     },
     {
       "category": "walking",
       "scene": "freiburg3_walking_halfsphere",
-      "archive": "rgbd_dataset_freiburg3_walking_halfsphere.tgz"
+      "archive": "rgbd_dataset_freiburg3_walking_halfsphere.tgz",
+      "scene_depth": 2.45
     },
     {
       "category": "walking",
       "scene": "freiburg3_walking_rpy",
-      "archive": "rgbd_dataset_freiburg3_walking_rpy.tgz"
+      "archive": "rgbd_dataset_freiburg3_walking_rpy.tgz",
+      "scene_depth": 2.598
     },
     {
       "category": "walking",
       "scene": "freiburg3_walking_static",
-      "archive": "rgbd_dataset_freiburg3_walking_static.tgz"
+      "archive": "rgbd_dataset_freiburg3_walking_static.tgz",
+      "scene_depth": 2.958
     },
     {
       "category": "walking",
       "scene": "freiburg3_walking_xyz",
-      "archive": "rgbd_dataset_freiburg3_walking_xyz.tgz"
+      "archive": "rgbd_dataset_freiburg3_walking_xyz.tgz",
+      "scene_depth": 2.701
     }
   ]
 }

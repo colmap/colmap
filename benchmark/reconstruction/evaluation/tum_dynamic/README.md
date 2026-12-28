@@ -63,5 +63,5 @@ International (CC BY 4.0)** (`TUM_DYNAMIC_LICENSE`).
 ```bash
 cd benchmark/reconstruction
 python download.py --datasets tum-dynamic
-python evaluate.py --datasets tum-dynamic --run_name default
+python evaluate.py --datasets tum-dynamic --colmap_path /path/to/colmap --run_name default
 ```

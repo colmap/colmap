@@ -16,7 +16,6 @@ Example (from benchmark/reconstruction):
 """
 
 import argparse
-import hashlib
 import json
 import tarfile
 import tempfile
@@ -26,6 +25,7 @@ from typing import Any
 import numpy as np
 import requests
 
+from ..smerf.package_smerf import download_cc_by_4_license
 from ..tartanair.package_tartanair_v2 import add_bytes
 from ..tum_format import (
     interpolate_pose,
@@ -35,23 +35,7 @@ from ..tum_format import (
 from ..utils import sha256
 from . import CHECKSUMS_PATH, MANIFEST_PATH, archive_name, load_manifest
 
-CC_BY_4_0_LICENSE_URL = (
-    "https://creativecommons.org/licenses/by/4.0/legalcode.txt"
-)
-CC_BY_4_0_LICENSE_SHA256 = (
-    "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411"
-)
 MAX_ASSET_BYTES = 2 * 1024**3
-
-
-def download_cc_by_4_license() -> bytes:
-    response = requests.get(CC_BY_4_0_LICENSE_URL, timeout=60)
-    response.raise_for_status()
-    license_data = response.content
-    digest = hashlib.sha256(license_data).hexdigest()
-    if digest != CC_BY_4_0_LICENSE_SHA256:
-        raise RuntimeError(f"Unexpected CC BY 4.0 license SHA-256: {digest}")
-    return license_data
 
 
 def _download_archive(url: str, target: Path) -> None:
@@ -175,6 +159,8 @@ def build_scene_archive(
                 "num_images": len(selected),
                 "camera": manifest["camera"],
             }
+            if "scene_depth" in scene_entry:
+                scene_metadata["scene_depth"] = scene_entry["scene_depth"]
 
             output_path.mkdir(parents=True, exist_ok=True)
             filename = archive_name(manifest, scene)
@@ -185,6 +171,9 @@ def build_scene_archive(
                 temporary, mode="w", format=tarfile.PAX_FORMAT
             ) as out_tar:
                 add_bytes(out_tar, "TUM_DYNAMIC_LICENSE", license_data)
+                # Note: datasets-tum-dynamic-v1 checksums match the initial v1
+                # packaging (before README accuracy notes and manifest
+                # scene_depth were added).
                 add_bytes(out_tar, "TUM_DYNAMIC_README.md", readme_data)
                 add_bytes(out_tar, "tum_dynamic_manifest.json", manifest_bytes)
                 add_bytes(
@@ -243,13 +232,17 @@ def main() -> None:
     args = parse_args()
     manifest = load_manifest()
     all_entries = manifest["scenes"]
+    all_scenes = [e["scene"] for e in all_entries]
+    unknown = sorted(set(args.scenes) - set(all_scenes))
+    if unknown:
+        raise ValueError(
+            f"Unknown scene(s): {unknown}. Valid scenes: {all_scenes}"
+        )
     entries = (
         [e for e in all_entries if e["scene"] in args.scenes]
         if args.scenes
         else list(all_entries)
     )
-    if not entries:
-        raise ValueError("No TUM Dynamic scenes matched --scenes")
 
     license_data = download_cc_by_4_license()
     checksums: dict[str, str] = {}
