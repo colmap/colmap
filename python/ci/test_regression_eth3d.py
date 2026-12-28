@@ -53,12 +53,12 @@ def check_small_errors_or_exit(
             rotation_error, proj_center_error = map(float, line.split(","))
             num_images += 1
             if rotation_error > max_rotation_error:
-                logging.info(
+                logging.error(
                     "Exceeded rotation error threshold: %s", rotation_error
                 )
                 error = True
             if proj_center_error > max_proj_center_error:
-                logging.info(
+                logging.error(
                     "Exceeded projection center error threshold: %s",
                     proj_center_error,
                 )
@@ -191,6 +191,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO)
     args = parse_args()
 
     for dataset_name in args.dataset_names:
