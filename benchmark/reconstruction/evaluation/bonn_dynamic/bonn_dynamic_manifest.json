@@ -2,13 +2,7 @@
   "version": 1,
   "source": {
     "url": "https://www.ipb.uni-bonn.de/html/projects/rgbd_dynamic2019",
-    "homepage": "https://www.ipb.uni-bonn.de/data/rgbd-dynamic-dataset/",
-    "citation": "Palazzolo et al., IROS 2019"
-  },
-  "release": {
-    "repository": "colmap/colmap",
-    "tag": "datasets-bonn-dynamic-v1",
-    "archive_prefix": "bonn-dynamic-v1"
+    "homepage": "https://www.ipb.uni-bonn.de/data/rgbd-dynamic-dataset/"
   },
   "sampling": {
     "frame_stride": 5,
@@ -33,42 +27,50 @@
     {
       "category": "balloon",
       "scene": "balloon",
-      "archive": "rgbd_bonn_balloon.zip"
+      "archive": "rgbd_bonn_balloon.zip",
+      "scene_depth": 2.701
     },
     {
       "category": "balloon",
       "scene": "balloon2",
-      "archive": "rgbd_bonn_balloon2.zip"
+      "archive": "rgbd_bonn_balloon2.zip",
+      "scene_depth": 2.68
     },
     {
       "category": "crowd",
       "scene": "crowd",
-      "archive": "rgbd_bonn_crowd.zip"
+      "archive": "rgbd_bonn_crowd.zip",
+      "scene_depth": 2.908
     },
     {
       "category": "crowd",
       "scene": "crowd2",
-      "archive": "rgbd_bonn_crowd2.zip"
+      "archive": "rgbd_bonn_crowd2.zip",
+      "scene_depth": 2.933
     },
     {
       "category": "moving_nonobstructing_box",
       "scene": "moving_nonobstructing_box",
-      "archive": "rgbd_bonn_moving_nonobstructing_box.zip"
+      "archive": "rgbd_bonn_moving_nonobstructing_box.zip",
+      "scene_depth": 2.309
     },
     {
       "category": "moving_nonobstructing_box",
       "scene": "moving_nonobstructing_box2",
-      "archive": "rgbd_bonn_moving_nonobstructing_box2.zip"
+      "archive": "rgbd_bonn_moving_nonobstructing_box2.zip",
+      "scene_depth": 2.424
     },
     {
       "category": "person_tracking",
       "scene": "person_tracking",
-      "archive": "rgbd_bonn_person_tracking.zip"
+      "archive": "rgbd_bonn_person_tracking.zip",
+      "scene_depth": 2.513
     },
     {
       "category": "person_tracking",
       "scene": "person_tracking2",
-      "archive": "rgbd_bonn_person_tracking2.zip"
+      "archive": "rgbd_bonn_person_tracking2.zip",
+      "scene_depth": 2.63
     }
   ]
 }

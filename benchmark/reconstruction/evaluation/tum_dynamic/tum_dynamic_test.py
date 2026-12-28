@@ -9,7 +9,8 @@ import numpy as np
 
 import pycolmap
 
-from . import DatasetTUMDynamic, build_gt_reconstruction, load_manifest
+from ..tum_format import build_gt_reconstruction
+from . import DatasetTUMDynamic, load_manifest
 
 
 def _write_fake_scene(
