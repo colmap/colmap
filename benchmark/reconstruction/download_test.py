@@ -520,3 +520,30 @@ def test_tum_dynamic_rejects_corrupt_archive(
         download.download_tum_dynamic(data_path)
     assert not (data_path / f"{filename}.part").exists()
     assert not (data_path / "walking").exists()
+
+
+def test_download_strecha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, download: ModuleType
+) -> None:
+    def fake_download_file(url: str, target_folder: Path) -> str:
+        filename = url.split("/")[-1]
+        root = "repository-commit/Benchmarking_Camera_Calibration_2008"
+        with zipfile.ZipFile(target_folder / filename, mode="w") as archive:
+            for member in [
+                "repository-commit/Readme.txt",
+                f"{root}/castle-P30/gt_dense_cameras/0000.jpg.camera",
+                f"{root}/castle-P30/images/0000.jpg",
+                f"{root}/castle-P30/images/K.txt",
+            ]:
+                archive.writestr(member, "data")
+        return filename
+
+    monkeypatch.setattr(download, "download_file", fake_download_file)
+    data_path = tmp_path / "strecha"
+    download.download_strecha(data_path)
+
+    files = [path for path in data_path.rglob("*") if path.is_file()]
+    assert sorted(path.relative_to(data_path).as_posix() for path in files) == [
+        "castle-P30/gt_dense_cameras/0000.jpg.camera",
+        "castle-P30/images/0000.jpg",
+    ]

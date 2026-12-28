@@ -212,6 +212,31 @@ def download_blended_mvs(data_path: Path) -> None:
         (target_folder / filename).unlink(missing_ok=True)
 
 
+STRECHA_COMMIT = "348a981ef51112e9848acfb20004f4ed6fbc6ce3"
+
+
+def download_strecha(data_path: Path) -> None:
+    data_path.mkdir(parents=True, exist_ok=True)
+
+    pycolmap.logging.info("Downloading Strecha")
+    filename = download_file(
+        "https://github.com/openMVG/SfM_quality_evaluation/archive/"
+        f"{STRECHA_COMMIT}.zip",
+        data_path,
+    )
+
+    pycolmap.logging.info("Extracting Strecha")
+    archive_path = data_path / filename
+    with zipfile.ZipFile(archive_path, mode="r") as archive:
+        for member in archive.infolist():
+            if not member.filename.endswith((".jpg", ".jpg.camera")):
+                continue
+            # Strip the two folders above <scene>/<images|gt_dense_cameras>/.
+            member.filename = member.filename.split("/", maxsplit=2)[-1]
+            archive.extract(member, data_path)
+    archive_path.unlink()
+
+
 def _download_verified_file(url: str, target: Path, expected: str) -> None:
     """Downloads url to target, unless target exists with the expected SHA256.
 
@@ -424,6 +449,7 @@ DOWNLOADERS = {
     "blended-mvs": download_blended_mvs,
     "bonn-dynamic": download_bonn_dynamic,
     "smerf": download_smerf,
+    "strecha": download_strecha,
     "tartanair-v2": download_tartanair_v2,
     "tum-dynamic": download_tum_dynamic,
 }
