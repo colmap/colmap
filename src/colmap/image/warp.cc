@@ -29,6 +29,8 @@ float GetPixelConstantBorder(const float* data,
   }
 }
 
+// Keep this cold outer-border fallback out of the per-pixel warp loop; inlining
+// a second copy of Bitmap::InterpolateBilinear slows interior warps down.
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #elif defined(_MSC_VER)
