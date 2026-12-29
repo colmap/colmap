@@ -62,30 +62,22 @@ void CheckBitmapsTransposed(const Bitmap& bitmap1, const Bitmap& bitmap2) {
 }  // namespace
 
 TEST(Warp, IdenticalCameras) {
-  const Camera target =
-      Camera::CreateFromModelId(1, CameraModelId::kPinhole, 500.37, 4, 3);
-  for (const auto model : {CameraModelId::kSimplePinhole,
-                           CameraModelId::kPinhole,
-                           CameraModelId::kSimpleRadial}) {
-    const Camera source = Camera::CreateFromModelId(1, model, 500.37, 4, 3);
-    for (const bool as_rgb : {false, true}) {
-      const Bitmap image = GenerateRandomBitmap(4, 3, as_rgb);
-      Bitmap warped;
-      WarpImageBetweenCameras(
-          WarpImageOptions(), source, target, image, &warped);
-      CheckBitmapsExactlyEqual(image, warped);
+  for (const auto& [w, h] :
+       std::initializer_list<std::pair<int, int>>{{4, 3}, {1, 1}}) {
+    const Camera target =
+        Camera::CreateFromModelId(1, CameraModelId::kPinhole, 500.37, w, h);
+    for (const auto model : {CameraModelId::kSimplePinhole,
+                             CameraModelId::kPinhole,
+                             CameraModelId::kSimpleRadial}) {
+      const Camera source = Camera::CreateFromModelId(1, model, 500.37, w, h);
+      for (const bool as_rgb : {false, true}) {
+        const Bitmap image = GenerateRandomBitmap(w, h, as_rgb);
+        Bitmap warped;
+        WarpImageBetweenCameras(
+            WarpImageOptions(), source, target, image, &warped);
+        CheckBitmapsExactlyEqual(image, warped);
+      }
     }
-  }
-
-  // Edge case: 1x1 image (grayscale and RGB).
-  const Camera tiny_cam =
-      Camera::CreateFromModelId(1, CameraModelId::kPinhole, 1, 1, 1);
-  for (const bool as_rgb : {false, true}) {
-    const Bitmap tiny_image = GenerateRandomBitmap(1, 1, as_rgb);
-    Bitmap tiny_warped;
-    WarpImageBetweenCameras(
-        WarpImageOptions(), tiny_cam, tiny_cam, tiny_image, &tiny_warped);
-    CheckBitmapsExactlyEqual(tiny_image, tiny_warped);
   }
 
   // Downsampling below direct_warp_min_scale warps at source resolution before
@@ -100,48 +92,38 @@ TEST(Warp, IdenticalCameras) {
   Bitmap downsampled;
   WarpImageBetweenCameras(
       WarpImageOptions(), full_cam, small_cam, uniform_image, &downsampled);
-  ASSERT_EQ(downsampled.Width(), 8);
-  ASSERT_EQ(downsampled.Height(), 8);
-  for (int y = 0; y < downsampled.Height(); ++y) {
-    for (int x = 0; x < downsampled.Width(); ++x) {
-      EXPECT_EQ(downsampled.GetPixel(x, y), BitmapColor<uint8_t>(200));
-    }
-  }
+  Bitmap expected(8, 8, false);
+  expected.Fill(BitmapColor<uint8_t>(200));
+  CheckBitmapsExactlyEqual(expected, downsampled);
 }
 
 TEST(Warp, BilinearOuterBorderClamping) {
   Bitmap src(2, 2, /*as_rgb=*/false);
-  src.SetPixel(0, 0, BitmapColor<uint8_t>(20));
-  src.SetPixel(1, 0, BitmapColor<uint8_t>(60));
-  src.SetPixel(0, 1, BitmapColor<uint8_t>(100));
-  src.SetPixel(1, 1, BitmapColor<uint8_t>(140));
+  src.RowMajorData() = {20, 60, 100, 140};
 
-  // Target pixel (0, 0) has center (0.5, 0.5); translation (tx, ty) shifts the
-  // sampled grid coordinate to (tx, ty).
-  auto sample_at = [&](const double sx, const double sy) {
+  // Exact half-pixel ties return black; outer strips clamp to edge pixels and
+  // interpolate along the unclamped axis.
+  for (const auto& [sx, sy, expected] :
+       std::initializer_list<std::tuple<double, double, uint8_t>>{
+           {-0.5, 0.0, 0},
+           {-0.25, 0.0, 20},
+           {-0.25, 0.5, 60},
+           {0.0, -0.5, 0},
+           {0.5, -0.25, 40},
+           {1.0, 1.0, 140},
+           {1.25, 0.5, 100},
+           {1.5, 0.0, 0},
+           {0.5, 1.25, 120},
+           {0.0, 1.5, 0}}) {
     Eigen::Matrix3d H = Eigen::Matrix3d::Identity();
     H(0, 2) = sx;
     H(1, 2) = sy;
     Bitmap dst(1, 1, /*as_rgb=*/false);
     WarpImageWithHomography(H, src, &dst);
-    return dst.GetPixel(0, 0)->r;
-  };
+    EXPECT_EQ(dst.GetPixel(0, 0)->r, expected);
+  }
 
-  // Exact half-pixel ties return black; outer strips clamp to edge pixels and
-  // interpolate along the unclamped axis.
-  EXPECT_EQ(sample_at(-0.5, 0.0), 0);
-  EXPECT_EQ(sample_at(-0.25, 0.0), 20);
-  EXPECT_EQ(sample_at(-0.25, 0.5), 60);
-  EXPECT_EQ(sample_at(0.0, -0.5), 0);
-  EXPECT_EQ(sample_at(0.5, -0.25), 40);
-  EXPECT_EQ(sample_at(1.0, 1.0), 140);
-  EXPECT_EQ(sample_at(1.25, 0.5), 100);
-  EXPECT_EQ(sample_at(1.5, 0.0), 0);
-  EXPECT_EQ(sample_at(0.5, 1.25), 120);
-  EXPECT_EQ(sample_at(0.0, 1.5), 0);
-
-  // Non-finite homography translations return black for both interpolation
-  // modes.
+  // Non-finite homography translations return black for both modes.
   const Camera cam =
       Camera::CreateFromModelId(1, CameraModelId::kPinhole, 1, 2, 2);
   Eigen::Matrix3d H_nan = Eigen::Matrix3d::Identity();
