@@ -155,7 +155,11 @@ class GpuMat {
 
 template <typename T>
 GpuMat<T>::GpuMat(const size_t width, const size_t height, const size_t depth)
-    : array_ptr_(nullptr), width_(width), height_(height), depth_(depth) {
+    : array_ptr_(nullptr),
+      pitch_(0),
+      width_(width),
+      height_(height),
+      depth_(depth) {
   CUDA_SAFE_CALL(cudaMallocPitch(
       (void**)&array_ptr_, &pitch_, width_ * sizeof(T), height_ * depth_));
 

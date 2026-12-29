@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "source": {
+    "url": "https://cvg.cit.tum.de/rgbd/dataset/freiburg3",
+    "homepage": "https://cvg.cit.tum.de/data/datasets/rgbd-dataset",
+    "license": "CC-BY-4.0"
+  },
+  "release": {
+    "repository": "colmap/colmap",
+    "tag": "datasets-tum-dynamic-v1",
+    "archive_prefix": "tum-dynamic-v1"
+  },
+  "sampling": {
+    "frame_stride": 5,
+    "max_pose_gap_s": 0.1
+  },
+  "camera": {
+    "model": "PINHOLE",
+    "width": 640,
+    "height": 480,
+    "params": [535.4, 539.2, 320.1, 247.6]
+  },
+  "scenes": [
+    {
+      "category": "sitting",
+      "scene": "freiburg3_sitting_halfsphere",
+      "archive": "rgbd_dataset_freiburg3_sitting_halfsphere.tgz",
+      "scene_depth": 2.156
+    },
+    {
+      "category": "sitting",
+      "scene": "freiburg3_sitting_rpy",
+      "archive": "rgbd_dataset_freiburg3_sitting_rpy.tgz",
+      "scene_depth": 2.503
+    },
+    {
+      "category": "sitting",
+      "scene": "freiburg3_sitting_static",
+      "archive": "rgbd_dataset_freiburg3_sitting_static.tgz",
+      "scene_depth": 2.541
+    },
+    {
+      "category": "sitting",
+      "scene": "freiburg3_sitting_xyz",
+      "archive": "rgbd_dataset_freiburg3_sitting_xyz.tgz",
+      "scene_depth": 2.68
+    },
+    {
+      "category": "walking",
+      "scene": "freiburg3_walking_halfsphere",
+      "archive": "rgbd_dataset_freiburg3_walking_halfsphere.tgz",
+      "scene_depth": 2.45
+    },
+    {
+      "category": "walking",
+      "scene": "freiburg3_walking_rpy",
+      "archive": "rgbd_dataset_freiburg3_walking_rpy.tgz",
+      "scene_depth": 2.598
+    },
+    {
+      "category": "walking",
+      "scene": "freiburg3_walking_static",
+      "archive": "rgbd_dataset_freiburg3_walking_static.tgz",
+      "scene_depth": 2.958
+    },
+    {
+      "category": "walking",
+      "scene": "freiburg3_walking_xyz",
+      "archive": "rgbd_dataset_freiburg3_walking_xyz.tgz",
+      "scene_depth": 2.701
+    }
+  ]
+}
