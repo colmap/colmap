@@ -7,6 +7,9 @@
 #include "colmap/sensor/models.h"
 #include "colmap/util/eigen_matchers.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -47,81 +50,201 @@ TEST(ReprojErrorCostFunctor, Nominal) {
   EXPECT_EQ(residuals[1], 0);
 }
 
+void ExpectZeroesResidualsAndJacobians(
+    const ceres::CostFunction& cost_function,
+    const std::vector<const double*>& parameters) {
+  const std::vector<int32_t>& block_sizes =
+      cost_function.parameter_block_sizes();
+  double residuals[2] = {1.0, 1.0};
+  std::vector<std::vector<double>> jac_storage(block_sizes.size());
+  std::vector<double*> jacobians(block_sizes.size());
+  for (size_t i = 0; i < block_sizes.size(); ++i) {
+    jac_storage[i].assign(2 * block_sizes[i], 1.0);
+    jacobians[i] = jac_storage[i].data();
+  }
+  EXPECT_TRUE(
+      cost_function.Evaluate(parameters.data(), residuals, jacobians.data()));
+  EXPECT_EQ(residuals[0], 0.0);
+  EXPECT_EQ(residuals[1], 0.0);
+  for (const auto& jac : jac_storage) {
+    for (double v : jac) {
+      EXPECT_EQ(v, 0.0);
+    }
+  }
+}
+
 TEST(AnalyticalReprojError, BehindCameraZeroesResidualsAndJacobians) {
   using CameraModel = SimplePinholeCameraModel;
-  constexpr int kNumParams = CameraModel::num_params;
   const Eigen::Vector2d kPoint2D = Eigen::Vector2d::Zero();
+  const double identity_pose[7] = {0, 0, 0, 1, 0, 0, 0};
+  const double point3D[3] = {0, 0, -1};
+  const double camera_params[CameraModel::num_params] = {1, 0, 0};
 
-  double cam_from_world[7] = {0, 0, 0, 1, 0, 0, 0};
-  double point3D[3] = {0, 0, -1};
-  double camera_params[kNumParams] = {1, 0, 0};
-  const double* parameters[3] = {point3D, cam_from_world, camera_params};
-
-  double residuals[2] = {1, 1};
-  double j_point[6], j_pose[14], j_params[2 * kNumParams];
-  for (double& v : j_point) v = 1;
-  for (double& v : j_pose) v = 1;
-  for (double& v : j_params) v = 1;
-  double* jacobians[3] = {j_point, j_pose, j_params};
-
-  AnalyticalReprojErrorCostFunction<CameraModel> cost_function(kPoint2D);
-  EXPECT_TRUE(cost_function.Evaluate(parameters, residuals, jacobians));
-  EXPECT_EQ(residuals[0], 0);
-  EXPECT_EQ(residuals[1], 0);
-  for (double v : j_point) EXPECT_EQ(v, 0);
-  for (double v : j_pose) EXPECT_EQ(v, 0);
-  for (double v : j_params) EXPECT_EQ(v, 0);
-
-  for (double& v : residuals) v = 1;
-  for (double& v : j_point) v = 1;
-  for (double& v : j_params) v = 1;
-  const double* const_pose_parameters[2] = {point3D, camera_params};
-  double* const_pose_jacobians[2] = {j_point, j_params};
-  AnalyticalReprojErrorConstantPoseCostFunction<CameraModel>
-      const_pose_cost_function(kPoint2D, Rigid3d());
-  EXPECT_TRUE(const_pose_cost_function.Evaluate(
-      const_pose_parameters, residuals, const_pose_jacobians));
-  EXPECT_EQ(residuals[0], 0);
-  EXPECT_EQ(residuals[1], 0);
-  for (double v : j_point) EXPECT_EQ(v, 0);
-  for (double v : j_params) EXPECT_EQ(v, 0);
+  ExpectZeroesResidualsAndJacobians(
+      AnalyticalReprojErrorCostFunction<CameraModel>(kPoint2D),
+      {point3D, identity_pose, camera_params});
+  ExpectZeroesResidualsAndJacobians(
+      AnalyticalReprojErrorConstantPoseCostFunction<CameraModel>(kPoint2D,
+                                                                 Rigid3d()),
+      {point3D, camera_params});
+  ExpectZeroesResidualsAndJacobians(
+      AnalyticalReprojErrorConstantPoint3DCostFunction<CameraModel>(
+          kPoint2D, Eigen::Vector3d(0, 0, -1)),
+      {identity_pose, camera_params});
+  ExpectZeroesResidualsAndJacobians(
+      AnalyticalRigReprojErrorCostFunction<CameraModel>(kPoint2D),
+      {point3D, identity_pose, identity_pose, camera_params});
+  ExpectZeroesResidualsAndJacobians(
+      AnalyticalRigReprojErrorConstantRigCostFunction<CameraModel>(kPoint2D,
+                                                                   Rigid3d()),
+      {point3D, identity_pose, camera_params});
+  for (const bool use_log_scale : {true, false}) {
+    const double scaled_pose[8] = {
+        0, 0, 0, 1, 0, 0, 0, use_log_scale ? 0.0 : 1.0};
+    ExpectZeroesResidualsAndJacobians(
+        AnalyticalScaledRigReprojErrorCostFunction<CameraModel>(kPoint2D,
+                                                                use_log_scale),
+        {point3D, identity_pose, scaled_pose, camera_params});
+  }
 }
 
-// Helper that constructs a Ceres GradientChecker across Ceres versions.
-ceres::GradientChecker MakeGradientChecker(
-    ceres::CostFunction* cost_function,
-    const ceres::NumericDiffOptions& numeric_diff_options) {
-  return ceres::GradientChecker(
-      cost_function,
-#if CERES_VERSION_MAJOR >= 3 || \
-    (CERES_VERSION_MAJOR == 2 && CERES_VERSION_MINOR >= 1)
-      static_cast<const std::vector<const ceres::Manifold*>*>(nullptr),
-#else
-      static_cast<const std::vector<const ceres::LocalParameterization*>*>(
-          nullptr),
-#endif
-      numeric_diff_options);
+// Compares analytical residuals and full Jacobians against Ceres autodiff.
+// When check_partial_jacobians is true, also verifies jacobians == nullptr and
+// single-block-null Jacobian evaluations match the full-Jacobian result.
+void ExpectAnalyticalMatchesAutoDiff(
+    ceres::CostFunction* analytical,
+    ceres::CostFunction* autodiff,
+    const std::vector<double*>& parameter_blocks,
+    bool check_partial_jacobians = false) {
+  constexpr double kEps = 1e-10;
+
+  const std::vector<int32_t>& block_sizes = analytical->parameter_block_sizes();
+  const size_t num_blocks = block_sizes.size();
+  ASSERT_EQ(block_sizes, autodiff->parameter_block_sizes());
+  ASSERT_EQ(analytical->num_residuals(), 2);
+  ASSERT_EQ(autodiff->num_residuals(), 2);
+  ASSERT_EQ(parameter_blocks.size(), num_blocks);
+
+  Eigen::Vector2d analytical_res;
+  Eigen::Vector2d autodiff_res;
+  std::vector<std::vector<double>> analytical_jac_storage(num_blocks);
+  std::vector<std::vector<double>> autodiff_jac_storage(num_blocks);
+  std::vector<double*> analytical_jacs(num_blocks);
+  std::vector<double*> autodiff_jacs(num_blocks);
+  for (size_t i = 0; i < num_blocks; ++i) {
+    analytical_jac_storage[i].assign(2 * block_sizes[i], 0.0);
+    autodiff_jac_storage[i].assign(2 * block_sizes[i], 0.0);
+    analytical_jacs[i] = analytical_jac_storage[i].data();
+    autodiff_jacs[i] = autodiff_jac_storage[i].data();
+  }
+
+  ASSERT_TRUE(analytical->Evaluate(
+      parameter_blocks.data(), analytical_res.data(), analytical_jacs.data()));
+  ASSERT_TRUE(autodiff->Evaluate(
+      parameter_blocks.data(), autodiff_res.data(), autodiff_jacs.data()));
+  EXPECT_THAT(analytical_res, EigenMatrixNear(autodiff_res, kEps));
+  for (size_t i = 0; i < num_blocks; ++i) {
+    const Eigen::Map<
+        const Eigen::Matrix<double, 2, Eigen::Dynamic, Eigen::RowMajor>>
+        j_an(analytical_jac_storage[i].data(), 2, block_sizes[i]);
+    const Eigen::Map<
+        const Eigen::Matrix<double, 2, Eigen::Dynamic, Eigen::RowMajor>>
+        j_ad(autodiff_jac_storage[i].data(), 2, block_sizes[i]);
+    EXPECT_THAT(j_an, EigenMatrixNear(j_ad, kEps)) << "Jacobian block " << i;
+  }
+
+  if (check_partial_jacobians) {
+    Eigen::Vector2d res_no_jac;
+    ASSERT_TRUE(analytical->Evaluate(
+        parameter_blocks.data(), res_no_jac.data(), nullptr));
+    EXPECT_EQ(res_no_jac, analytical_res);
+
+    for (size_t skip = 0; skip < num_blocks; ++skip) {
+      Eigen::Vector2d res;
+      std::vector<std::vector<double>> sub_storage(num_blocks);
+      std::vector<double*> sub_jacs(num_blocks, nullptr);
+      for (size_t i = 0; i < num_blocks; ++i) {
+        if (i != skip) {
+          sub_storage[i].assign(2 * block_sizes[i], -12345.0);
+          sub_jacs[i] = sub_storage[i].data();
+        }
+      }
+      ASSERT_TRUE(analytical->Evaluate(
+          parameter_blocks.data(), res.data(), sub_jacs.data()));
+      EXPECT_EQ(res, analytical_res);
+      for (size_t i = 0; i < num_blocks; ++i) {
+        if (i != skip) {
+          EXPECT_EQ(sub_storage[i], analytical_jac_storage[i]);
+        }
+      }
+    }
+  }
 }
 
-// Validates the fully-variable analytical reprojection error cost function
-// against both the numeric Jacobian and the autodiff residual. The numeric
-// (Ridders) Jacobian comparison uses a looser tolerance than the residual
-// comparison, since finite differences on higher-order distortion models do
-// not reach full double precision; the exact analytical Jacobians are verified
-// separately against Ceres Jets in sensor/models_jacobian_test.
 template <typename CameraModel>
-void TestAnalyticalReprojError(const std::vector<double>& camera_params) {
+struct CameraModelTag {
+  using Model = CameraModel;
+};
+
+template <typename Func>
+void RunForAllCameraModels(const Func& func) {
+  func(CameraModelTag<SimplePinholeCameraModel>{}, {200, 100, 120});
+  func(CameraModelTag<PinholeCameraModel>{}, {200, 210, 100, 120});
+  func(CameraModelTag<SimpleRadialCameraModel>{}, {200, 100, 120, 0.1});
+  func(CameraModelTag<RadialCameraModel>{}, {200, 100, 120, 0.1, 0.05});
+  func(CameraModelTag<OpenCVCameraModel>{},
+       {200, 210, 100, 120, -0.1, 0.05, -0.001, 0.002});
+  func(
+      CameraModelTag<FullOpenCVCameraModel>{},
+      {200, 210, 100, 120, -0.1, 0.05, -0.001, 0.002, 0.01, 0.02, -0.02, 0.01});
+  func(CameraModelTag<FOVCameraModel>{}, {200, 210, 100, 120, 0.9});
+  func(CameraModelTag<SimpleRadialFisheyeCameraModel>{}, {200, 100, 120, 0.1});
+  func(CameraModelTag<RadialFisheyeCameraModel>{}, {200, 100, 120, 0.1, 0.02});
+  func(CameraModelTag<OpenCVFisheyeCameraModel>{},
+       {200, 210, 100, 120, -0.05, 0.02, -0.001, 0.001});
+  func(CameraModelTag<ThinPrismFisheyeCameraModel>{},
+       {200,
+        210,
+        100,
+        120,
+        -0.05,
+        0.02,
+        -0.001,
+        0.001,
+        0.001,
+        0.002,
+        0.001,
+        -0.001});
+  func(CameraModelTag<RadTanThinPrismFisheyeModel>{},
+       {200,
+        210,
+        100,
+        120,
+        -0.05,
+        0.02,
+        -0.005,
+        0.001,
+        0.0005,
+        0.0002,
+        -0.001,
+        0.001,
+        0.001,
+        -0.001,
+        0.0005,
+        -0.0005});
+  func(CameraModelTag<SimpleFisheyeCameraModel>{}, {200, 100, 120});
+  func(CameraModelTag<FisheyeCameraModel>{}, {200, 210, 100, 120});
+  func(CameraModelTag<SimpleDivisionCameraModel>{}, {200, 100, 120, 0.1});
+  func(CameraModelTag<DivisionCameraModel>{}, {200, 210, 100, 120, 0.1});
+  func(CameraModelTag<EUCMCameraModel>{}, {200, 210, 100, 120, 0.6, 1.2});
+  func(CameraModelTag<SkewedPinholeCameraModel>{}, {200, 210, 100, 120, 0.5});
+  func(CameraModelTag<EquirectangularCameraModel>{}, {1000, 500});
+}
+
+template <typename Func>
+void ForEachValidCameraSample(const Func& func) {
   SetPRNGSeed(42);
-  constexpr double kJacEps = 1e-4;
-  constexpr double kResEps = 1e-9;
-
-  const Eigen::Vector2d kPoint2D(200, 300);
-  auto analytical_cost_function =
-      std::make_unique<AnalyticalReprojErrorCostFunction<CameraModel>>(
-          kPoint2D);
-  std::unique_ptr<ceres::CostFunction> auto_diff_cost_function(
-      ReprojErrorCostFunctor<CameraModel>::Create(kPoint2D));
-
+  int checked = 0;
   for (const double x : {-1, 0, 1}) {
     for (const double y : {-1, 0, 1}) {
       for (const double z : {0, 1, 2, 3}) {
@@ -130,214 +253,94 @@ void TestAnalyticalReprojError(const std::vector<double>& camera_params) {
                                    Eigen::Vector3d(0.1, -0.1, 1).normalized())),
                                Eigen::Vector3d(1, 2, 3));
         Eigen::Vector3d point3D(x, y, z);
-        std::vector<double> params = camera_params;
-
-        // Restrict to a realistic field of view. The OpenCV/rational models are
-        // only well-conditioned for moderate normalized radii, where the
-        // finite-difference (Ridders) gradient check is reliable; the exact
-        // analytical Jacobians are validated over the full range against Ceres
-        // Jets in sensor/models_jacobian_test.
         const Eigen::Vector3d point3D_in_cam = cam_from_world * point3D;
         if (point3D_in_cam.z() < 0.5 ||
             point3D_in_cam.hnormalized().norm() > 0.8) {
           continue;
         }
-
-        std::vector<double*> parameter_blocks{
-            point3D.data(), cam_from_world.params.data(), params.data()};
-
-        Eigen::Vector2d auto_diff_residuals;
-        EXPECT_TRUE(auto_diff_cost_function->Evaluate(
-            parameter_blocks.data(), auto_diff_residuals.data(), nullptr));
-
-        ceres::NumericDiffOptions numeric_diff_options;
-        ceres::GradientChecker gradient_checker = MakeGradientChecker(
-            analytical_cost_function.get(), numeric_diff_options);
-        ceres::GradientChecker::ProbeResults results;
-        EXPECT_TRUE(
-            gradient_checker.Probe(parameter_blocks.data(), kJacEps, &results))
-            << results.error_log;
-        EXPECT_NEAR(results.residuals[0], auto_diff_residuals[0], kResEps);
-        EXPECT_NEAR(results.residuals[1], auto_diff_residuals[1], kResEps);
+        func(point3D, cam_from_world, checked);
+        ++checked;
       }
     }
   }
+  EXPECT_GT(checked, 0);
 }
 
-// Validates the fixed-pose analytical reprojection error cost function against
-// both the numeric Jacobian and the autodiff residual. See
-// TestAnalyticalReprojError for the tolerance rationale.
-template <typename CameraModel>
-void TestAnalyticalReprojErrorConstantPose(
-    const std::vector<double>& camera_params) {
+template <typename Func>
+void ForEachValidRigSample(double scale,
+                           const Eigen::Vector3d& rig_translation,
+                           const Func& func) {
   SetPRNGSeed(42);
-  constexpr double kJacEps = 1e-4;
-  constexpr double kResEps = 1e-9;
-
-  const Eigen::Vector2d kPoint2D(200, 300);
+  int checked = 0;
   for (const double x : {-1, 0, 1}) {
     for (const double y : {-1, 0, 1}) {
-      for (const double z : {0, 1, 2, 3}) {
-        Rigid3d cam_from_world(Eigen::Quaterniond(Eigen::AngleAxisd(
+      for (const double z : {1, 2, 3}) {
+        Rigid3d cam_from_rig(Eigen::Quaterniond(Eigen::AngleAxisd(
+                                 RandomUniformReal<double>(0, 2 * EIGEN_PI),
+                                 Eigen::Vector3d(-0.2, 0.3, 1).normalized())),
+                             Eigen::Vector3d(0.2, -0.1, 0.5));
+        Rigid3d rig_from_world(Eigen::Quaterniond(Eigen::AngleAxisd(
                                    RandomUniformReal<double>(0, 2 * EIGEN_PI),
                                    Eigen::Vector3d(0.1, -0.1, 1).normalized())),
-                               Eigen::Vector3d(1, 2, 3));
+                               rig_translation);
         Eigen::Vector3d point3D(x, y, z);
-        std::vector<double> params = camera_params;
-
-        // Restrict to a realistic field of view. The OpenCV/rational models are
-        // only well-conditioned for moderate normalized radii, where the
-        // finite-difference (Ridders) gradient check is reliable; the exact
-        // analytical Jacobians are validated over the full range against Ceres
-        // Jets in sensor/models_jacobian_test.
-        const Eigen::Vector3d point3D_in_cam = cam_from_world * point3D;
+        const Eigen::Vector3d point3D_in_rig =
+            scale * (rig_from_world.rotation() * point3D) +
+            rig_from_world.translation();
+        const Eigen::Vector3d point3D_in_cam = cam_from_rig * point3D_in_rig;
         if (point3D_in_cam.z() < 0.5 ||
             point3D_in_cam.hnormalized().norm() > 0.8) {
           continue;
         }
-
-        auto analytical_cost_function = std::make_unique<
-            AnalyticalReprojErrorConstantPoseCostFunction<CameraModel>>(
-            kPoint2D, cam_from_world);
-        std::unique_ptr<ceres::CostFunction> auto_diff_cost_function(
-            ReprojErrorConstantPoseCostFunctor<CameraModel>::Create(
-                kPoint2D, cam_from_world));
-
-        std::vector<double*> parameter_blocks{point3D.data(), params.data()};
-
-        Eigen::Vector2d auto_diff_residuals;
-        EXPECT_TRUE(auto_diff_cost_function->Evaluate(
-            parameter_blocks.data(), auto_diff_residuals.data(), nullptr));
-
-        ceres::NumericDiffOptions numeric_diff_options;
-        ceres::GradientChecker gradient_checker = MakeGradientChecker(
-            analytical_cost_function.get(), numeric_diff_options);
-        ceres::GradientChecker::ProbeResults results;
-        EXPECT_TRUE(
-            gradient_checker.Probe(parameter_blocks.data(), kJacEps, &results))
-            << results.error_log;
-        EXPECT_NEAR(results.residuals[0], auto_diff_residuals[0], kResEps);
-        EXPECT_NEAR(results.residuals[1], auto_diff_residuals[1], kResEps);
+        func(point3D, cam_from_rig, rig_from_world, checked);
+        ++checked;
       }
     }
   }
+  EXPECT_GT(checked, 0);
 }
 
 TEST(ReprojErrorCostFunctor, AnalyticalVersusAutoDiff) {
-  TestAnalyticalReprojError<SimplePinholeCameraModel>({200, 100, 120});
-  TestAnalyticalReprojError<PinholeCameraModel>({200, 210, 100, 120});
-  TestAnalyticalReprojError<SimpleRadialCameraModel>({200, 100, 120, 0.1});
-  TestAnalyticalReprojError<RadialCameraModel>({200, 100, 120, 0.1, 0.05});
-  TestAnalyticalReprojError<OpenCVCameraModel>(
-      {200, 210, 100, 120, -0.1, 0.05, -0.001, 0.002});
-  TestAnalyticalReprojError<FullOpenCVCameraModel>(
-      {200, 210, 100, 120, -0.1, 0.05, -0.001, 0.002, 0.01, 0.02, -0.02, 0.01});
-  TestAnalyticalReprojError<FOVCameraModel>({200, 210, 100, 120, 0.9});
-  TestAnalyticalReprojError<SimpleRadialFisheyeCameraModel>(
-      {200, 100, 120, 0.1});
-  TestAnalyticalReprojError<RadialFisheyeCameraModel>(
-      {200, 100, 120, 0.1, 0.02});
-  TestAnalyticalReprojError<OpenCVFisheyeCameraModel>(
-      {200, 210, 100, 120, -0.05, 0.02, -0.001, 0.001});
-  TestAnalyticalReprojError<ThinPrismFisheyeCameraModel>({200,
-                                                          210,
-                                                          100,
-                                                          120,
-                                                          -0.05,
-                                                          0.02,
-                                                          -0.001,
-                                                          0.001,
-                                                          0.001,
-                                                          0.002,
-                                                          0.001,
-                                                          -0.001});
-  TestAnalyticalReprojError<RadTanThinPrismFisheyeModel>({200,
-                                                          210,
-                                                          100,
-                                                          120,
-                                                          -0.05,
-                                                          0.02,
-                                                          -0.005,
-                                                          0.001,
-                                                          0.0005,
-                                                          0.0002,
-                                                          -0.001,
-                                                          0.001,
-                                                          0.001,
-                                                          -0.001,
-                                                          0.0005,
-                                                          -0.0005});
-  TestAnalyticalReprojError<SimpleFisheyeCameraModel>({200, 100, 120});
-  TestAnalyticalReprojError<FisheyeCameraModel>({200, 210, 100, 120});
-  TestAnalyticalReprojError<SimpleDivisionCameraModel>({200, 100, 120, 0.1});
-  TestAnalyticalReprojError<DivisionCameraModel>({200, 210, 100, 120, 0.1});
-  TestAnalyticalReprojError<EUCMCameraModel>({200, 210, 100, 120, 0.6, 1.2});
-  TestAnalyticalReprojError<EquirectangularCameraModel>({1000, 500});
+  const Eigen::Vector2d kPoint2D(200, 300);
+  RunForAllCameraModels([&](auto tag,
+                            const std::vector<double>& camera_params) {
+    using CameraModel = typename decltype(tag)::Model;
+    AnalyticalReprojErrorCostFunction<CameraModel> analytical(kPoint2D);
+    std::unique_ptr<ceres::CostFunction> autodiff(
+        ReprojErrorCostFunctor<CameraModel>::Create(kPoint2D));
+    ForEachValidCameraSample(
+        [&](Eigen::Vector3d& point3D, Rigid3d& cam_from_world, int checked) {
+          std::vector<double> params = camera_params;
+          ExpectAnalyticalMatchesAutoDiff(
+              &analytical,
+              autodiff.get(),
+              {point3D.data(), cam_from_world.params.data(), params.data()},
+              /*check_partial_jacobians=*/checked == 0);
+        });
+  });
 }
 
 TEST(ReprojErrorConstantPoseCostFunctor, AnalyticalVersusAutoDiff) {
-  TestAnalyticalReprojErrorConstantPose<SimplePinholeCameraModel>(
-      {200, 100, 120});
-  TestAnalyticalReprojErrorConstantPose<PinholeCameraModel>(
-      {200, 210, 100, 120});
-  TestAnalyticalReprojErrorConstantPose<SimpleRadialCameraModel>(
-      {200, 100, 120, 0.1});
-  TestAnalyticalReprojErrorConstantPose<RadialCameraModel>(
-      {200, 100, 120, 0.1, 0.05});
-  TestAnalyticalReprojErrorConstantPose<OpenCVCameraModel>(
-      {200, 210, 100, 120, -0.1, 0.05, -0.001, 0.002});
-  TestAnalyticalReprojErrorConstantPose<FullOpenCVCameraModel>(
-      {200, 210, 100, 120, -0.1, 0.05, -0.001, 0.002, 0.01, 0.02, -0.02, 0.01});
-  TestAnalyticalReprojErrorConstantPose<FOVCameraModel>(
-      {200, 210, 100, 120, 0.9});
-  TestAnalyticalReprojErrorConstantPose<SimpleRadialFisheyeCameraModel>(
-      {200, 100, 120, 0.1});
-  TestAnalyticalReprojErrorConstantPose<RadialFisheyeCameraModel>(
-      {200, 100, 120, 0.1, 0.02});
-  TestAnalyticalReprojErrorConstantPose<OpenCVFisheyeCameraModel>(
-      {200, 210, 100, 120, -0.05, 0.02, -0.001, 0.001});
-  TestAnalyticalReprojErrorConstantPose<ThinPrismFisheyeCameraModel>({200,
-                                                                      210,
-                                                                      100,
-                                                                      120,
-                                                                      -0.05,
-                                                                      0.02,
-                                                                      -0.001,
-                                                                      0.001,
-                                                                      0.001,
-                                                                      0.002,
-                                                                      0.001,
-                                                                      -0.001});
-  TestAnalyticalReprojErrorConstantPose<RadTanThinPrismFisheyeModel>({200,
-                                                                      210,
-                                                                      100,
-                                                                      120,
-                                                                      -0.05,
-                                                                      0.02,
-                                                                      -0.005,
-                                                                      0.001,
-                                                                      0.0005,
-                                                                      0.0002,
-                                                                      -0.001,
-                                                                      0.001,
-                                                                      0.001,
-                                                                      -0.001,
-                                                                      0.0005,
-                                                                      -0.0005});
-  TestAnalyticalReprojErrorConstantPose<SimpleFisheyeCameraModel>(
-      {200, 100, 120});
-  TestAnalyticalReprojErrorConstantPose<FisheyeCameraModel>(
-      {200, 210, 100, 120});
-  TestAnalyticalReprojErrorConstantPose<SimpleDivisionCameraModel>(
-      {200, 100, 120, 0.1});
-  TestAnalyticalReprojErrorConstantPose<DivisionCameraModel>(
-      {200, 210, 100, 120, 0.1});
-  TestAnalyticalReprojErrorConstantPose<EUCMCameraModel>(
-      {200, 210, 100, 120, 0.6, 1.2});
-  TestAnalyticalReprojErrorConstantPose<EquirectangularCameraModel>(
-      {1000, 500});
+  const Eigen::Vector2d kPoint2D(200, 300);
+  RunForAllCameraModels([&](auto tag,
+                            const std::vector<double>& camera_params) {
+    using CameraModel = typename decltype(tag)::Model;
+    ForEachValidCameraSample(
+        [&](Eigen::Vector3d& point3D, Rigid3d& cam_from_world, int checked) {
+          std::vector<double> params = camera_params;
+          AnalyticalReprojErrorConstantPoseCostFunction<CameraModel> analytical(
+              kPoint2D, cam_from_world);
+          std::unique_ptr<ceres::CostFunction> autodiff(
+              ReprojErrorConstantPoseCostFunctor<CameraModel>::Create(
+                  kPoint2D, cam_from_world));
+          ExpectAnalyticalMatchesAutoDiff(
+              &analytical,
+              autodiff.get(),
+              {point3D.data(), params.data()},
+              /*check_partial_jacobians=*/checked == 0);
+        });
+  });
 }
-
 TEST(ReprojErrorConstantPoseCostFunctor, Nominal) {
   Rigid3d cam_from_world;
   std::unique_ptr<ceres::CostFunction> cost_function(
@@ -709,16 +712,20 @@ TEST(WrapEquirectangularHorizontalSeam, Nominal) {
   }
 }
 
-template <typename CreateCostFunction>
-void ExpectEquirectangularSeamWrap(
-    const CreateCostFunction& create,
-    const std::vector<const double*>& parameters) {
-  std::unique_ptr<ceres::CostFunction> cost_function(
-      create(Eigen::Vector2d(2, kEquirectangularCameraHeight / 2)));
+template <template <typename> class CostFunctor, typename... Args>
+void ExpectEquirectangularSeamWrap(const std::vector<double*>& parameters,
+                                   const Args&... args) {
+  const Eigen::Vector2d point2D(2, kEquirectangularCameraHeight / 2);
+  std::unique_ptr<ceres::CostFunction> autodiff(
+      CostFunctor<EquirectangularCameraModel>::Create(point2D, args...));
+  std::unique_ptr<ceres::CostFunction> analytical(
+      CreateCameraCostFunction<CostFunctor>(
+          EquirectangularCameraModel::model_id, point2D, args...));
   double residuals[2];
-  EXPECT_TRUE(cost_function->Evaluate(parameters.data(), residuals, nullptr));
+  EXPECT_TRUE(autodiff->Evaluate(parameters.data(), residuals, nullptr));
   EXPECT_EQ(residuals[0], -2);  // Raw ~w folded into [-w/2, w/2).
   EXPECT_EQ(residuals[1], 0);
+  ExpectAnalyticalMatchesAutoDiff(analytical.get(), autodiff.get(), parameters);
 }
 
 TEST(ReprojErrorCostFunctor, EquirectangularSeamWrap) {
@@ -726,11 +733,7 @@ TEST(ReprojErrorCostFunctor, EquirectangularSeamWrap) {
   double point3D[3] = {0, 0, -1};  // Azimuth = ±π -> projects to x = w.
   double camera_params[2] = {kEquirectangularCameraWidth,
                              kEquirectangularCameraHeight};
-  ExpectEquirectangularSeamWrap(
-      [](const Eigen::Vector2d& point2D) {
-        return ReprojErrorCostFunctor<EquirectangularCameraModel>::Create(
-            point2D);
-      },
+  ExpectEquirectangularSeamWrap<ReprojErrorCostFunctor>(
       {point3D, cam_from_world, camera_params});
 }
 
@@ -739,12 +742,8 @@ TEST(ReprojErrorConstantPoseCostFunctor, EquirectangularSeamWrap) {
   double point3D[3] = {0, 0, -1};
   double camera_params[2] = {kEquirectangularCameraWidth,
                              kEquirectangularCameraHeight};
-  ExpectEquirectangularSeamWrap(
-      [&cam_from_world](const Eigen::Vector2d& point2D) {
-        return ReprojErrorConstantPoseCostFunctor<
-            EquirectangularCameraModel>::Create(point2D, cam_from_world);
-      },
-      {point3D, camera_params});
+  ExpectEquirectangularSeamWrap<ReprojErrorConstantPoseCostFunctor>(
+      {point3D, camera_params}, cam_from_world);
 }
 
 TEST(ReprojErrorConstantPoint3DCostFunctor, EquirectangularSeamWrap) {
@@ -752,12 +751,8 @@ TEST(ReprojErrorConstantPoint3DCostFunctor, EquirectangularSeamWrap) {
   double cam_from_world[7] = {0, 0, 0, 1, 0, 0, 0};
   double camera_params[2] = {kEquirectangularCameraWidth,
                              kEquirectangularCameraHeight};
-  ExpectEquirectangularSeamWrap(
-      [&point3D](const Eigen::Vector2d& point2D) {
-        return ReprojErrorConstantPoint3DCostFunctor<
-            EquirectangularCameraModel>::Create(point2D, point3D);
-      },
-      {cam_from_world, camera_params});
+  ExpectEquirectangularSeamWrap<ReprojErrorConstantPoint3DCostFunctor>(
+      {cam_from_world, camera_params}, point3D);
 }
 
 TEST(RigReprojErrorCostFunctor, EquirectangularSeamWrap) {
@@ -766,11 +761,7 @@ TEST(RigReprojErrorCostFunctor, EquirectangularSeamWrap) {
   double point3D[3] = {0, 0, -1};
   double camera_params[2] = {kEquirectangularCameraWidth,
                              kEquirectangularCameraHeight};
-  ExpectEquirectangularSeamWrap(
-      [](const Eigen::Vector2d& point2D) {
-        return RigReprojErrorCostFunctor<EquirectangularCameraModel>::Create(
-            point2D);
-      },
+  ExpectEquirectangularSeamWrap<RigReprojErrorCostFunctor>(
       {point3D, cam_from_rig, rig_from_world, camera_params});
 }
 
@@ -780,11 +771,7 @@ TEST(ScaledRigReprojErrorCostFunctor, EquirectangularSeamWrap) {
   double point3D[3] = {0, 0, -1};
   double camera_params[2] = {kEquirectangularCameraWidth,
                              kEquirectangularCameraHeight};
-  ExpectEquirectangularSeamWrap(
-      [](const Eigen::Vector2d& point2D) {
-        return ScaledRigReprojErrorCostFunctor<
-            EquirectangularCameraModel>::Create(point2D);
-      },
+  ExpectEquirectangularSeamWrap<ScaledRigReprojErrorCostFunctor>(
       {point3D, cam_from_rig, rig_from_world, camera_params});
 }
 
@@ -794,13 +781,164 @@ TEST(RigReprojErrorConstantRigCostFunctor, EquirectangularSeamWrap) {
   double point3D[3] = {0, 0, -1};
   double camera_params[2] = {kEquirectangularCameraWidth,
                              kEquirectangularCameraHeight};
-  ExpectEquirectangularSeamWrap(
-      [&cam_from_rig](const Eigen::Vector2d& point2D) {
-        return RigReprojErrorConstantRigCostFunctor<
-            EquirectangularCameraModel>::Create(point2D, cam_from_rig);
-      },
-      {point3D, rig_from_world, camera_params});
+  ExpectEquirectangularSeamWrap<RigReprojErrorConstantRigCostFunctor>(
+      {point3D, rig_from_world, camera_params}, cam_from_rig);
 }
 
+TEST(ReprojErrorConstantPoint3DCostFunctor, AnalyticalVersusAutoDiff) {
+  const Eigen::Vector2d kPoint2D(200, 300);
+  RunForAllCameraModels([&](auto tag,
+                            const std::vector<double>& camera_params) {
+    using CameraModel = typename decltype(tag)::Model;
+    ForEachValidCameraSample([&](Eigen::Vector3d& point3D,
+                                 Rigid3d& cam_from_world,
+                                 int checked) {
+      std::vector<double> params = camera_params;
+      AnalyticalReprojErrorConstantPoint3DCostFunction<CameraModel> analytical(
+          kPoint2D, point3D);
+      std::unique_ptr<ceres::CostFunction> autodiff(
+          ReprojErrorConstantPoint3DCostFunctor<CameraModel>::Create(kPoint2D,
+                                                                     point3D));
+      ExpectAnalyticalMatchesAutoDiff(
+          &analytical,
+          autodiff.get(),
+          {cam_from_world.params.data(), params.data()},
+          /*check_partial_jacobians=*/checked == 0);
+    });
+  });
+}
+
+TEST(RigReprojErrorCostFunctor, AnalyticalVersusAutoDiff) {
+  const Eigen::Vector2d kPoint2D(200, 300);
+  RunForAllCameraModels(
+      [&](auto tag, const std::vector<double>& camera_params) {
+        using CameraModel = typename decltype(tag)::Model;
+        AnalyticalRigReprojErrorCostFunction<CameraModel> analytical(kPoint2D);
+        std::unique_ptr<ceres::CostFunction> autodiff(
+            RigReprojErrorCostFunctor<CameraModel>::Create(kPoint2D));
+        ForEachValidRigSample(
+            /*scale=*/1.0,
+            Eigen::Vector3d(0.5, -0.3, 3.0),
+            [&](Eigen::Vector3d& point3D,
+                Rigid3d& cam_from_rig,
+                Rigid3d& rig_from_world,
+                int checked) {
+              std::vector<double> params = camera_params;
+              ExpectAnalyticalMatchesAutoDiff(
+                  &analytical,
+                  autodiff.get(),
+                  {point3D.data(),
+                   cam_from_rig.params.data(),
+                   rig_from_world.params.data(),
+                   params.data()},
+                  /*check_partial_jacobians=*/checked == 0);
+            });
+      });
+}
+
+TEST(RigReprojErrorConstantRigCostFunctor, AnalyticalVersusAutoDiff) {
+  const Eigen::Vector2d kPoint2D(200, 300);
+  RunForAllCameraModels(
+      [&](auto tag, const std::vector<double>& camera_params) {
+        using CameraModel = typename decltype(tag)::Model;
+        ForEachValidRigSample(
+            /*scale=*/1.0,
+            Eigen::Vector3d(0.5, -0.3, 3.0),
+            [&](Eigen::Vector3d& point3D,
+                Rigid3d& cam_from_rig,
+                Rigid3d& rig_from_world,
+                int checked) {
+              std::vector<double> params = camera_params;
+              AnalyticalRigReprojErrorConstantRigCostFunction<CameraModel>
+                  analytical(kPoint2D, cam_from_rig);
+              std::unique_ptr<ceres::CostFunction> autodiff(
+                  RigReprojErrorConstantRigCostFunctor<CameraModel>::Create(
+                      kPoint2D, cam_from_rig));
+              ExpectAnalyticalMatchesAutoDiff(
+                  &analytical,
+                  autodiff.get(),
+                  {point3D.data(), rig_from_world.params.data(), params.data()},
+                  /*check_partial_jacobians=*/checked == 0);
+            });
+      });
+}
+
+TEST(ScaledRigReprojErrorCostFunctor, AnalyticalVersusAutoDiff) {
+  const Eigen::Vector2d kPoint2D(200, 300);
+  constexpr double kScale = 1.3;
+  RunForAllCameraModels([&](auto tag,
+                            const std::vector<double>& camera_params) {
+    using CameraModel = typename decltype(tag)::Model;
+    for (const bool use_log_scale : {true, false}) {
+      AnalyticalScaledRigReprojErrorCostFunction<CameraModel> analytical(
+          kPoint2D, use_log_scale);
+      std::unique_ptr<ceres::CostFunction> autodiff(
+          ScaledRigReprojErrorCostFunctor<CameraModel>::Create(kPoint2D,
+                                                               use_log_scale));
+      ForEachValidRigSample(kScale,
+                            Eigen::Vector3d(0.5, -0.3, 1.5),
+                            [&](Eigen::Vector3d& point3D,
+                                Rigid3d& cam_from_rig,
+                                Rigid3d& rig_from_world_rigid,
+                                int checked) {
+                              double rig_from_world[8];
+                              std::copy(rig_from_world_rigid.params.data(),
+                                        rig_from_world_rigid.params.data() + 7,
+                                        rig_from_world);
+                              rig_from_world[7] =
+                                  use_log_scale ? std::log(kScale) : kScale;
+                              std::vector<double> params = camera_params;
+                              ExpectAnalyticalMatchesAutoDiff(
+                                  &analytical,
+                                  autodiff.get(),
+                                  {point3D.data(),
+                                   cam_from_rig.params.data(),
+                                   rig_from_world,
+                                   params.data()},
+                                  /*check_partial_jacobians=*/checked == 0);
+                            });
+    }
+  });
+}
+
+template <typename Expected>
+void ExpectCostFunctionType(ceres::CostFunction* raw) {
+  std::unique_ptr<ceres::CostFunction> cf(raw);
+  EXPECT_NE(dynamic_cast<Expected*>(cf.get()), nullptr);
+}
+
+template <typename CameraModel>
+void ExpectAnalyticalDispatch() {
+  const Eigen::Vector2d point2D(10.0, 20.0);
+  const Eigen::Vector3d point3D(0.1, 0.2, 3.0);
+  const Rigid3d pose;
+  const CameraModelId id = CameraModel::model_id;
+
+  ExpectCostFunctionType<AnalyticalReprojErrorCostFunction<CameraModel>>(
+      CreateCameraCostFunction<ReprojErrorCostFunctor>(id, point2D));
+  ExpectCostFunctionType<
+      AnalyticalReprojErrorConstantPoseCostFunction<CameraModel>>(
+      CreateCameraCostFunction<ReprojErrorConstantPoseCostFunctor>(
+          id, point2D, pose));
+  ExpectCostFunctionType<
+      AnalyticalReprojErrorConstantPoint3DCostFunction<CameraModel>>(
+      CreateCameraCostFunction<ReprojErrorConstantPoint3DCostFunctor>(
+          id, point2D, point3D));
+  ExpectCostFunctionType<AnalyticalRigReprojErrorCostFunction<CameraModel>>(
+      CreateCameraCostFunction<RigReprojErrorCostFunctor>(id, point2D));
+  ExpectCostFunctionType<
+      AnalyticalRigReprojErrorConstantRigCostFunction<CameraModel>>(
+      CreateCameraCostFunction<RigReprojErrorConstantRigCostFunctor>(
+          id, point2D, pose));
+  ExpectCostFunctionType<
+      AnalyticalScaledRigReprojErrorCostFunction<CameraModel>>(
+      CreateCameraCostFunction<ScaledRigReprojErrorCostFunctor>(
+          id, point2D, /*use_log_scale=*/false));
+}
+
+TEST(AnalyticalReprojError, CreateCameraCostFunctionDispatch) {
+  ExpectAnalyticalDispatch<OpenCVCameraModel>();
+  ExpectAnalyticalDispatch<EquirectangularCameraModel>();
+}
 }  // namespace
 }  // namespace colmap
