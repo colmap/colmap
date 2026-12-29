@@ -35,6 +35,7 @@
             "platform": "linux"
         },
         "openimageio",
+        "protobuf",
         "sqlite3",
         {
             "name": "vcpkg-cmake",

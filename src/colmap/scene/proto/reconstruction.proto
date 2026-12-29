@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+edition = "2024";
+
+package colmap.proto;
+
+import "colmap/geometry/proto/geometry.proto";
+import "colmap/sensor/proto/sensor.proto";
+
+enum CameraSource {
+  CAMERA_SOURCE_UNKNOWN = 0;
+  CAMERA_SOURCE_USER = 1;
+  CAMERA_SOURCE_GUESS = 2;
+  CAMERA_SOURCE_EXIF = 3;
+  CAMERA_SOURCE_SINGLE_VIEW = 4;
+  CAMERA_SOURCE_VIEW_GRAPH = 5;
+}
+
+message Camera {
+  uint32 camera_id = 1;
+  CameraModelId model_id = 2;
+  uint64 width = 3;
+  uint64 height = 4;
+  repeated double params = 5;
+  CameraSource source = 6;
+}
+
+message Frame {
+  uint32 frame_id = 1;
+  uint32 rig_id = 2;
+  // Unset for unposed frames.
+  Rigid3d rig_from_world = 3;
+  repeated DataId data_ids = 4;
+}
+
+message Reconstruction {
+  uint32 format_version = 1;
+  repeated Camera cameras = 2;
+  repeated Rig rigs = 3;
+  repeated Frame frames = 4;
+}
+
+message Point2D {
+  double x = 1;
+  double y = 2;
+  // Unset when not associated with a 3D point.
+  uint64 point3d_id = 3;
+}
+
+message Image {
+  uint32 image_id = 1;
+  uint32 camera_id = 2;
+  uint32 frame_id = 3;
+  string name = 4;
+  repeated Point2D points2d = 5;
+}
+
+message TrackElement {
+  uint32 image_id = 1;
+  uint32 point2d_idx = 2;
+}
+
+message ColorRGB {
+  uint32 r = 1;
+  uint32 g = 2;
+  uint32 b = 3;
+}
+
+message Point3D {
+  uint64 point3d_id = 1;
+  Vector3d xyz = 2;
+  ColorRGB color = 3;
+  // Unset when no reprojection error has been computed.
+  double error = 4;
+  repeated TrackElement track = 5;
+}
