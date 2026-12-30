@@ -32,7 +32,9 @@ class PatchMatchCuda {
   std::vector<int> GetConsistentImageIdxs() const;
 
  private:
-  template <int kWindowSize, int kWindowStep>
+  template <int kWindowSize,
+            int kWindowStep,
+            bool kCooperative = kWindowSize == 11 && kWindowStep == 1>
   void RunWithWindowSizeAndStep();
 
   void ComputeCudaConfig();
