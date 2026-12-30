@@ -8,7 +8,9 @@
 #include "colmap/util/logging.h"
 #include "colmap/util/string.h"
 
+#include <algorithm>
 #include <fstream>
+#include <utility>
 
 #if defined(__CUDACC__) || defined(__HIPCC__)
 #include "colmap/mvs/cuda_flip.h"
@@ -128,6 +130,10 @@ class GpuMat {
   void Write(const std::filesystem::path& path, const size_t slice);
 
  protected:
+  // Construct with caller-allocated device memory and explicit row pitch.
+  // Takes ownership of array_ptr and releases it via cudaFree in ~GpuMat().
+  GpuMat(T* array_ptr, size_t pitch, size_t width, size_t height, size_t depth);
+
   void ComputeCudaConfig();
 
   const static size_t kBlockDimX = 32;
@@ -136,12 +142,32 @@ class GpuMat {
   T* array_ptr_;
 
   size_t pitch_;
-  const size_t width_;
-  const size_t height_;
+  size_t width_;
+  size_t height_;
   const size_t depth_;
 
   dim3 blockSize_;
   dim3 gridSize_;
+};
+
+// A GpuMat whose width and height can be swapped in place without reallocating.
+// Allocates enough pitched memory to hold either orientation.
+template <typename T>
+class GpuMatDualShape : public GpuMat<T> {
+ public:
+  GpuMatDualShape(const size_t width,
+                  const size_t height,
+                  const size_t depth = 1);
+
+  // Swap width and height without reallocating. The contents become undefined.
+  void SwapDimensions();
+
+ private:
+  // Rows start at multiples of this number of bytes.
+  static constexpr size_t kPitchAlignment = 512;
+
+  static size_t ComputePitch(size_t width);
+  static T* Allocate(size_t width, size_t height, size_t depth);
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -164,6 +190,55 @@ GpuMat<T>::GpuMat(const size_t width, const size_t height, const size_t depth)
       (void**)&array_ptr_, &pitch_, width_ * sizeof(T), height_ * depth_));
 
   ComputeCudaConfig();
+}
+
+template <typename T>
+GpuMat<T>::GpuMat(T* array_ptr,
+                  const size_t pitch,
+                  const size_t width,
+                  const size_t height,
+                  const size_t depth)
+    : array_ptr_(array_ptr),
+      pitch_(pitch),
+      width_(width),
+      height_(height),
+      depth_(depth) {
+  ComputeCudaConfig();
+}
+
+template <typename T>
+GpuMatDualShape<T>::GpuMatDualShape(const size_t width,
+                                    const size_t height,
+                                    const size_t depth)
+    : GpuMat<T>(Allocate(width, height, depth),
+                ComputePitch(width),
+                width,
+                height,
+                depth) {}
+
+template <typename T>
+size_t GpuMatDualShape<T>::ComputePitch(const size_t width) {
+  return (width * sizeof(T) + kPitchAlignment - 1) / kPitchAlignment *
+         kPitchAlignment;
+}
+
+template <typename T>
+T* GpuMatDualShape<T>::Allocate(const size_t width,
+                                const size_t height,
+                                const size_t depth) {
+  // Large enough for both orientations, see SwapDimensions().
+  const size_t num_slice_bytes =
+      std::max(ComputePitch(width) * height, ComputePitch(height) * width);
+  T* array_ptr = nullptr;
+  CUDA_SAFE_CALL(cudaMalloc((void**)&array_ptr, num_slice_bytes * depth));
+  return array_ptr;
+}
+
+template <typename T>
+void GpuMatDualShape<T>::SwapDimensions() {
+  std::swap(this->width_, this->height_);
+  this->pitch_ = ComputePitch(this->width_);
+  this->ComputeCudaConfig();
 }
 
 template <typename T>

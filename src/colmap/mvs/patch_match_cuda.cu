@@ -1419,7 +1419,7 @@ void PatchMatchCuda::RunWithWindowSizeAndStep() {
           cost_map_->View(),
           depth_map_->View(),
           normal_map_->View(),
-          ref_image_texture_->GetObj(),
+          ref_image_texture_[0]->GetObj(),
           ref_image_->sum_image->View(),
           ref_image_->squared_sum_image->View(),
           src_images_texture_->GetObj(),
@@ -1466,6 +1466,8 @@ void PatchMatchCuda::RunWithWindowSizeAndStep() {
           static_cast<float>(iter * 4 + sweep) / total_num_steps;
 
       const bool last_sweep = iter == options_.num_iterations - 1 && sweep == 3;
+      const cudaTextureObject_t ref_image_texture =
+          ref_image_texture_[rotation_in_half_pi_]->GetObj();
 
 #define CALL_SWEEP_FUNC                                     \
   SweepFromTopToBottom<kWindowSize,                         \
@@ -1484,7 +1486,7 @@ void PatchMatchCuda::RunWithWindowSizeAndStep() {
           consistency_mask_->View(),                        \
           sel_prob_map_->View(),                            \
           prev_sel_prob_map_->View(),                       \
-          ref_image_texture_->GetObj(),                     \
+          ref_image_texture,                                \
           ref_image_->sum_image->View(),                    \
           ref_image_->squared_sum_image->View(),            \
           src_images_texture_->GetObj(),                    \
@@ -1579,19 +1581,6 @@ void PatchMatchCuda::ComputeCudaConfig() {
   elem_wise_grid_size_.z = 1;
 }
 
-void PatchMatchCuda::BindRefImageTexture() {
-  cudaTextureDesc texture_desc;
-  memset(&texture_desc, 0, sizeof(texture_desc));
-  texture_desc.addressMode[0] = cudaAddressModeBorder;
-  texture_desc.addressMode[1] = cudaAddressModeBorder;
-  texture_desc.addressMode[2] = cudaAddressModeBorder;
-  texture_desc.filterMode = cudaFilterModePoint;
-  texture_desc.readMode = cudaReadModeNormalizedFloat;
-  texture_desc.normalizedCoords = false;
-  ref_image_texture_ = CudaArrayLayeredTexture<uint8_t>::FromGpuMat(
-      texture_desc, *ref_image_->image);
-}
-
 void PatchMatchCuda::InitRefImage() {
   const Image& ref_image = problem_.images->at(problem_.ref_image_idx);
 
@@ -1606,7 +1595,30 @@ void PatchMatchCuda::InitRefImage() {
                      options_.sigma_spatial,
                      options_.sigma_color);
 
-  BindRefImageTexture();
+  rotated_ref_image_ =
+      std::make_unique<GpuMatRefImage>(ref_height_, ref_width_);
+
+  // Precompute all four rotated reference image textures so Rotate() never
+  // allocates device memory or re-rotates the raw intensity image.
+  cudaTextureDesc texture_desc;
+  memset(&texture_desc, 0, sizeof(texture_desc));
+  texture_desc.addressMode[0] = cudaAddressModeBorder;
+  texture_desc.addressMode[1] = cudaAddressModeBorder;
+  texture_desc.addressMode[2] = cudaAddressModeBorder;
+  texture_desc.filterMode = cudaFilterModePoint;
+  texture_desc.readMode = cudaReadModeNormalizedFloat;
+  texture_desc.normalizedCoords = false;
+
+  GpuMat<uint8_t>* curr_image = ref_image_->image.get();
+  GpuMat<uint8_t>* next_image = rotated_ref_image_->image.get();
+  for (int i = 0; i < 4; ++i) {
+    ref_image_texture_[i] =
+        CudaArrayLayeredTexture<uint8_t>::FromGpuMat(texture_desc, *curr_image);
+    if (i < 3) {
+      curr_image->Rotate(next_image);
+      std::swap(curr_image, next_image);
+    }
+  }
 }
 
 void PatchMatchCuda::InitSourceImages() {
@@ -1851,13 +1863,13 @@ void PatchMatchCuda::InitWorkspaceMemory() {
   // the temporary selection probabilities in the global_workspace_.
   // However, it is useful to keep the probabilities for the entire image
   // in memory, so that it can be exported.
-  sel_prob_map_ = std::make_unique<GpuMat<float>>(
+  sel_prob_map_ = std::make_unique<GpuMatDualShape<float>>(
       ref_width_, ref_height_, problem_.src_image_idxs.size());
-  prev_sel_prob_map_ = std::make_unique<GpuMat<float>>(
+  prev_sel_prob_map_ = std::make_unique<GpuMatDualShape<float>>(
       ref_width_, ref_height_, problem_.src_image_idxs.size());
   prev_sel_prob_map_->FillWithScalar(0.5f);
 
-  cost_map_ = std::make_unique<GpuMat<float>>(
+  cost_map_ = std::make_unique<GpuMatDualShape<float>>(
       ref_width_, ref_height_, problem_.src_image_idxs.size());
 
   const int ref_max_dim = std::max(ref_width_, ref_height_);
@@ -1865,6 +1877,12 @@ void PatchMatchCuda::InitWorkspaceMemory() {
       ref_max_dim, problem_.src_image_idxs.size(), 2);
 
   consistency_mask_ = std::make_unique<GpuMat<uint8_t>>(0, 0, 0);
+
+  rotated_depth_map_ = std::make_unique<GpuMat<float>>(ref_height_, ref_width_);
+  rotated_normal_map_ =
+      std::make_unique<GpuMat<float>>(ref_height_, ref_width_, 3);
+  rotated_rand_state_map_ =
+      std::make_unique<GpuMatPRNG>(ref_height_, ref_width_);
 
   ComputeCudaConfig();
 
@@ -1882,70 +1900,41 @@ void PatchMatchCuda::InitWorkspaceMemory() {
 }
 
 void PatchMatchCuda::Rotate() {
+  // Do not allocate or free device memory here. Freeing waits for the work of
+  // all threads on the device, so that workers sharing it would take turns.
   rotation_in_half_pi_ = (rotation_in_half_pi_ + 1) % 4;
 
-  size_t width;
-  size_t height;
-  if (rotation_in_half_pi_ % 2 == 0) {
-    width = ref_width_;
-    height = ref_height_;
-  } else {
-    width = ref_height_;
-    height = ref_width_;
-  }
-
   // Rotate random map.
-  {
-    std::unique_ptr<GpuMatPRNG> rotated_rand_state_map(
-        new GpuMatPRNG(width, height));
-    rand_state_map_->Rotate(rotated_rand_state_map.get());
-    rand_state_map_.swap(rotated_rand_state_map);
-  }
+  rand_state_map_->Rotate(rotated_rand_state_map_.get());
+  rand_state_map_.swap(rotated_rand_state_map_);
 
   // Rotate depth map.
-  {
-    std::unique_ptr<GpuMat<float>> rotated_depth_map(
-        new GpuMat<float>(width, height));
-    depth_map_->Rotate(rotated_depth_map.get());
-    depth_map_.swap(rotated_depth_map);
-  }
+  depth_map_->Rotate(rotated_depth_map_.get());
+  depth_map_.swap(rotated_depth_map_);
 
   // Rotate normal map.
-  {
-    RotateNormalMap<<<elem_wise_grid_size_, elem_wise_block_size_>>>(
-        normal_map_->View());
-    std::unique_ptr<GpuMat<float>> rotated_normal_map(
-        new GpuMat<float>(width, height, 3));
-    normal_map_->Rotate(rotated_normal_map.get());
-    normal_map_.swap(rotated_normal_map);
-  }
+  RotateNormalMap<<<elem_wise_grid_size_, elem_wise_block_size_>>>(
+      normal_map_->View());
+  normal_map_->Rotate(rotated_normal_map_.get());
+  normal_map_.swap(rotated_normal_map_);
 
-  // Rotate reference image.
-  {
-    std::unique_ptr<GpuMatRefImage> rotated_ref_image(
-        new GpuMatRefImage(width, height));
-    ref_image_->image->Rotate(rotated_ref_image->image.get());
-    ref_image_->sum_image->Rotate(rotated_ref_image->sum_image.get());
-    ref_image_->squared_sum_image->Rotate(
-        rotated_ref_image->squared_sum_image.get());
-    ref_image_.swap(rotated_ref_image);
-    BindRefImageTexture();
-  }
+  // Rotate reference image sum maps (intensity textures are precomputed for
+  // all four rotations in InitRefImage).
+  ref_image_->sum_image->Rotate(rotated_ref_image_->sum_image.get());
+  ref_image_->squared_sum_image->Rotate(
+      rotated_ref_image_->squared_sum_image.get());
+  ref_image_.swap(rotated_ref_image_);
 
   // Rotate selection probability map.
-  prev_sel_prob_map_ = std::make_unique<GpuMat<float>>(
-      width, height, problem_.src_image_idxs.size());
+  prev_sel_prob_map_->SwapDimensions();
   sel_prob_map_->Rotate(prev_sel_prob_map_.get());
-  sel_prob_map_ = std::make_unique<GpuMat<float>>(
-      width, height, problem_.src_image_idxs.size());
 
-  // Rotate cost map.
-  {
-    std::unique_ptr<GpuMat<float>> rotated_cost_map(
-        new GpuMat<float>(width, height, problem_.src_image_idxs.size()));
-    cost_map_->Rotate(rotated_cost_map.get());
-    cost_map_.swap(rotated_cost_map);
-  }
+  // Rotate cost map into the selection probability map, which the next sweep
+  // overwrites before reading it.
+  sel_prob_map_->SwapDimensions();
+  cost_map_->Rotate(sel_prob_map_.get());
+  cost_map_.swap(sel_prob_map_);
+  sel_prob_map_->SwapDimensions();
 
   // Recompute Cuda configuration for rotated reference image.
   ComputeCudaConfig();
