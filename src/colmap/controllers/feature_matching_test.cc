@@ -382,39 +382,93 @@ TEST(CreateGeometricVerifier, RigVerificationWithNonTrivialFrames) {
 
 TEST(CreateGeometricVerifier, RigVerificationStopsEarly) {
   const auto test_dir = CreateTestDir();
+  constexpr int kNumPoints3D = 25;
+
+  const auto create_rig_db = [&](const std::filesystem::path& database_path,
+                                 const int num_frames) {
+    auto database = Database::Open(database_path);
+    Reconstruction reconstruction;
+    SyntheticDatasetOptions options;
+    options.num_rigs = 1;
+    options.num_cameras_per_rig = 2;
+    options.num_frames_per_rig = num_frames;
+    options.num_points3D = kNumPoints3D;
+    options.match_config = SyntheticDatasetOptions::MatchConfig::EXHAUSTIVE;
+    options.camera_has_prior_focal_length = true;
+    SynthesizeDataset(options, &reconstruction, database.get());
+    return database;
+  };
+
+  const auto count_rig_geometries = [](const Database& database) {
+    int count = 0;
+    for (const auto& [pair_id, geom] : database.ReadTwoViewGeometries()) {
+      if (geom.config == TwoViewGeometry::CALIBRATED_RIG) {
+        ++count;
+      }
+    }
+    return count;
+  };
+
+  const ExistingMatchedPairingOptions pairing_options;
+  GeometricVerifierOptions verifier_options;
+  verifier_options.num_threads = 1;
+  verifier_options.rig_verification = true;
+  TwoViewGeometryOptions geometry_options;
+  geometry_options.min_num_inliers = 5;
+
+  // 1. Pre-start SIGINT skips rig verification completely; rerun completes it.
+  {
+    const auto database_path = test_dir / "pre_start_signal.db";
+    auto database = create_rig_db(database_path, /*num_frames=*/3);
+    {
+      ScopedSignalHandler signal_handler;
+      std::raise(SIGINT);
+      auto verifier = CreateGeometricVerifier(
+          verifier_options, pairing_options, geometry_options, database_path);
+      ASSERT_NE(verifier, nullptr);
+      verifier->Start();
+      verifier->Wait();
+    }
+    EXPECT_EQ(count_rig_geometries(*database), 0);
+
+    auto verifier = CreateGeometricVerifier(
+        verifier_options, pairing_options, geometry_options, database_path);
+    ASSERT_NE(verifier, nullptr);
+    verifier->Start();
+    verifier->Wait();
+    ExpectRigVerificationResults(*database,
+                                 kNumPoints3D,
+                                 /*num_expected_calibrated=*/3,
+                                 /*num_expected_calibrated_rig=*/12);
+  }
+
+  // 2. Stopping during the final Verify() batch skips RigVerification on exit.
+  {
+    const auto database_path = test_dir / "stop_during_verify.db";
+    auto database = create_rig_db(database_path, /*num_frames=*/3);
+    database->ClearTwoViewGeometries();
+    TwoViewGeometryOptions slow_verify_options = geometry_options;
+    slow_verify_options.ransac_options.min_num_trials = 2000;
+    auto verifier = CreateGeometricVerifier(
+        verifier_options, pairing_options, slow_verify_options, database_path);
+    ASSERT_NE(verifier, nullptr);
+    verifier->Start();
+    while (database->ReadTwoViewGeometries().empty() && verifier->IsRunning()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    verifier->Stop();
+    verifier->Wait();
+    EXPECT_EQ(database->ReadTwoViewGeometries().size(), 15);
+    EXPECT_EQ(count_rig_geometries(*database), 0);
+  }
+
+  // 3. Mid-run SIGINT and Stop() abort remaining RigVerification frame pairs.
   for (const bool use_signal : {true, false}) {
     const auto database_path =
-        test_dir / (use_signal ? "signal.db" : "stop.db");
-    auto database = Database::Open(database_path);
-
-    Reconstruction reconstruction;
-    SyntheticDatasetOptions synthetic_dataset_options;
-    synthetic_dataset_options.num_rigs = 1;
-    synthetic_dataset_options.num_cameras_per_rig = 2;
-    synthetic_dataset_options.num_frames_per_rig = 3;
-    synthetic_dataset_options.num_points3D = 25;
-    synthetic_dataset_options.match_config =
-        SyntheticDatasetOptions::MatchConfig::EXHAUSTIVE;
-    synthetic_dataset_options.camera_has_prior_focal_length = true;
-    SynthesizeDataset(
-        synthetic_dataset_options, &reconstruction, database.get());
-
-    const ExistingMatchedPairingOptions pairing_options;
-    GeometricVerifierOptions verifier_options;
-    verifier_options.num_threads = 1;
-    verifier_options.rig_verification = true;
-    TwoViewGeometryOptions geometry_options;
-    geometry_options.min_num_inliers = 5;
-
-    const auto count_rig_geometries = [&database]() {
-      int count = 0;
-      for (const auto& [pair_id, geom] : database->ReadTwoViewGeometries()) {
-        if (geom.config == TwoViewGeometry::CALIBRATED_RIG) {
-          ++count;
-        }
-      }
-      return count;
-    };
+        test_dir / (use_signal ? "mid_run_signal.db" : "mid_run_stop.db");
+    auto database = create_rig_db(database_path, /*num_frames=*/4);
+    TwoViewGeometryOptions slow_rig_options = geometry_options;
+    slow_rig_options.ransac_options.min_num_trials = 200;
 
     {
       std::optional<ScopedSignalHandler> signal_handler;
@@ -422,10 +476,10 @@ TEST(CreateGeometricVerifier, RigVerificationStopsEarly) {
         signal_handler.emplace();
       }
       auto verifier = CreateGeometricVerifier(
-          verifier_options, pairing_options, geometry_options, database_path);
+          verifier_options, pairing_options, slow_rig_options, database_path);
       ASSERT_NE(verifier, nullptr);
       verifier->Start();
-      while (count_rig_geometries() == 0 && verifier->IsRunning()) {
+      while (count_rig_geometries(*database) == 0 && verifier->IsRunning()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       }
       if (use_signal) {
@@ -436,7 +490,9 @@ TEST(CreateGeometricVerifier, RigVerificationStopsEarly) {
       verifier->Wait();
     }
 
-    EXPECT_GT(count_rig_geometries(), 0);
+    const int num_rig_geometries = count_rig_geometries(*database);
+    EXPECT_GT(num_rig_geometries, 0);
+    EXPECT_LT(num_rig_geometries, 24);
 
     // A subsequent run completes rig verification for all inter-frame pairs.
     auto verifier = CreateGeometricVerifier(
@@ -445,9 +501,9 @@ TEST(CreateGeometricVerifier, RigVerificationStopsEarly) {
     verifier->Start();
     verifier->Wait();
     ExpectRigVerificationResults(*database,
-                                 synthetic_dataset_options.num_points3D,
-                                 /*num_expected_calibrated=*/3,
-                                 /*num_expected_calibrated_rig=*/12);
+                                 kNumPoints3D,
+                                 /*num_expected_calibrated=*/4,
+                                 /*num_expected_calibrated_rig=*/24);
   }
 }
 
