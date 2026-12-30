@@ -220,7 +220,7 @@ jobs:
           if [ "${{ matrix.config.cudaEnabled }}" = "true" ]; then
             CONFIG_SETTINGS="${CONFIG_SETTINGS} cmake.define.CUDAToolkit_ROOT=/usr/local/cuda"
             CONFIG_SETTINGS="${CONFIG_SETTINGS} cmake.define.CMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc"
-            pip install -c python/ci/constraints.txt tomlkit
+            pip install tomlkit==0.15.3
             if [ "${{ matrix.config.cudaVersion }}" = "13" ]; then
               ONNX_VERSION=$(sed -n 's/.*set(ONNX_VERSION "\([^"]*\)").*/\1/p' cmake/FindDependencies.cmake | head -n 1)
               test -n "${ONNX_VERSION}"
