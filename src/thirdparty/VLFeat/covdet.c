@@ -2920,6 +2920,7 @@ vl_covdet_extract_orientations_for_frame (VlCovDet * self,
 
 /** @brief Extract the orientation(s) for the stored features.
  ** @param self object.
+ ** @param max_num_orientations maximum number of orientations per feature.
  **
  ** Note that, since more than one orientation can be detected
  ** for each feature, this function may create copies of them,
@@ -2927,7 +2928,7 @@ vl_covdet_extract_orientations_for_frame (VlCovDet * self,
  **/
 
 void
-vl_covdet_extract_orientations (VlCovDet * self)
+vl_covdet_extract_orientations (VlCovDet * self, vl_size max_num_orientations)
 {
   vl_index i, j  ;
   vl_size numFeatures = vl_covdet_get_num_features(self) ;
@@ -2936,6 +2937,7 @@ vl_covdet_extract_orientations (VlCovDet * self)
     VlCovDetFeature feature = self->features[i] ;
     VlCovDetFeatureOrientation* orientations =
     vl_covdet_extract_orientations_for_frame(self, &numOrientations, feature.frame) ;
+    numOrientations = VL_MIN(numOrientations, max_num_orientations) ;
 
     for (j = 0 ; j < (signed)numOrientations ; ++j) {
       double A [2*2] = {
