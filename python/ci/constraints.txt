@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Pinned versions for packages that must stay unconstrained in pyproject.toml
+# for downstream wheel users. Passed to PyCOLMAP CI via PIP_CONSTRAINT.
+
+numpy==2.4.6; python_version < "3.12"
+numpy==2.6.0; python_version >= "3.12"
+scikit-build-core==1.2.1
