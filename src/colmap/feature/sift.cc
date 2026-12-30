@@ -26,6 +26,7 @@
 
 #include <array>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -367,10 +368,11 @@ class CovariantSiftCPUFeatureExtractor : public FeatureExtractor {
     }
 
     if (!options_.sift->upright) {
-      vl_covdet_extract_orientations(covdet.get(),
-                                     options_.sift->estimate_affine_shape
-                                         ? std::numeric_limits<vl_size>::max()
-                                         : options_.sift->max_num_orientations);
+      vl_covdet_extract_orientations(
+          covdet.get(),
+          options_.sift->estimate_affine_shape
+              ? std::numeric_limits<vl_size>::max()
+              : static_cast<vl_size>(options_.sift->max_num_orientations));
     }
 
     const int num_features = vl_covdet_get_num_features(covdet.get());

@@ -20,6 +20,7 @@
 #include "thirdparty/VLFeat/covdet.h"
 #include "thirdparty/VLFeat/sift.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
@@ -209,7 +210,12 @@ TEST(ExtractSiftFeaturesCPU, CovariantMaxNumOrientations) {
   FeatureKeypoints upright_keypoints;
   ASSERT_TRUE(CreateSiftFeatureExtractor(options)->Extract(
       bitmap, &upright_keypoints, nullptr));
+  ASSERT_GT(keypoints.size(), 0);
   EXPECT_EQ(keypoints.size(), upright_keypoints.size());
+  EXPECT_TRUE(std::any_of(
+      keypoints.begin(), keypoints.end(), [](const FeatureKeypoint& kp) {
+        return std::abs(kp.ComputeOrientation()) > 1e-3f;
+      }));
 }
 
 INSTANTIATE_TEST_SUITE_P(
