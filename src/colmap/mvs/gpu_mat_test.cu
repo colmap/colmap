@@ -177,12 +177,15 @@ TEST(GpuMat, Rotate) {
   }
 }
 
-TEST(GpuMat, SwapDimensions) {
-  // The rows of the two orientations are padded differently.
-  constexpr size_t kWidth = 100;
-  constexpr size_t kHeight = 300;
+TEST(GpuMatSwappable, SwapDimensions) {
+  // Choose dimensions where the swapped orientation requires strictly more
+  // padded bytes per slice (1536 * 128 > 512 * 257) and a larger gridSize_.x
+  // (9 > 4), so both the max-orientation allocation and ComputeCudaConfig()
+  // are exercised.
+  constexpr size_t kWidth = 128;
+  constexpr size_t kHeight = 257;
   constexpr size_t kDepth = 2;
-  GpuMat<float> array(kWidth, kHeight, kDepth);
+  GpuMatSwappable<float> array(kWidth, kHeight, kDepth);
   const float* ptr = array.GetPtr();
   array.SwapDimensions();
   EXPECT_EQ(array.GetPtr(), ptr);
@@ -190,10 +193,16 @@ TEST(GpuMat, SwapDimensions) {
   EXPECT_EQ(array.GetHeight(), kWidth);
   EXPECT_EQ(array.GetDepth(), kDepth);
 
+  // Verify ComputeCudaConfig() updated gridSize_ for the wider orientation.
+  array.FillWithScalar(42.0f);
+  std::vector<float> copied_values(kWidth * kHeight * kDepth, 0.0f);
+  array.CopyToHost(copied_values.data(), kHeight * sizeof(float));
+  EXPECT_EQ(copied_values, std::vector<float>(copied_values.size(), 42.0f));
+
+  // Verify distinct row-pitched reads and writes across all slices.
   std::vector<float> values(kWidth * kHeight * kDepth);
   std::iota(values.begin(), values.end(), 0.0f);
   array.CopyToDevice(values.data(), kHeight * sizeof(float));
-  std::vector<float> copied_values(values.size());
   array.CopyToHost(copied_values.data(), kHeight * sizeof(float));
   EXPECT_EQ(copied_values, values);
 }

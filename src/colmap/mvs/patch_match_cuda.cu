@@ -1419,7 +1419,7 @@ void PatchMatchCuda::RunWithWindowSizeAndStep() {
           cost_map_->View(),
           depth_map_->View(),
           normal_map_->View(),
-          ref_image_texture_[rotation_in_half_pi_]->GetObj(),
+          ref_image_texture_[0]->GetObj(),
           ref_image_->sum_image->View(),
           ref_image_->squared_sum_image->View(),
           src_images_texture_->GetObj(),
@@ -1856,13 +1856,13 @@ void PatchMatchCuda::InitWorkspaceMemory() {
   // the temporary selection probabilities in the global_workspace_.
   // However, it is useful to keep the probabilities for the entire image
   // in memory, so that it can be exported.
-  sel_prob_map_ = std::make_unique<GpuMat<float>>(
+  sel_prob_map_ = std::make_unique<GpuMatSwappable<float>>(
       ref_width_, ref_height_, problem_.src_image_idxs.size());
-  prev_sel_prob_map_ = std::make_unique<GpuMat<float>>(
+  prev_sel_prob_map_ = std::make_unique<GpuMatSwappable<float>>(
       ref_width_, ref_height_, problem_.src_image_idxs.size());
   prev_sel_prob_map_->FillWithScalar(0.5f);
 
-  cost_map_ = std::make_unique<GpuMat<float>>(
+  cost_map_ = std::make_unique<GpuMatSwappable<float>>(
       ref_width_, ref_height_, problem_.src_image_idxs.size());
 
   const int ref_max_dim = std::max(ref_width_, ref_height_);

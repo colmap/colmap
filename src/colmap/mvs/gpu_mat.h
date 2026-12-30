@@ -125,23 +125,19 @@ class GpuMat {
   // Rotate array in counter-clockwise direction.
   void Rotate(GpuMat<T>* output);
 
-  // Swap width and height without reallocating. The contents become undefined.
-  void SwapDimensions();
-
   void Read(const std::filesystem::path& path);
   void Write(const std::filesystem::path& path);
   void Write(const std::filesystem::path& path, const size_t slice);
 
  protected:
+  // Construct with caller-allocated device memory and explicit row pitch.
+  // Takes ownership of array_ptr and releases it via cudaFree in ~GpuMat().
+  GpuMat(T* array_ptr, size_t pitch, size_t width, size_t height, size_t depth);
+
   void ComputeCudaConfig();
 
   const static size_t kBlockDimX = 32;
   const static size_t kBlockDimY = 16;
-
-  // Rows start at multiples of this number of bytes.
-  const static size_t kPitchAlignment = 512;
-
-  static size_t ComputePitch(size_t width);
 
   T* array_ptr_;
 
@@ -152,6 +148,26 @@ class GpuMat {
 
   dim3 blockSize_;
   dim3 gridSize_;
+};
+
+// A GpuMat whose width and height can be swapped in place without reallocating.
+// Allocates enough pitched memory to hold either orientation.
+template <typename T>
+class GpuMatSwappable : public GpuMat<T> {
+ public:
+  GpuMatSwappable(const size_t width,
+                  const size_t height,
+                  const size_t depth = 1);
+
+  // Swap width and height without reallocating. The contents become undefined.
+  void SwapDimensions();
+
+ private:
+  // Rows start at multiples of this number of bytes.
+  const static size_t kPitchAlignment = 512;
+
+  static size_t ComputePitch(size_t width);
+  static T* Allocate(size_t width, size_t height, size_t depth);
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -166,29 +182,63 @@ class GpuMat {
 template <typename T>
 GpuMat<T>::GpuMat(const size_t width, const size_t height, const size_t depth)
     : array_ptr_(nullptr),
-      pitch_(ComputePitch(width)),
+      pitch_(0),
       width_(width),
       height_(height),
       depth_(depth) {
-  // Large enough for both orientations, see SwapDimensions().
-  const size_t num_slice_bytes =
-      std::max(ComputePitch(width_) * height_, ComputePitch(height_) * width_);
-  CUDA_SAFE_CALL(cudaMalloc((void**)&array_ptr_, num_slice_bytes * depth_));
+  CUDA_SAFE_CALL(cudaMallocPitch(
+      (void**)&array_ptr_, &pitch_, width_ * sizeof(T), height_ * depth_));
 
   ComputeCudaConfig();
 }
 
 template <typename T>
-size_t GpuMat<T>::ComputePitch(const size_t width) {
+GpuMat<T>::GpuMat(T* array_ptr,
+                  const size_t pitch,
+                  const size_t width,
+                  const size_t height,
+                  const size_t depth)
+    : array_ptr_(array_ptr),
+      pitch_(pitch),
+      width_(width),
+      height_(height),
+      depth_(depth) {
+  ComputeCudaConfig();
+}
+
+template <typename T>
+GpuMatSwappable<T>::GpuMatSwappable(const size_t width,
+                                    const size_t height,
+                                    const size_t depth)
+    : GpuMat<T>(Allocate(width, height, depth),
+                ComputePitch(width),
+                width,
+                height,
+                depth) {}
+
+template <typename T>
+size_t GpuMatSwappable<T>::ComputePitch(const size_t width) {
   return (width * sizeof(T) + kPitchAlignment - 1) / kPitchAlignment *
          kPitchAlignment;
 }
 
 template <typename T>
-void GpuMat<T>::SwapDimensions() {
-  std::swap(width_, height_);
-  pitch_ = ComputePitch(width_);
-  ComputeCudaConfig();
+T* GpuMatSwappable<T>::Allocate(const size_t width,
+                                const size_t height,
+                                const size_t depth) {
+  // Large enough for both orientations, see SwapDimensions().
+  const size_t num_slice_bytes =
+      std::max(ComputePitch(width) * height, ComputePitch(height) * width);
+  T* array_ptr = nullptr;
+  CUDA_SAFE_CALL(cudaMalloc((void**)&array_ptr, num_slice_bytes * depth));
+  return array_ptr;
+}
+
+template <typename T>
+void GpuMatSwappable<T>::SwapDimensions() {
+  std::swap(this->width_, this->height_);
+  this->pitch_ = ComputePitch(this->width_);
+  this->ComputeCudaConfig();
 }
 
 template <typename T>
