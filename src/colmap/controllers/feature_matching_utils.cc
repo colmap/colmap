@@ -135,17 +135,14 @@ void FeatureMatcherWorker::Run() {
   SignalValidSetup();
 
   while (true) {
-    if (IsStopped()) {
-      break;
-    }
-
     auto input_job = input_queue_->Pop();
     if (input_job.IsValid()) {
       auto& data = input_job.Data();
+      data.skipped = data.skipped || IsStopped();
 
       // Propagate errors (e.g., an unreadable image) to the controller
       // instead of terminating the process from this thread.
-      if (!data.error) {
+      if (!data.error && !data.skipped) {
         try {
           MatchPair(*matcher, data);
         } catch (...) {
@@ -154,6 +151,8 @@ void FeatureMatcherWorker::Run() {
       }
 
       THROW_CHECK(output_queue_->Push(std::move(data)));
+    } else {
+      break;
     }
   }
 }
@@ -225,17 +224,14 @@ class VerifierWorker : public Thread {
  protected:
   void Run() override {
     while (true) {
-      if (IsStopped()) {
-        break;
-      }
-
       auto input_job = input_queue_->Pop();
       if (input_job.IsValid()) {
         auto& data = input_job.Data();
+        data.skipped = data.skipped || IsStopped();
 
         // Propagate errors (e.g., a corrupt database) to the controller
         // instead of terminating the process from this thread.
-        if (!data.error) {
+        if (!data.error && !data.skipped) {
           try {
             Verify(data);
           } catch (...) {
@@ -244,6 +240,8 @@ class VerifierWorker : public Thread {
         }
 
         THROW_CHECK(output_queue_->Push(std::move(data)));
+      } else {
+        break;
       }
     }
   }
@@ -642,6 +640,10 @@ void FeatureMatcherController::Match(
       continue;
     }
 
+    if (output.skipped) {
+      continue;
+    }
+
     if (output.matches.size() <
         static_cast<size_t>(geometry_options_.min_num_inliers)) {
       output.matches = {};
@@ -805,6 +807,10 @@ void GeometricVerifierController::Verify(
       if (!error) {
         error = output.error;
       }
+      continue;
+    }
+
+    if (output.skipped) {
       continue;
     }
 

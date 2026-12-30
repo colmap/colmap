@@ -375,6 +375,17 @@ TEST(Bitmap, InterpolateNearestNeighbor) {
   color = bitmap.InterpolateNearestNeighbor(4.5, 4.4999);
   ASSERT_TRUE(color.has_value());
   EXPECT_EQ(*color, BitmapColor<uint8_t>(1, 2, 3));
+  // Boundary ties and non-finite / huge coordinates return std::nullopt.
+  for (const auto& [x, y] : std::initializer_list<std::pair<double, double>>{
+           {-0.5, 4.0},
+           {10.5, 4.0},
+           {4.0, -0.5},
+           {4.0, 9.5},
+           {std::numeric_limits<double>::quiet_NaN(), 4.0},
+           {std::numeric_limits<double>::infinity(), 4.0},
+           {1e32, 4.0}}) {
+    EXPECT_FALSE(bitmap.InterpolateNearestNeighbor(x, y).has_value());
+  }
 }
 
 TEST(Bitmap, InterpolateBilinear) {
@@ -436,10 +447,35 @@ TEST(Bitmap, InterpolateBilinearGreyWithGradients) {
   ASSERT_TRUE(vp_y.has_value() && vm_y.has_value());
   EXPECT_NEAR(dy, (*vp_y - *vm_y) / (2.0 * eps), 1e-8);
 
-  // Out-of-bounds and NaN return std::nullopt; RGB and empty bitmaps throw.
+  // Right/bottom boundaries use inward derivatives; singleton axes have zero
+  // derivative along the degenerate dimension.
+  for (const auto& [w, h] : std::initializer_list<std::pair<int, int>>{
+           {1, 1}, {1, 4}, {4, 1}, {2, 2}}) {
+    Bitmap ramp(w, h, /*as_rgb=*/false);
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        ramp.SetPixel(x, y, BitmapColor<uint8_t>(5 * x + 7 * y + 10));
+      }
+    }
+    const double last_x = w - 1;
+    const double last_y = h - 1;
+    for (const auto& [sx, sy] :
+         std::initializer_list<std::pair<double, double>>{
+             {last_x, last_y},
+             {0.5 * last_x, last_y},
+             {last_x, 0.5 * last_y}}) {
+      const auto border_val = ramp.InterpolateBilinearGrey(sx, sy, &dx, &dy);
+      ASSERT_TRUE(border_val.has_value());
+      EXPECT_DOUBLE_EQ(*border_val, 5.0 * sx + 7.0 * sy + 10.0);
+      EXPECT_DOUBLE_EQ(dx, w > 1 ? 5.0 : 0.0);
+      EXPECT_DOUBLE_EQ(dy, h > 1 ? 7.0 : 0.0);
+    }
+  }
+
+  // Strictly out-of-bounds and NaN return std::nullopt; RGB and empty throw.
   EXPECT_FALSE(bitmap.InterpolateBilinearGrey(-0.1, 3.0).has_value());
-  EXPECT_FALSE(bitmap.InterpolateBilinearGrey(10.0, 3.0).has_value());
-  EXPECT_FALSE(bitmap.InterpolateBilinearGrey(3.0, 9.0).has_value());
+  EXPECT_FALSE(bitmap.InterpolateBilinearGrey(10.1, 3.0).has_value());
+  EXPECT_FALSE(bitmap.InterpolateBilinearGrey(3.0, 9.1).has_value());
   EXPECT_FALSE(bitmap
                    .InterpolateBilinearGrey(
                        std::numeric_limits<double>::quiet_NaN(), 3.0)
@@ -453,16 +489,28 @@ TEST(Bitmap, InterpolateBilinearGreyWithGradients) {
 
 TEST(Bitmap, InterpolateBilinearOutOfBounds) {
   Bitmap bitmap(11, 10, /*as_rgb=*/true);
-  bitmap.Fill(BitmapColor<uint8_t>(1, 2, 3));
-  // x at the right boundary: x0=10, x1=11 >= width_=11
-  EXPECT_FALSE(bitmap.InterpolateBilinear(10.0, 5.0).has_value());
-  // y at the bottom boundary: y0=9, y1=10 >= height_=10
-  EXPECT_FALSE(bitmap.InterpolateBilinear(5.0, 9.0).has_value());
-  // Negative x: x0=-1 < 0
-  EXPECT_FALSE(bitmap.InterpolateBilinear(-0.5, 5.0).has_value());
-  // Negative y: y0=-1 < 0
-  EXPECT_FALSE(bitmap.InterpolateBilinear(5.0, -0.5).has_value());
-  // Empty bitmap
+  for (int y = 0; y < bitmap.Height(); ++y) {
+    for (int x = 0; x < bitmap.Width(); ++x) {
+      bitmap.SetPixel(x, y, BitmapColor<uint8_t>(2 * x, 3 * y, x + y));
+    }
+  }
+  EXPECT_EQ(bitmap.InterpolateBilinear(10.0, 5.5),
+            BitmapColor<float>(20.0f, 16.5f, 15.5f));
+  EXPECT_EQ(bitmap.InterpolateBilinear(5.5, 9.0),
+            BitmapColor<float>(11.0f, 27.0f, 14.5f));
+  EXPECT_EQ(bitmap.InterpolateBilinear(10.0, 9.0),
+            BitmapColor<float>(20.0f, 27.0f, 19.0f));
+  // Singleton RGB axis (1x2).
+  Bitmap single_col(1, 2, /*as_rgb=*/true);
+  single_col.RowMajorData() = {10, 20, 30, 30, 40, 50};
+  EXPECT_EQ(single_col.InterpolateBilinear(0.0, 0.5),
+            BitmapColor<float>(20.0f, 30.0f, 40.0f));
+  EXPECT_EQ(single_col.InterpolateBilinear(0.0, 1.0),
+            BitmapColor<float>(30.0f, 40.0f, 50.0f));
+  for (const auto& [x, y] : std::initializer_list<std::pair<double, double>>{
+           {10.1, 5.0}, {5.0, 9.1}, {-0.5, 5.0}, {5.0, -0.5}}) {
+    EXPECT_FALSE(bitmap.InterpolateBilinear(x, y).has_value());
+  }
   EXPECT_FALSE(Bitmap().InterpolateBilinear(0.0, 0.0).has_value());
 }
 
