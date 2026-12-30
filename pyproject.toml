@@ -57,7 +57,7 @@ test-command = """\
     python -c "import pycolmap; print(pycolmap.__version__)" && \
     cd {project} && \
     mypy --package pycolmap && \
-    mypy --install-types --non-interactive python benchmark doc && \
+    mypy python benchmark doc && \
     mypy src/pycolmap src/thirdparty/Symforce-Caspar/caspar_generate.py && \
     pytest\
 """

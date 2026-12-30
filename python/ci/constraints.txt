@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Pinned Python dependency versions for deterministic PyCOLMAP CI builds and
+# tests. Passed via PIP_CONSTRAINT so published wheel metadata in pyproject.toml
+# remains unconstrained for downstream users.
+
+delvewheel==1.13.4
+numpy==2.4.6; python_version < "3.12"
+numpy==2.6.0; python_version >= "3.12"
+pillow==13.0.0
+py7zr==1.1.5
+pytest==9.2.0
+requests==2.34.2
+scikit-build-core==1.2.1
+tomlkit==0.15.3

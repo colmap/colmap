@@ -157,6 +157,8 @@ jobs:
           $CIBW_ENVIRONMENT = "${CIBW_ENVIRONMENT} CCACHE_NOHASHDIR=${env:CCACHE_NOHASHDIR}"
           $CIBW_ENVIRONMENT = "${CIBW_ENVIRONMENT} CCACHE_COMPILERCHECK=${env:CCACHE_COMPILERCHECK}"
           $CIBW_ENVIRONMENT = "${CIBW_ENVIRONMENT} CCACHE_MAXSIZE=${env:CCACHE_MAXSIZE}"
+          $PIP_CONSTRAINT = "${{ github.workspace }}/python/ci/constraints.txt".replace('\', '/')
+          $CIBW_ENVIRONMENT = "${CIBW_ENVIRONMENT} PIP_CONSTRAINT=${PIP_CONSTRAINT}"
           echo "CIBW_ENVIRONMENT_WINDOWS=${CIBW_ENVIRONMENT}" >> "${env:GITHUB_ENV}"
           $CIBW_REPAIR_WHEEL_COMMAND = "delvewheel repair -v --add-path ${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin -w {dest_dir} {wheel}"
           echo "CIBW_REPAIR_WHEEL_COMMAND_WINDOWS=${CIBW_REPAIR_WHEEL_COMMAND}" >> "${env:GITHUB_ENV}"
@@ -218,7 +220,7 @@ jobs:
           if [ "${{ matrix.config.cudaEnabled }}" = "true" ]; then
             CONFIG_SETTINGS="${CONFIG_SETTINGS} cmake.define.CUDAToolkit_ROOT=/usr/local/cuda"
             CONFIG_SETTINGS="${CONFIG_SETTINGS} cmake.define.CMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc"
-            pip install tomlkit
+            pip install -c python/ci/constraints.txt tomlkit
             if [ "${{ matrix.config.cudaVersion }}" = "13" ]; then
               ONNX_VERSION=$(sed -n 's/.*set(ONNX_VERSION "\([^"]*\)").*/\1/p' cmake/FindDependencies.cmake | head -n 1)
               test -n "${ONNX_VERSION}"
@@ -258,6 +260,7 @@ jobs:
             BUILD_CUDA_ENABLED=${{ matrix.config.cudaEnabled }}
             BUILD_CUDA_VERSION=${{ matrix.config.cudaVersion }}
             BUILD_ONNX_ENABLED=${{ matrix.config.onnxEnabled }}
+            PIP_CONSTRAINT=${{ runner.os == 'Linux' && '/project/python/ci/constraints.txt' || format('{0}/python/ci/constraints.txt', github.workspace) }}
 
       - name: Show compiler cache stats (Linux/macOS)
         if: always() && runner.os != 'Windows'
@@ -405,7 +408,7 @@ jobs:
       - name: Install pycolmap + Sphinx deps
         run: |
           python -m pip install --upgrade pip
-          pip install wheelhouse/pycolmap-*cp312*manylinux*_x86_64.whl
+          pip install -c python/ci/constraints.txt wheelhouse/pycolmap-*cp312*manylinux*_x86_64.whl
           pip install -r doc/requirements.txt
 
       - name: Install and test viewer
