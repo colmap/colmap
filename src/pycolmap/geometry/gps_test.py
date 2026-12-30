@@ -103,7 +103,7 @@ def test_gps_transform_utm_to_ellipsoid() -> None:
     transform = pycolmap.GPSTransform(pycolmap.GPSTransformEllipsoid.WGS84)
     lat_lon_alt = [np.array([47.0, 8.0, 500.0])]
     utm_coords, zone = transform.ellipsoid_to_utm(lat_lon_alt)
-    is_north = lat_lon_alt[0][0] >= 0
+    is_north = bool(lat_lon_alt[0][0] >= 0)
     result = transform.utm_to_ellipsoid(utm_coords, zone, is_north)
     assert len(result) == 1
     np.testing.assert_array_almost_equal(result[0], lat_lon_alt[0], decimal=5)
