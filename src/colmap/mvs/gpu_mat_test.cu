@@ -177,7 +177,7 @@ TEST(GpuMat, Rotate) {
   }
 }
 
-TEST(GpuMatSwappable, SwapDimensions) {
+TEST(GpuMatDualShape, SwapDimensions) {
   // Choose dimensions where the swapped orientation requires strictly more
   // padded bytes per slice (1536 * 128 > 512 * 257) and a larger gridSize_.x
   // (9 > 4), so both the max-orientation allocation and ComputeCudaConfig()
@@ -185,7 +185,7 @@ TEST(GpuMatSwappable, SwapDimensions) {
   constexpr size_t kWidth = 128;
   constexpr size_t kHeight = 257;
   constexpr size_t kDepth = 2;
-  GpuMatSwappable<float> array(kWidth, kHeight, kDepth);
+  GpuMatDualShape<float> array(kWidth, kHeight, kDepth);
   const float* ptr = array.GetPtr();
   array.SwapDimensions();
   EXPECT_EQ(array.GetPtr(), ptr);

@@ -96,9 +96,9 @@ class PatchMatchCuda {
   std::unique_ptr<GpuMatRefImage> ref_image_;
   std::unique_ptr<GpuMat<float>> depth_map_;
   std::unique_ptr<GpuMat<float>> normal_map_;
-  std::unique_ptr<GpuMatSwappable<float>> sel_prob_map_;
-  std::unique_ptr<GpuMatSwappable<float>> prev_sel_prob_map_;
-  std::unique_ptr<GpuMatSwappable<float>> cost_map_;
+  std::unique_ptr<GpuMatDualShape<float>> sel_prob_map_;
+  std::unique_ptr<GpuMatDualShape<float>> prev_sel_prob_map_;
+  std::unique_ptr<GpuMatDualShape<float>> cost_map_;
   std::unique_ptr<GpuMatPRNG> rand_state_map_;
   std::unique_ptr<GpuMat<uint8_t>> consistency_mask_;
 

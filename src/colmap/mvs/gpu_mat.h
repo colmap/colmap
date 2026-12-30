@@ -153,9 +153,9 @@ class GpuMat {
 // A GpuMat whose width and height can be swapped in place without reallocating.
 // Allocates enough pitched memory to hold either orientation.
 template <typename T>
-class GpuMatSwappable : public GpuMat<T> {
+class GpuMatDualShape : public GpuMat<T> {
  public:
-  GpuMatSwappable(const size_t width,
+  GpuMatDualShape(const size_t width,
                   const size_t height,
                   const size_t depth = 1);
 
@@ -207,7 +207,7 @@ GpuMat<T>::GpuMat(T* array_ptr,
 }
 
 template <typename T>
-GpuMatSwappable<T>::GpuMatSwappable(const size_t width,
+GpuMatDualShape<T>::GpuMatDualShape(const size_t width,
                                     const size_t height,
                                     const size_t depth)
     : GpuMat<T>(Allocate(width, height, depth),
@@ -217,13 +217,13 @@ GpuMatSwappable<T>::GpuMatSwappable(const size_t width,
                 depth) {}
 
 template <typename T>
-size_t GpuMatSwappable<T>::ComputePitch(const size_t width) {
+size_t GpuMatDualShape<T>::ComputePitch(const size_t width) {
   return (width * sizeof(T) + kPitchAlignment - 1) / kPitchAlignment *
          kPitchAlignment;
 }
 
 template <typename T>
-T* GpuMatSwappable<T>::Allocate(const size_t width,
+T* GpuMatDualShape<T>::Allocate(const size_t width,
                                 const size_t height,
                                 const size_t depth) {
   // Large enough for both orientations, see SwapDimensions().
@@ -235,7 +235,7 @@ T* GpuMatSwappable<T>::Allocate(const size_t width,
 }
 
 template <typename T>
-void GpuMatSwappable<T>::SwapDimensions() {
+void GpuMatDualShape<T>::SwapDimensions() {
   std::swap(this->width_, this->height_);
   this->pitch_ = ComputePitch(this->width_);
   this->ComputeCudaConfig();
