@@ -195,18 +195,35 @@ TEST(ExtractSiftFeaturesCPU, ReuseExtractorForSameSizeImage) {
   EXPECT_EQ(descriptors.data, expected.data);
 }
 
+TEST(ExtractSiftFeaturesCPU, CovariantMaxNumOrientations) {
+  const Bitmap bitmap = CreateImageWithSquare(256);
+  FeatureExtractionOptions options(FeatureExtractorType::SIFT);
+  options.use_gpu = false;
+  options.sift->force_covariant_extractor = true;
+  options.sift->max_num_orientations = 1;
+  FeatureKeypoints keypoints;
+  ASSERT_TRUE(CreateSiftFeatureExtractor(options)->Extract(
+      bitmap, &keypoints, nullptr));
+
+  options.sift->upright = true;
+  FeatureKeypoints upright_keypoints;
+  ASSERT_TRUE(CreateSiftFeatureExtractor(options)->Extract(
+      bitmap, &upright_keypoints, nullptr));
+  EXPECT_EQ(keypoints.size(), upright_keypoints.size());
+}
+
 INSTANTIATE_TEST_SUITE_P(
     SiftCpuExtraction,
     SiftCpuExtractionTest,
     ::testing::Values(
         SiftCpuExtractionParams{"Sift", false, false, false, false, 22},
-        SiftCpuExtractionParams{"CovariantSift", false, false, true, false, 22},
+        SiftCpuExtractionParams{"CovariantSift", false, false, true, false, 20},
         SiftCpuExtractionParams{
             "CovariantAffineSift", true, false, false, false, 22},
         SiftCpuExtractionParams{
             "CovariantAffineSiftUpright", true, false, false, true, 10},
         SiftCpuExtractionParams{
-            "CovariantDSPSift", false, true, false, false, 22},
+            "CovariantDSPSift", false, true, false, false, 20},
         SiftCpuExtractionParams{
             "CovariantAffineDSPSift", true, true, false, false, 22}),
     [](const auto& info) { return info.param.name; });
