@@ -164,7 +164,7 @@ class GpuMatDualShape : public GpuMat<T> {
 
  private:
   // Rows start at multiples of this number of bytes.
-  const static size_t kPitchAlignment = 512;
+  static constexpr size_t kPitchAlignment = 512;
 
   static size_t ComputePitch(size_t width);
   static T* Allocate(size_t width, size_t height, size_t depth);

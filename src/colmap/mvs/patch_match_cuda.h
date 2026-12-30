@@ -37,8 +37,6 @@ class PatchMatchCuda {
 
   void ComputeCudaConfig();
 
-  void BindRefImageTexture();
-
   void InitRefImage();
   void InitSourceImages();
   void InitTransforms();

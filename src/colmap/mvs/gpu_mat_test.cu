@@ -7,6 +7,7 @@
 #include "colmap/math/math.h"
 #include "colmap/mvs/gpu_mat.h"
 #include "colmap/mvs/gpu_mat_prng.h"
+#include "colmap/util/cuda.h"
 
 #include <numeric>
 
@@ -14,8 +15,18 @@
 
 namespace colmap {
 namespace mvs {
+namespace {
 
-TEST(GpuMat, FillWithVector) {
+class GpuMatTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    if (GetNumCudaDevices() == 0) {
+      GTEST_SKIP() << "No CUDA device available";
+    }
+  }
+};
+
+TEST_F(GpuMatTest, FillWithVector) {
   GpuMat<float> array(100, 100, 2);
   const std::vector<float> vector = {1.0f, 2.0f};
   array.FillWithVector(vector.data());
@@ -59,7 +70,7 @@ void TestTransposeImage(const size_t width,
   }
 }
 
-TEST(GpuMat, Transpose) {
+TEST_F(GpuMatTest, Transpose) {
   for (size_t w = 1; w <= 5; ++w) {
     for (size_t h = 1; h <= 5; ++h) {
       for (size_t d = 1; d <= 3; ++d) {
@@ -105,7 +116,7 @@ void TestFlipHorizontalImage(const size_t width,
   }
 }
 
-TEST(GpuMat, FlipHorizontal) {
+TEST_F(GpuMatTest, FlipHorizontal) {
   for (size_t w = 1; w <= 5; ++w) {
     for (size_t h = 1; h <= 5; ++h) {
       for (size_t d = 1; d <= 3; ++d) {
@@ -160,7 +171,7 @@ void TestRotateImage(const size_t width,
   }
 }
 
-TEST(GpuMat, Rotate) {
+TEST_F(GpuMatTest, Rotate) {
   for (size_t w = 1; w <= 5; ++w) {
     for (size_t h = 1; h <= 5; ++h) {
       for (size_t d = 1; d <= 3; ++d) {
@@ -177,7 +188,7 @@ TEST(GpuMat, Rotate) {
   }
 }
 
-TEST(GpuMatDualShape, SwapDimensions) {
+TEST_F(GpuMatTest, DualShapeSwapAndRotate) {
   // Choose dimensions where the swapped orientation requires strictly more
   // padded bytes per slice (1536 * 128 > 512 * 257) and a larger gridSize_.x
   // (9 > 4), so both the max-orientation allocation and ComputeCudaConfig()
@@ -185,27 +196,47 @@ TEST(GpuMatDualShape, SwapDimensions) {
   constexpr size_t kWidth = 128;
   constexpr size_t kHeight = 257;
   constexpr size_t kDepth = 2;
-  GpuMatDualShape<float> array(kWidth, kHeight, kDepth);
-  const float* ptr = array.GetPtr();
-  array.SwapDimensions();
-  EXPECT_EQ(array.GetPtr(), ptr);
-  EXPECT_EQ(array.GetWidth(), kHeight);
-  EXPECT_EQ(array.GetHeight(), kWidth);
-  EXPECT_EQ(array.GetDepth(), kDepth);
+  GpuMatDualShape<float> src(kWidth, kHeight, kDepth);
+  GpuMatDualShape<float> dst(kWidth, kHeight, kDepth);
+  const float* src_ptr = src.GetPtr();
+  const float* dst_ptr = dst.GetPtr();
 
-  // Verify ComputeCudaConfig() updated gridSize_ for the wider orientation.
-  array.FillWithScalar(42.0f);
-  std::vector<float> copied_values(kWidth * kHeight * kDepth, 0.0f);
-  array.CopyToHost(copied_values.data(), kHeight * sizeof(float));
-  EXPECT_EQ(copied_values, std::vector<float>(copied_values.size(), 42.0f));
+  // Verify SwapDimensions() keeps the allocation and updates gridSize_.
+  src.SwapDimensions();
+  EXPECT_EQ(src.GetPtr(), src_ptr);
+  EXPECT_EQ(src.GetWidth(), kHeight);
+  EXPECT_EQ(src.GetHeight(), kWidth);
+  EXPECT_EQ(src.GetDepth(), kDepth);
 
-  // Verify distinct row-pitched reads and writes across all slices.
+  src.FillWithScalar(42.0f);
+  std::vector<float> copied(kWidth * kHeight * kDepth, 0.0f);
+  src.CopyToHost(copied.data(), kHeight * sizeof(float));
+  EXPECT_EQ(copied, std::vector<float>(copied.size(), 42.0f));
+
+  // Swap back and run a 4-rotation round trip alternating between two
+  // GpuMatDualShape buffers with distinct values across all slices.
+  src.SwapDimensions();
   std::vector<float> values(kWidth * kHeight * kDepth);
   std::iota(values.begin(), values.end(), 0.0f);
-  array.CopyToDevice(values.data(), kHeight * sizeof(float));
-  array.CopyToHost(copied_values.data(), kHeight * sizeof(float));
-  EXPECT_EQ(copied_values, values);
+  src.CopyToDevice(values.data(), kWidth * sizeof(float));
+
+  GpuMatDualShape<float>* curr = &src;
+  GpuMatDualShape<float>* next = &dst;
+  for (int i = 0; i < 4; ++i) {
+    next->SwapDimensions();
+    curr->Rotate(next);
+    std::swap(curr, next);
+    next->SwapDimensions();
+  }
+
+  EXPECT_EQ(curr->GetPtr(), src_ptr);
+  EXPECT_EQ(next->GetPtr(), dst_ptr);
+  EXPECT_EQ(curr->GetWidth(), kWidth);
+  EXPECT_EQ(curr->GetHeight(), kHeight);
+  curr->CopyToHost(copied.data(), kWidth * sizeof(float));
+  EXPECT_EQ(copied, values);
 }
 
+}  // namespace
 }  // namespace mvs
 }  // namespace colmap
