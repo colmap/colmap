@@ -10,9 +10,11 @@
 #include "colmap/scene/synthetic.h"
 #include "colmap/sensor/bitmap.h"
 #include "colmap/sensor/models.h"
+#include "colmap/util/cancellation.h"
 #include "colmap/util/cuda.h"
 #include "colmap/util/testing.h"
 
+#include <csignal>
 #include <functional>
 #include <random>
 #include <string>
@@ -392,6 +394,37 @@ TEST(FeatureMatcherController, MatchPropagatesMatcherErrors) {
   controller.Match({{data.image_ids[1], data.image_ids[2]}});
   EXPECT_TRUE(
       data.database->ExistsMatches(data.image_ids[1], data.image_ids[2]));
+}
+
+TEST(FeatureMatcherController, MatchStopsOnSignal) {
+  auto data = CreateTestData(4);
+  const auto pairs = AllPairs(data.image_ids);
+
+  const FeatureMatchingOptions nominal_options = DefaultMatchingOptions();
+  FeatureMatchingOptions guided_options = DefaultMatchingOptions();
+  guided_options.guided_matching = true;
+  FeatureMatchingOptions skip_verification_options = DefaultMatchingOptions();
+  skip_verification_options.skip_geometric_verification = true;
+
+  for (const auto& matching_options :
+       {nominal_options, guided_options, skip_verification_options}) {
+    data.database->ClearMatches();
+    data.database->ClearTwoViewGeometries();
+    FeatureMatcherController controller(
+        matching_options, TwoViewGeometryOptions(), data.cache);
+    ASSERT_TRUE(controller.Setup());
+    {
+      ScopedSignalHandler signal_handler;
+      std::raise(SIGINT);
+      controller.Match(pairs);
+    }
+    // Skipped pairs are not stored, so that the next call matches them.
+    EXPECT_TRUE(data.database->ReadAllMatches().empty());
+    EXPECT_TRUE(data.database->ReadTwoViewGeometries().empty());
+
+    controller.Match(pairs);
+    EXPECT_EQ(data.database->ReadAllMatches().size(), pairs.size());
+  }
 }
 
 TEST(FeatureMatcherController, SetupPropagatesMatcherCreationErrors) {
@@ -883,6 +916,38 @@ TEST(GeometricVerifierController, VerifyWithExistingMatches) {
 
   // All 6 pairs should now have TVGs
   EXPECT_EQ(data.database->ReadTwoViewGeometries().size(), 6);
+}
+
+TEST(GeometricVerifierController, VerifyStopsOnSignal) {
+  auto data = CreateTestData(4);
+  const auto pairs = AllPairs(data.image_ids);
+  MatchPairsWithoutVerification(data, pairs);
+
+  // Guided verification stores the known relative poses before verifying them.
+  TwoViewGeometry pose_geometry;
+  pose_geometry.config = TwoViewGeometry::CALIBRATED;
+  pose_geometry.cam2_from_cam1 = Rigid3d();
+  data.database->WriteTwoViewGeometry(
+      pairs[0].first, pairs[0].second, pose_geometry);
+
+  GeometricVerifierOptions verifier_options;
+  verifier_options.num_threads = 1;
+  GeometricVerifierController controller(
+      verifier_options, TwoViewGeometryOptions(), data.cache);
+  ASSERT_TRUE(controller.Setup());
+  {
+    ScopedSignalHandler signal_handler;
+    std::raise(SIGINT);
+    controller.Verify(pairs);
+  }
+  // Skipped pairs are left untouched, so that the next call verifies them.
+  EXPECT_EQ(data.database->ReadTwoViewGeometries().size(), 1);
+  EXPECT_TRUE(
+      data.database->ReadTwoViewGeometry(pairs[0].first, pairs[0].second)
+          .inlier_matches.empty());
+
+  controller.Verify(pairs);
+  EXPECT_EQ(data.database->ReadTwoViewGeometries().size(), pairs.size());
 }
 
 TEST(GeometricVerifierController, VerifyPropagatesErrors) {
