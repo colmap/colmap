@@ -6,6 +6,32 @@
 
 namespace colmap {
 
+namespace {
+
+template <typename DenseType>
+bool SolveWithFallback(
+    bool use_ldlt,
+    const Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>>& supernodal,
+    const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>>& ldlt,
+    const DenseType& b,
+    DenseType* x) {
+  THROW_CHECK_NOTNULL(x);
+  const Eigen::Index expected_rows = use_ldlt ? ldlt.rows() : supernodal.rows();
+  THROW_CHECK_EQ(b.rows(), expected_rows);
+  if (b.cols() == 0) {
+    x->resize(b.rows(), 0);
+    return true;
+  }
+  if (use_ldlt) {
+    x->noalias() = ldlt.solve(b);
+    return ldlt.info() == Eigen::Success;
+  }
+  x->noalias() = supernodal.solve(b);
+  return supernodal.info() == Eigen::Success;
+}
+
+}  // namespace
+
 void SparseCholeskyWithFallbackSolver::AnalyzePattern(
     const Eigen::SparseMatrix<double>& A) {
   supernodal_.analyzePattern(A);
@@ -38,13 +64,12 @@ bool SparseCholeskyWithFallbackSolver::Compute(
 
 bool SparseCholeskyWithFallbackSolver::Solve(const Eigen::VectorXd& b,
                                              Eigen::VectorXd* x) const {
-  THROW_CHECK_NOTNULL(x);
-  if (use_ldlt_) {
-    x->noalias() = ldlt_.solve(b);
-    return ldlt_.info() == Eigen::Success;
-  }
-  x->noalias() = supernodal_.solve(b);
-  return supernodal_.info() == Eigen::Success;
+  return SolveWithFallback(use_ldlt_, supernodal_, ldlt_, b, x);
+}
+
+bool SparseCholeskyWithFallbackSolver::Solve(const Eigen::MatrixXd& b,
+                                             Eigen::MatrixXd* x) const {
+  return SolveWithFallback(use_ldlt_, supernodal_, ldlt_, b, x);
 }
 
 }  // namespace colmap

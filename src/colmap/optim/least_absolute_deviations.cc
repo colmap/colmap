@@ -16,12 +16,14 @@ struct LeastAbsoluteDeviationLinearSolverImpl {
   virtual ~LeastAbsoluteDeviationLinearSolverImpl() = default;
   virtual bool Compute(const Eigen::SparseMatrix<double>& A) = 0;
   virtual bool Solve(const Eigen::VectorXd& b, Eigen::VectorXd* x) = 0;
+  virtual bool Solve(const Eigen::MatrixXd& b, Eigen::MatrixXd* x) = 0;
 };
 
 namespace {
 
-Eigen::VectorXd Shrinkage(const Eigen::VectorXd& a, const double kappa) {
-  return ((a.array() + kappa).min(0.0) + (a.array() - kappa).max(0.0)).matrix();
+template <typename DenseType>
+void ShrinkageInPlace(DenseType* a, const double kappa) {
+  a->array() = (a->array() + kappa).min(0.0) + (a->array() - kappa).max(0.0);
 }
 
 Eigen::SparseMatrix<double> NormalEquations(
@@ -52,6 +54,11 @@ struct SimplicialLLTLinearSolver
     return linear_solver_.info() == Eigen::Success;
   }
 
+  bool Solve(const Eigen::MatrixXd& b, Eigen::MatrixXd* x) override {
+    x->noalias() = linear_solver_.solve(b);
+    return linear_solver_.info() == Eigen::Success;
+  }
+
  private:
   Eigen::SimplicialLLT<Eigen::SparseMatrix<double>> linear_solver_;
   const double ridge_regularization_;
@@ -70,10 +77,76 @@ struct SupernodalCholmodLLTLinearSolver
     return solver_.Solve(b, x);
   }
 
+  bool Solve(const Eigen::MatrixXd& b, Eigen::MatrixXd* x) override {
+    return solver_.Solve(b, x);
+  }
+
  private:
   SparseCholeskyWithFallbackSolver solver_;
   const double ridge_regularization_;
 };
+
+template <typename DenseType>
+bool SolveLADImpl(const LeastAbsoluteDeviationSolver::Options& options,
+                  const Eigen::SparseMatrix<double>& A,
+                  LeastAbsoluteDeviationLinearSolverImpl& linear_solver,
+                  const DenseType& b,
+                  DenseType* x) {
+  THROW_CHECK_NOTNULL(x);
+  THROW_CHECK_NE(&b, x) << "Input b and output x must not alias.";
+  THROW_CHECK_EQ(b.rows(), A.rows());
+  if (b.cols() == 0) {
+    x->resize(A.cols(), 0);
+    return true;
+  }
+
+  DenseType z = DenseType::Zero(b.rows(), b.cols());
+  DenseType z_old(b.rows(), b.cols());
+  DenseType u = DenseType::Zero(b.rows(), b.cols());
+
+  DenseType Ax(b.rows(), b.cols());
+  DenseType Ax_hat(b.rows(), b.cols());
+  DenseType rhs(A.cols(), b.cols());
+
+  const double b_norm = b.norm();
+  const double eps_pri_threshold =
+      std::sqrt(static_cast<double>(A.rows() * b.cols())) *
+      options.absolute_tolerance;
+  const double eps_dual_threshold =
+      std::sqrt(static_cast<double>(A.cols() * b.cols())) *
+      options.absolute_tolerance;
+
+  for (int i = 0; i < options.max_num_iterations; ++i) {
+    rhs.noalias() = A.transpose() * (b + z - u);
+    if (!linear_solver.Solve(rhs, x)) {
+      return false;
+    }
+
+    Ax.noalias() = A * *x;
+    Ax_hat.noalias() = options.alpha * Ax + (1 - options.alpha) * (z + b);
+
+    std::swap(z, z_old);
+    z.noalias() = Ax_hat - b + u;
+    ShrinkageInPlace(&z, 1 / options.rho);
+
+    u.noalias() += Ax_hat - z - b;
+
+    const double r_norm = (Ax - z - b).norm();
+    const double s_norm = (-options.rho * (A.transpose() * (z - z_old))).norm();
+    const double eps_pri =
+        eps_pri_threshold + options.relative_tolerance *
+                                std::max(b_norm, std::max(Ax.norm(), z.norm()));
+    const double eps_dual =
+        eps_dual_threshold +
+        options.relative_tolerance * (options.rho * (A.transpose() * u)).norm();
+
+    if (r_norm < eps_pri && s_norm < eps_dual) {
+      break;
+    }
+  }
+
+  return true;
+}
 
 std::shared_ptr<LeastAbsoluteDeviationLinearSolverImpl> CreateLinearSolver(
     const LeastAbsoluteDeviationSolver::Options& options,
@@ -120,52 +193,18 @@ LeastAbsoluteDeviationSolver::LeastAbsoluteDeviationSolver(
 
 bool LeastAbsoluteDeviationSolver::Solve(const Eigen::VectorXd& b,
                                          Eigen::VectorXd* x) const {
-  THROW_CHECK_NOTNULL(x);
   if (!valid_) {
     return false;
   }
+  return SolveLADImpl(options_, A_, *linear_solver_, b, x);
+}
 
-  Eigen::VectorXd z = Eigen::VectorXd::Zero(A_.rows());
-  Eigen::VectorXd z_old(A_.rows());
-  Eigen::VectorXd u = Eigen::VectorXd::Zero(A_.rows());
-
-  Eigen::VectorXd Ax(A_.rows());
-  Eigen::VectorXd Ax_hat(A_.rows());
-
-  const double b_norm = b.norm();
-  const double eps_pri_threshold =
-      std::sqrt(A_.rows()) * options_.absolute_tolerance;
-  const double eps_dual_threshold =
-      std::sqrt(A_.cols()) * options_.absolute_tolerance;
-
-  for (int i = 0; i < options_.max_num_iterations; ++i) {
-    if (!linear_solver_->Solve(A_.transpose() * (b + z - u), x)) {
-      return false;
-    }
-
-    Ax.noalias() = A_ * *x;
-    Ax_hat.noalias() = options_.alpha * Ax + (1 - options_.alpha) * (z + b);
-
-    std::swap(z, z_old);
-    z.noalias() = Shrinkage(Ax_hat - b + u, 1 / options_.rho);
-
-    u.noalias() += Ax_hat - z - b;
-
-    const double r_norm = (Ax - z - b).norm();
-    const double s_norm = (-options_.rho * A_.transpose() * (z - z_old)).norm();
-    const double eps_pri =
-        eps_pri_threshold + options_.relative_tolerance *
-                                std::max(b_norm, std::max(Ax.norm(), z.norm()));
-    const double eps_dual =
-        eps_dual_threshold + options_.relative_tolerance *
-                                 (options_.rho * A_.transpose() * u).norm();
-
-    if (r_norm < eps_pri && s_norm < eps_dual) {
-      break;
-    }
+bool LeastAbsoluteDeviationSolver::Solve(const Eigen::MatrixXd& b,
+                                         Eigen::MatrixXd* x) const {
+  if (!valid_) {
+    return false;
   }
-
-  return true;
+  return SolveLADImpl(options_, A_, *linear_solver_, b, x);
 }
 
 }  // namespace colmap

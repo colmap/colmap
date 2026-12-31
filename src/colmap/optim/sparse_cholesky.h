@@ -25,6 +25,7 @@ class SparseCholeskyWithFallbackSolver {
   bool Factorize(const Eigen::SparseMatrix<double>& A);
 
   bool Solve(const Eigen::VectorXd& b, Eigen::VectorXd* x) const;
+  bool Solve(const Eigen::MatrixXd& b, Eigen::MatrixXd* x) const;
 
  private:
   Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>> supernodal_;

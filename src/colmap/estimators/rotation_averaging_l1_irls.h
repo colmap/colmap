@@ -73,7 +73,9 @@ class RotationAveragingProblem {
   struct PairConstraint {
     image_t image_id1 = kInvalidImageId;
     image_t image_id2 = kInvalidImageId;
-    // Starting row in matrix A (1 row for 1-DOF, 3 rows for 3-DOF).
+    // Starting offset in Residuals() (1 entry for 1-DOF, 3 entries for 3-DOF).
+    // When IsDecoupled3DOF() is true, row_index / 3 is the corresponding row in
+    // ConstraintMatrix().
     int row_index = -1;
     // Column indices for unknown cam_from_rig rotations (-1 if known).
     int cam1_from_rig_param_idx = -1;
@@ -99,12 +101,19 @@ class RotationAveragingProblem {
   // Writes optimized rotations back to reconstruction.
   void ApplyResultsToReconstruction(Reconstruction& reconstruction);
 
+  // Returns true when all active frames are unconstrained 3-DOF (no gravity
+  // priors). In this mode the 3 axes decouple identically: ConstraintMatrix()
+  // stores the M x K scalar incidence matrix A_scalar (with A = A_scalar ⊗
+  // I_3), and ResidualReweighting() stores M scalar weights (one per 3-DOF
+  // row).
+  bool IsDecoupled3DOF() const { return is_decoupled_3dof_; }
+
   const Eigen::SparseMatrix<double>& ConstraintMatrix() const {
     return constraint_matrix_;
   }
   const Eigen::VectorXd& Residuals() const { return residuals_; }
-  // Diagonal of the residual-space reweighting operator W (one weight per
-  // residual row), or nullopt when no reweighting is configured.
+  // Diagonal of the residual-space reweighting operator W (one weight per row
+  // of ConstraintMatrix()), or nullopt when no reweighting is configured.
   const std::optional<Eigen::VectorXd>& ResidualReweighting() const {
     return residual_reweighting_;
   }
@@ -114,8 +123,12 @@ class RotationAveragingProblem {
   // Residual vector b with the reweighting operator applied (W * b), or the
   // plain residuals when no reweighting is configured.
   Eigen::VectorXd WeightedResiduals() const;
-  int NumParameters() const { return constraint_matrix_.cols(); }
-  int NumResiduals() const { return constraint_matrix_.rows(); }
+  // Weighted residuals reshaped as an M x 3 matrix for decoupled 3-DOF solves.
+  Eigen::MatrixXd WeightedResidualsMatrix() const;
+  int NumParameters() const {
+    return static_cast<int>(estimated_rotations_.size());
+  }
+  int NumResiduals() const { return static_cast<int>(residuals_.size()); }
   int NumGaugeFixingResiduals() const { return num_gauge_fixing_residuals_; }
   const NodeHashMap<image_pair_t, PairConstraint>& PairConstraints() const {
     return pair_constraints_;
@@ -143,8 +156,9 @@ class RotationAveragingProblem {
   NodeHashMap<frame_t, const PosePrior*> frame_to_pose_prior_;
 
   // Linear system components.
-  Eigen::SparseMatrix<double> constraint_matrix_;  // Matrix A.
+  Eigen::SparseMatrix<double> constraint_matrix_;  // Matrix A (or A_scalar).
   Eigen::VectorXd residuals_;                      // Vector b.
+  bool is_decoupled_3dof_ = false;
 
   // Optional reweighting operator W applied to the residual space (rows of A
   // and b); the solver works on the reweighted system min ||W (A x - b)||.

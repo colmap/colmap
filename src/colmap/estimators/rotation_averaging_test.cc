@@ -931,5 +931,145 @@ TEST(MaybeEstimatePoseGraphRotationCovariances, Nominal) {
   }
 }
 
+TEST(RotationAveraging, Decoupled3DOFScalarConstraintMatrix) {
+  SyntheticDatasetOptions dataset_options;
+  dataset_options.num_rigs = 1;
+  dataset_options.num_cameras_per_rig = 2;
+  dataset_options.num_frames_per_rig = 5;
+  dataset_options.num_points3D = 20;
+  dataset_options.sensor_from_rig_rotation_stddev = 10.0;
+  dataset_options.two_view_geometry_has_relative_pose = true;
+  TestData data = CreateTestData(dataset_options);
+
+  // Assign deliberately nonuniform match counts to exercise reweighting.
+  int match_count = 10;
+  for (auto& [pair_id, edge] : data.pose_graph.Edges()) {
+    edge.num_matches = match_count;
+    match_count += 17;
+  }
+
+  FlatHashSet<image_t> active_image_ids;
+  for (const auto& [image_id, _] : data.reconstruction.Images()) {
+    active_image_ids.insert(image_id);
+  }
+
+  // Without gravity priors (including an unknown non-reference sensor), the
+  // problem uses the decoupled M x K scalar matrix and produces the exact same
+  // weighted system and IRLS step as the Kronecker-expanded 3M x 3K system.
+  {
+    RotationEstimatorOptions options = CreateRATestOptions(false);
+    options.reweighting = RotationAveragingReweighting::INLIER_MATCH_COUNT;
+    Reconstruction rec = data.reconstruction;
+    ResetSensorsFromRig(rec);
+    // Perturb frame poses so residuals are nonzero and finite.
+    int frame_idx = 0;
+    for (const auto& [frame_id, _] : rec.Frames()) {
+      const Eigen::AngleAxisd perturbation(
+          DegToRad(3.0 * (++frame_idx)), Eigen::Vector3d(1, 2, 3).normalized());
+      rec.Frame(frame_id).SetRigFromWorld(
+          Rigid3d(Eigen::Quaterniond(perturbation), Eigen::Vector3d::Zero()));
+    }
+
+    RotationAveragingProblem problem(
+        data.pose_graph, data.pose_priors, options, active_image_ids, rec);
+    ASSERT_TRUE(problem.IsDecoupled3DOF());
+    const int M = static_cast<int>(problem.ConstraintMatrix().rows());
+    const int K = static_cast<int>(problem.ConstraintMatrix().cols());
+    EXPECT_EQ(3 * K, problem.NumParameters());
+    EXPECT_EQ(3 * M, problem.NumResiduals());
+    ASSERT_TRUE(problem.ResidualReweighting().has_value());
+    EXPECT_EQ(problem.ResidualReweighting()->size(), M);
+
+    problem.ComputeResiduals();
+    const Eigen::VectorXd weighted_vec = problem.WeightedResiduals();
+    const Eigen::MatrixXd weighted_mat = problem.WeightedResidualsMatrix();
+    ASSERT_EQ(weighted_vec.size(), 3 * M);
+    ASSERT_EQ(weighted_mat.rows(), M);
+    ASSERT_EQ(weighted_mat.cols(), 3);
+    EXPECT_TRUE(weighted_vec.allFinite());
+    EXPECT_TRUE(weighted_mat.allFinite());
+    for (int r = 0; r < M; ++r) {
+      for (int c = 0; c < 3; ++c) {
+        EXPECT_DOUBLE_EQ(weighted_mat(r, c), weighted_vec[3 * r + c]);
+      }
+    }
+
+    // Build an independent Kronecker-expanded 3M x 3K reference and compare
+    // one IRLS step against RotationAveragingSolver::Solve() with 1 IRLS iter.
+    std::vector<Eigen::Triplet<double>> full_triplets;
+    for (int col = 0; col < K; ++col) {
+      for (Eigen::SparseMatrix<double>::InnerIterator it(
+               problem.ConstraintMatrix(), col);
+           it;
+           ++it) {
+        for (int c = 0; c < 3; ++c) {
+          full_triplets.emplace_back(
+              3 * it.row() + c, 3 * it.col() + c, it.value());
+        }
+      }
+    }
+    Eigen::SparseMatrix<double> A_full(3 * M, 3 * K);
+    A_full.setFromTriplets(full_triplets.begin(), full_triplets.end());
+
+    const double sigma = DegToRad(5.0);
+    Eigen::VectorXd w_full = Eigen::VectorXd::Ones(3 * M);
+    for (const auto& [pair_id, constraint] : problem.PairConstraints()) {
+      const double e2 =
+          problem.Residuals().segment<3>(constraint.row_index).squaredNorm();
+      const double tmp = e2 + sigma * sigma;
+      const double w =
+          (sigma * sigma / (tmp * tmp)) *
+          (*problem.ResidualReweighting())[constraint.row_index / 3];
+      w_full.segment<3>(constraint.row_index).setConstant(w);
+    }
+    Eigen::SparseMatrix<double> H_full =
+        A_full.transpose() * w_full.asDiagonal() * A_full;
+    for (int i = 0; i < 3 * K; ++i) {
+      H_full.coeffRef(i, i) += 1e-9;
+    }
+    Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ref_solver(H_full);
+    ASSERT_EQ(ref_solver.info(), Eigen::Success);
+    const Eigen::VectorXd ref_step = ref_solver.solve(
+        A_full.transpose() * w_full.asDiagonal() * problem.Residuals());
+
+    RotationAveragingProblem ref_problem = problem;
+    ref_problem.UpdateState(ref_step);
+    Reconstruction rec_ref = rec;
+    ref_problem.ApplyResultsToReconstruction(rec_ref);
+
+    L1IrlsRotationAveragerOptions irls_opts;
+    irls_opts.max_num_l1_iterations = 0;
+    irls_opts.max_num_irls_iterations = 1;
+    irls_opts.irls_loss_parameter_sigma = 5.0;
+    irls_opts.ridge_regularization = 1e-9;
+    RotationAveragingSolver solver(irls_opts);
+    ASSERT_TRUE(solver.Solve(problem));
+    Reconstruction rec_decoupled = rec;
+    problem.ApplyResultsToReconstruction(rec_decoupled);
+    ExpectEqualRotations(rec_ref, rec_decoupled, 1e-10);
+  }
+
+  // With a calibrated rig and partial gravity priors, the problem falls back
+  // to the coupled mixed-DOF system.
+  {
+    RotationEstimatorOptions options = CreateRATestOptions(true);
+    Reconstruction rec = data.reconstruction;
+    std::vector<PosePrior> gravity_priors;
+    for (const auto& [image_id, image] : rec.Images()) {
+      if (image.IsRefInFrame() && gravity_priors.size() < 2) {
+        PosePrior prior;
+        prior.corr_data_id = data_t(image.CameraPtr()->SensorId(), image_id);
+        prior.gravity = Eigen::Vector3d(0, 1, 0);
+        gravity_priors.push_back(prior);
+      }
+    }
+    RotationAveragingProblem problem(
+        data.pose_graph, gravity_priors, options, active_image_ids, rec);
+    EXPECT_FALSE(problem.IsDecoupled3DOF());
+    EXPECT_EQ(problem.ConstraintMatrix().cols(), problem.NumParameters());
+    EXPECT_EQ(problem.ConstraintMatrix().rows(), problem.NumResiduals());
+  }
+}
+
 }  // namespace
 }  // namespace colmap

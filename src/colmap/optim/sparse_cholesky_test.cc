@@ -182,5 +182,39 @@ TEST(SparseCholeskyWithFallbackSolver, IllConditionedChain) {
   EXPECT_THAT(A * x, EigenMatrixNear(b, 1e-6));
 }
 
+TEST(SparseCholeskyWithFallbackSolver, MultiRhsMatchesVectorSolve) {
+  const Eigen::SparseMatrix<double> A = ChainLaplacianGaugeFixed(20);
+  Eigen::MatrixXd B(20, 3);
+  for (int c = 0; c < 3; ++c) {
+    B.col(c) = RandomEigenVectorXd(20);
+  }
+
+  SparseCholeskyWithFallbackSolver solver;
+  ASSERT_TRUE(solver.Compute(A));
+
+  Eigen::MatrixXd X;
+  ASSERT_TRUE(solver.Solve(B, &X));
+  EXPECT_THAT(A * X, EigenMatrixNear(B, 1e-9));
+
+  // Verify LDLT fallback also supports multi-RHS solves.
+  Eigen::SparseMatrix<double> indefinite(2, 2);
+  indefinite.insert(0, 0) = 1.0;
+  indefinite.insert(1, 1) = -1.0;
+  indefinite.makeCompressed();
+  Eigen::MatrixXd B2(2, 3);
+  B2 << 1, 2, 3, 4, 5, 6;
+  ASSERT_TRUE(solver.Compute(indefinite));
+  Eigen::MatrixXd X2;
+  ASSERT_TRUE(solver.Solve(B2, &X2));
+  EXPECT_THAT(indefinite * X2, EigenMatrixNear(B2, 1e-12));
+
+  // Verify dimension validation on both LDLT fallback and supernodal paths.
+  Eigen::MatrixXd wrong_rows(5, 2);
+  wrong_rows.setZero();
+  EXPECT_THROW(solver.Solve(wrong_rows, &X2), std::invalid_argument);
+  ASSERT_TRUE(solver.Compute(A));
+  EXPECT_THROW(solver.Solve(wrong_rows, &X), std::invalid_argument);
+}
+
 }  // namespace
 }  // namespace colmap

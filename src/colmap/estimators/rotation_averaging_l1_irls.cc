@@ -15,6 +15,9 @@
 namespace colmap {
 namespace {
 
+using RowMajorMatrixX3d =
+    Eigen::Matrix<double, Eigen::Dynamic, 3, Eigen::RowMajor>;
+
 // Computes the 1-DOF residual for gravity-aligned rotation constraints.
 // Returns (angle_2 - angle_1) - angle_12, wrapped to [-π, π] with jitter
 // near boundaries to avoid local minima.
@@ -152,6 +155,7 @@ size_t RotationAveragingProblem::AllocateParameters(
 
   // Allocate frame parameters and cache frame info.
   size_t num_params = 0;
+  bool has_gravity_frame = false;
   for (const frame_t frame_id : active_frame_ids_) {
     const auto& frame = reconstruction.Frame(frame_id);
     frame_id_to_param_idx_[frame_id] = num_params;
@@ -161,6 +165,7 @@ size_t RotationAveragingProblem::AllocateParameters(
     const bool has_gravity = HasFrameGravity(frame_id);
 
     if (has_gravity) {
+      has_gravity_frame = true;
       // Gravity-aligned frame: 1-DOF (Y-axis rotation only).
       Eigen::Matrix3d rig_from_world_rotation;
       if (frame.MaybeRigFromWorld().has_value()) {
@@ -226,6 +231,7 @@ size_t RotationAveragingProblem::AllocateParameters(
   }
 
   estimated_rotations_.conservativeResize(num_params);
+  is_decoupled_3dof_ = (num_params > 0) && !has_gravity_frame;
   return num_params;
 }
 
@@ -320,21 +326,30 @@ void RotationAveragingProblem::BuildConstraintMatrix(
     return;
   }
 
+  // When all active frames are unconstrained 3-DOF, all three axes share the
+  // exact same incidence structure and weights (A = A_scalar ⊗ I_3). Build the
+  // M x K scalar matrix directly (1/3 rows, 1/3 cols, 1/3 normal-equation
+  // nonzeros) and solve 3 RHS columns per factorization.
+  if (is_decoupled_3dof_) {
+    THROW_CHECK_EQ(num_params % 3, 0);
+  }
+  const int block_size = is_decoupled_3dof_ ? 1 : 3;
+  const size_t num_cols = is_decoupled_3dof_ ? num_params / 3 : num_params;
+
   // Count coefficients for accurate reservation.
-  size_t num_coeffs = num_gauge_fixing_residuals_;
+  size_t num_coeffs = is_decoupled_3dof_ ? 1 : num_gauge_fixing_residuals_;
   for (const auto& [pair_id, constraint] : pair_constraints_) {
     if (std::holds_alternative<GravityAligned1DOF>(constraint.constraint)) {
       num_coeffs += 2;
     } else {
-      // 3-DOF: up to 6 for frames + 6 for cam_from_rig.
-      num_coeffs += 6;
+      num_coeffs += 2 * block_size;
       if (camera_id_to_param_idx_.count(
               reconstruction.Image(constraint.image_id1).CameraId())) {
-        num_coeffs += 3;
+        num_coeffs += block_size;
       }
       if (camera_id_to_param_idx_.count(
               reconstruction.Image(constraint.image_id2).CameraId())) {
-        num_coeffs += 3;
+        num_coeffs += block_size;
       }
     }
   }
@@ -342,8 +357,17 @@ void RotationAveragingProblem::BuildConstraintMatrix(
   std::vector<Eigen::Triplet<double>> coeffs;
   coeffs.reserve(num_coeffs);
 
-  size_t curr_row = 0;
+  const auto add_3dof_block = [&](size_t row, int param_idx, double value) {
+    if (is_decoupled_3dof_) {
+      coeffs.emplace_back(row, param_idx / 3, value);
+    } else {
+      for (int i = 0; i < 3; ++i) {
+        coeffs.emplace_back(row + i, param_idx + i, value);
+      }
+    }
+  };
 
+  size_t curr_row = 0;
   for (const auto& [pair_id, edge] : pose_graph.ValidEdges()) {
     if (pair_constraints_.find(pair_id) == pair_constraints_.end()) continue;
 
@@ -374,7 +398,8 @@ void RotationAveragingProblem::BuildConstraintMatrix(
     }
 
     PairConstraint& constraint = pair_constraints_[pair_id];
-    constraint.row_index = curr_row;
+    constraint.row_index =
+        static_cast<int>(is_decoupled_3dof_ ? 3 * curr_row : curr_row);
     constraint.cam1_from_rig_param_idx = cam1_param_idx;
     constraint.cam2_from_rig_param_idx = cam2_param_idx;
 
@@ -384,45 +409,35 @@ void RotationAveragingProblem::BuildConstraintMatrix(
       coeffs.emplace_back(curr_row, frame_param_idx2, 1);
       curr_row++;
     } else {
-      // 3-DOF constraint: three rows.
+      // 3-DOF constraint: 1 scalar row when decoupled, 3 rows when coupled.
       const Eigen::Vector3d* frame_gravity1 =
           GetFrameGravityOrNull(frame_to_pose_prior_, frame1.FrameId());
       const Eigen::Vector3d* frame_gravity2 =
           GetFrameGravityOrNull(frame_to_pose_prior_, frame2.FrameId());
 
       if (!options_.use_gravity || frame_gravity1 == nullptr) {
-        for (int i = 0; i < 3; i++) {
-          coeffs.emplace_back(curr_row + i, frame_param_idx1 + i, -1);
-        }
+        add_3dof_block(curr_row, frame_param_idx1, -1);
       } else {
         // Gravity-aligned frame1: only Y-axis contributes.
         coeffs.emplace_back(curr_row + 1, frame_param_idx1, -1);
       }
 
       if (!options_.use_gravity || frame_gravity2 == nullptr) {
-        for (int i = 0; i < 3; i++) {
-          coeffs.emplace_back(curr_row + i, frame_param_idx2 + i, 1);
-        }
+        add_3dof_block(curr_row, frame_param_idx2, 1);
       } else {
         // Gravity-aligned frame2: only Y-axis contributes.
         coeffs.emplace_back(curr_row + 1, frame_param_idx2, 1);
       }
 
       // Add cam_from_rig terms if being estimated.
-      if (cam1_param_idx != -1 || cam2_param_idx != -1) {
-        if (cam1_param_idx != -1) {
-          for (int i = 0; i < 3; i++) {
-            coeffs.emplace_back(curr_row + i, cam1_param_idx + i, -1);
-          }
-        }
-        if (cam2_param_idx != -1) {
-          for (int i = 0; i < 3; i++) {
-            coeffs.emplace_back(curr_row + i, cam2_param_idx + i, 1);
-          }
-        }
+      if (cam1_param_idx != -1) {
+        add_3dof_block(curr_row, cam1_param_idx, -1);
+      }
+      if (cam2_param_idx != -1) {
+        add_3dof_block(curr_row, cam2_param_idx, 1);
       }
 
-      curr_row += 3;
+      curr_row += block_size;
     }
   }
 
@@ -434,21 +449,19 @@ void RotationAveragingProblem::BuildConstraintMatrix(
     curr_row++;
   } else {
     // 3-DOF gauge fix.
-    for (int i = 0; i < 3; i++) {
-      coeffs.emplace_back(curr_row + i, fixed_frame_param_idx + i, 1);
-    }
-    curr_row += 3;
+    add_3dof_block(curr_row, fixed_frame_param_idx, 1);
+    curr_row += block_size;
   }
 
   // Build sparse matrix.
   if (curr_row == 0) {
     return;
   }
-  constraint_matrix_.resize(curr_row, num_params);
+  constraint_matrix_.resize(curr_row, num_cols);
   constraint_matrix_.setFromTriplets(coeffs.begin(), coeffs.end());
 
   // Initialize residual vector.
-  residuals_.resize(curr_row);
+  residuals_.resize(is_decoupled_3dof_ ? 3 * curr_row : curr_row);
 
   // Optionally build the residual-space reweighting operator W (see
   // residual_reweighting_). Weights are normalized to (0, 1] for numerical
@@ -459,6 +472,7 @@ void RotationAveragingProblem::BuildConstraintMatrix(
       RotationAveragingReweighting::INLIER_MATCH_COUNT) {
     double max_num_matches = 0;
     for (const auto& [pair_id, constraint] : pair_constraints_) {
+      if (constraint.row_index < 0) continue;
       max_num_matches = std::max(
           max_num_matches,
           static_cast<double>(pose_graph.Edges().at(pair_id).num_matches));
@@ -468,10 +482,14 @@ void RotationAveragingProblem::BuildConstraintMatrix(
     Eigen::VectorXd reweighting_diagonal = Eigen::VectorXd::Ones(curr_row);
     if (max_num_matches > 0) {
       for (const auto& [pair_id, constraint] : pair_constraints_) {
+        if (constraint.row_index < 0) continue;
         const double reweighting =
             static_cast<double>(pose_graph.Edges().at(pair_id).num_matches) /
             max_num_matches;
-        if (std::holds_alternative<GravityAligned1DOF>(constraint.constraint)) {
+        if (is_decoupled_3dof_) {
+          reweighting_diagonal[constraint.row_index / 3] = reweighting;
+        } else if (std::holds_alternative<GravityAligned1DOF>(
+                       constraint.constraint)) {
           reweighting_diagonal[constraint.row_index] = reweighting;
         } else {
           reweighting_diagonal.segment<3>(constraint.row_index)
@@ -493,9 +511,29 @@ Eigen::SparseMatrix<double> RotationAveragingProblem::WeightedConstraintMatrix()
 
 Eigen::VectorXd RotationAveragingProblem::WeightedResiduals() const {
   if (residual_reweighting_.has_value()) {
+    if (is_decoupled_3dof_) {
+      Eigen::VectorXd weighted(residuals_.size());
+      const int num_scalar_rows = static_cast<int>(constraint_matrix_.rows());
+      for (int r = 0; r < num_scalar_rows; ++r) {
+        weighted.segment<3>(3 * r) =
+            (*residual_reweighting_)[r] * residuals_.segment<3>(3 * r);
+      }
+      return weighted;
+    }
     return residual_reweighting_->cwiseProduct(residuals_);
   }
   return residuals_;
+}
+
+Eigen::MatrixXd RotationAveragingProblem::WeightedResidualsMatrix() const {
+  THROW_CHECK(is_decoupled_3dof_);
+  const int num_scalar_rows = static_cast<int>(constraint_matrix_.rows());
+  Eigen::MatrixXd mat = Eigen::Map<const RowMajorMatrixX3d>(
+      residuals_.data(), num_scalar_rows, 3);
+  if (residual_reweighting_.has_value()) {
+    mat = residual_reweighting_->asDiagonal() * mat;
+  }
+  return mat;
 }
 
 void RotationAveragingProblem::ComputeResiduals() {
@@ -726,6 +764,10 @@ bool RotationAveragingSolver::SolveL1Regression(
   double curr_norm = 0;
 
   Eigen::VectorXd step(problem.NumParameters());
+  Eigen::MatrixXd step_mat;
+  if (problem.IsDecoupled3DOF()) {
+    step_mat.resize(l1_matrix.cols(), 3);
+  }
 
   int iteration = 0;
 
@@ -736,20 +778,40 @@ bool RotationAveragingSolver::SolveL1Regression(
 
     prev_norm = curr_norm;
 
-    step.setZero();
-    if (!l1_solver.Solve(problem.WeightedResiduals(), &step) ||
-        step.array().isNaN().any()) {
-      LOG(ERROR) << "L1 regression solve failed (iteration " << iteration
-                 << ")";
-      return false;
+    if (problem.IsDecoupled3DOF()) {
+      step_mat.setZero();
+      if (!l1_solver.Solve(problem.WeightedResidualsMatrix(), &step_mat) ||
+          step_mat.array().isNaN().any()) {
+        LOG(ERROR) << "L1 regression solve failed (iteration " << iteration
+                   << ")";
+        return false;
+      }
+      Eigen::Map<RowMajorMatrixX3d>(step.data(), step_mat.rows(), 3) = step_mat;
+      if (VLOG_IS_ON(2)) {
+        const Eigen::Map<const RowMajorMatrixX3d> residuals_mat(
+            problem.Residuals().data(), problem.ConstraintMatrix().rows(), 3);
+        LOG(INFO) << "residual:"
+                  << (problem.ConstraintMatrix() * step_mat - residuals_mat)
+                         .array()
+                         .abs()
+                         .sum();
+      }
+    } else {
+      step.setZero();
+      if (!l1_solver.Solve(problem.WeightedResiduals(), &step) ||
+          step.array().isNaN().any()) {
+        LOG(ERROR) << "L1 regression solve failed (iteration " << iteration
+                   << ")";
+        return false;
+      }
+      if (VLOG_IS_ON(2)) {
+        LOG(INFO) << "residual:"
+                  << (problem.ConstraintMatrix() * step - problem.Residuals())
+                         .array()
+                         .abs()
+                         .sum();
+      }
     }
-
-    if (VLOG_IS_ON(2))
-      LOG(INFO) << "residual:"
-                << (problem.ConstraintMatrix() * step - problem.Residuals())
-                       .array()
-                       .abs()
-                       .sum();
 
     curr_norm = step.norm();
     problem.UpdateState(step);
@@ -773,9 +835,14 @@ bool RotationAveragingSolver::SolveL1Regression(
 
 std::optional<Eigen::VectorXd> RotationAveragingSolver::ComputeIRLSWeights(
     const RotationAveragingProblem& problem, double sigma) const {
-  Eigen::VectorXd weights(problem.NumResiduals());
+  const bool decoupled = problem.IsDecoupled3DOF();
+  const int num_rows = static_cast<int>(problem.ConstraintMatrix().rows());
+  Eigen::VectorXd weights = Eigen::VectorXd::Ones(num_rows);
 
   for (const auto& [pair_id, constraint] : problem.PairConstraints()) {
+    if (constraint.row_index < 0) {
+      continue;
+    }
     double err_squared = 0;
     bool is_1dof = false;
 
@@ -810,20 +877,16 @@ std::optional<Eigen::VectorXd> RotationAveragingSolver::ComputeIRLSWeights(
     }
 
     // Set weights for appropriate number of equations.
-    if (is_1dof) {
+    if (decoupled) {
+      weights[constraint.row_index / 3] = w;
+    } else if (is_1dof) {
       weights[constraint.row_index] = w;
     } else {
       weights.segment<3>(constraint.row_index).setConstant(w);
     }
   }
 
-  // Set gauge-fixing weights to 1.
-  const int gauge_rows = problem.NumGaugeFixingResiduals();
-  if (gauge_rows == 1) {
-    weights[problem.NumResiduals() - 1] = 1;
-  } else {
-    weights.segment<3>(problem.NumResiduals() - 3).setConstant(1);
-  }
+  // Gauge-fixing rows retain their initial weight of 1.
 
   // Fold the residual-space reweighting W into the IRLS weights so the solver
   // can operate on the plain constraint matrix, scaling each robust weight by W
@@ -851,6 +914,12 @@ bool RotationAveragingSolver::SolveIRLS(RotationAveragingProblem& problem) {
   Eigen::SparseMatrix<double> at_weight;
   Eigen::SparseMatrix<double> at_weight_a;
   Eigen::VectorXd step(problem.NumParameters());
+  Eigen::MatrixXd step_mat;
+  Eigen::MatrixXd at_weight_residuals_mat;
+  if (problem.IsDecoupled3DOF()) {
+    step_mat.resize(constraint_matrix.cols(), 3);
+    at_weight_residuals_mat.resize(constraint_matrix.cols(), 3);
+  }
 
   int iteration = 0;
   for (iteration = 0; iteration < options_.max_num_irls_iterations;
@@ -883,11 +952,24 @@ bool RotationAveragingSolver::SolveIRLS(RotationAveragingProblem& problem) {
       return false;
     }
 
-    const Eigen::VectorXd at_weight_residuals = at_weight * problem.Residuals();
-    if (!solver.Solve(at_weight_residuals, &step) ||
-        step.array().isNaN().any()) {
-      LOG(ERROR) << "IRLS solve failed (iteration " << iteration << ")";
-      return false;
+    if (problem.IsDecoupled3DOF()) {
+      const Eigen::Map<const RowMajorMatrixX3d> residuals_view(
+          problem.Residuals().data(), constraint_matrix.rows(), 3);
+      at_weight_residuals_mat.noalias() = at_weight * residuals_view;
+      if (!solver.Solve(at_weight_residuals_mat, &step_mat) ||
+          step_mat.array().isNaN().any()) {
+        LOG(ERROR) << "IRLS solve failed (iteration " << iteration << ")";
+        return false;
+      }
+      Eigen::Map<RowMajorMatrixX3d>(step.data(), step_mat.rows(), 3) = step_mat;
+    } else {
+      const Eigen::VectorXd at_weight_residuals =
+          at_weight * problem.Residuals();
+      if (!solver.Solve(at_weight_residuals, &step) ||
+          step.array().isNaN().any()) {
+        LOG(ERROR) << "IRLS solve failed (iteration " << iteration << ")";
+        return false;
+      }
     }
     problem.UpdateState(step);
 

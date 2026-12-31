@@ -301,6 +301,78 @@ TEST_P(ParameterizedLeastAbsoluteDeviationsTests, RidgeRegularization) {
   }
 }
 
+TEST_P(ParameterizedLeastAbsoluteDeviationsTests,
+       MultiRhsMatchesKroneckerBlockSystem) {
+  // Build an overdetermined M x K incidence-like matrix A and its 3-axis
+  // Kronecker expansion A_full = A ⊗ I_3, and verify that Solve(MatrixXd) on A
+  // produces the exact same ADMM solution as Solve(VectorXd) on A_full.
+  constexpr int kCols = 5;
+  constexpr int kRows = 11;
+  std::vector<Eigen::Triplet<double>> triplets;
+  std::vector<Eigen::Triplet<double>> full_triplets;
+  int row = 0;
+  for (int i = 0; i < kCols; ++i) {
+    for (int j = i + 1; j < kCols; ++j) {
+      triplets.emplace_back(row, i, -1.0);
+      triplets.emplace_back(row, j, 1.0);
+      for (int c = 0; c < 3; ++c) {
+        full_triplets.emplace_back(3 * row + c, 3 * i + c, -1.0);
+        full_triplets.emplace_back(3 * row + c, 3 * j + c, 1.0);
+      }
+      ++row;
+    }
+  }
+  triplets.emplace_back(row, 0, 1.0);
+  for (int c = 0; c < 3; ++c) {
+    full_triplets.emplace_back(3 * row + c, c, 1.0);
+  }
+
+  Eigen::SparseMatrix<double> A(kRows, kCols);
+  A.setFromTriplets(triplets.begin(), triplets.end());
+  Eigen::SparseMatrix<double> A_full(3 * kRows, 3 * kCols);
+  A_full.setFromTriplets(full_triplets.begin(), full_triplets.end());
+
+  Eigen::MatrixXd B(kRows, 3);
+  for (int r = 0; r < kRows; ++r) {
+    for (int c = 0; c < 3; ++c) {
+      B(r, c) = std::sin(3.0 * r + c + 1.0) + (r == 2 ? 5.0 : 0.0);
+    }
+  }
+  Eigen::VectorXd b_full(3 * kRows);
+  Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 3, Eigen::RowMajor>>(
+      b_full.data(), kRows, 3) = B;
+
+  LeastAbsoluteDeviationSolver::Options options = GetOptions();
+  options.max_num_iterations = 50;
+  for (const bool strict_abs_tol : {false, true}) {
+    if (strict_abs_tol) {
+      // Exercises the sqrt(rows * cols) / sqrt(cols * rhs_cols) stopping-
+      // threshold scaling between the M x 3 matrix and 3M vector systems.
+      options.absolute_tolerance = 0.05;
+      options.relative_tolerance = 0.0;
+    }
+    LeastAbsoluteDeviationSolver solver_scalar(options, A);
+    LeastAbsoluteDeviationSolver solver_full(options, A_full);
+    ASSERT_TRUE(solver_scalar.Valid());
+    ASSERT_TRUE(solver_full.Valid());
+
+    Eigen::MatrixXd X = Eigen::MatrixXd::Zero(kCols, 3);
+    Eigen::VectorXd x_full = Eigen::VectorXd::Zero(3 * kCols);
+    ASSERT_TRUE(solver_scalar.Solve(B, &X));
+    ASSERT_TRUE(solver_full.Solve(b_full, &x_full));
+
+    Eigen::VectorXd x_from_scalar(3 * kCols);
+    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 3, Eigen::RowMajor>>(
+        x_from_scalar.data(), kCols, 3) = X;
+    EXPECT_THAT(x_from_scalar, EigenMatrixNear(x_full, 1e-12));
+  }
+
+  // Aliased input/output must fail loudly instead of corrupting ADMM.
+  LeastAbsoluteDeviationSolver solver_alias(GetOptions(), A);
+  Eigen::MatrixXd aliased = B;
+  EXPECT_THROW(solver_alias.Solve(aliased, &aliased), std::invalid_argument);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     LeastAbsoluteDeviationsTests,
     ParameterizedLeastAbsoluteDeviationsTests,

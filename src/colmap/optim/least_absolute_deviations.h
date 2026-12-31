@@ -59,7 +59,10 @@ struct LeastAbsoluteDeviationSolver {
   // in which case Solve always returns false without producing NaN output.
   bool Valid() const { return valid_; }
 
+  // Solves min ||A x - b||_1 (or min ||A X - B||_1,1 for multi-RHS matrices).
+  // `x` must not alias `b`.
   bool Solve(const Eigen::VectorXd& b, Eigen::VectorXd* x) const;
+  bool Solve(const Eigen::MatrixXd& b, Eigen::MatrixXd* x) const;
 
  private:
   const Options& options_;
