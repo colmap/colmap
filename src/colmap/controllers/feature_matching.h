@@ -41,7 +41,9 @@ std::unique_ptr<Thread> CreateExhaustiveFeatureMatcher(
     const std::filesystem::path& database_path);
 
 // Select candidate image pairs via preemptive coarse-feature voting and match
-// only those pairs at full feature resolution.
+// only those pairs at full feature resolution. Based on:
+//   Changchang Wu, "Towards Linear-Time Incremental Structure from Motion",
+//   International Conference on 3D Vision (3DV), 2013.
 std::unique_ptr<Thread> CreatePreemptiveFeatureMatcher(
     const PreemptivePairingOptions& pairing_options,
     const FeatureMatchingOptions& matching_options,

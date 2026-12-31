@@ -292,6 +292,10 @@ class ExhaustivePairGenerator : public PairGenerator {
 // cross-checking, and Lowe's ratio test, then keeping each image's top-ranked
 // neighbors (symmetrized). Requires stored descriptors in the database (works
 // with any descriptor type without an external vocabulary tree).
+//
+// Based on preemptive feature matching from:
+//   Changchang Wu, "Towards Linear-Time Incremental Structure from Motion",
+//   International Conference on 3D Vision (3DV), 2013.
 class PreemptivePairGenerator : public PairGenerator {
  public:
   using PairingOptions = PreemptivePairingOptions;
