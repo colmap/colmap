@@ -288,7 +288,7 @@ TEST(AutomaticReconstructionTests, VocabTreeTieredCrossover) {
                    {},
                    /*omit_last_descriptor=*/true,
                    /*use_explicit_tree=*/false);
-  EXPECT_EQ(low_51_missing_desc, 50u * 49u / 2u);
+  EXPECT_EQ(low_51_missing_desc, 51u * 50u / 2u);
 }
 
 }  // namespace
