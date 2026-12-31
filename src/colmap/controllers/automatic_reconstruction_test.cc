@@ -180,7 +180,8 @@ TEST(AutomaticReconstructionTests, VocabTreeTieredCrossover) {
   // Write four shared SIFT features per image so exhaustive matching produces
   // all C(N, 2) pairs while vocab-tree matching strictly prunes below C(N, 2).
   auto write_seed_db = [&](const std::filesystem::path& db_path,
-                           const int num_images) {
+                           const int num_images,
+                           const bool omit_last_descriptor = false) {
     auto db = Database::Open(db_path);
     const Camera cam = Camera::CreateFromModelId(
         1, SimplePinholeCameraModel::model_id, 1000, 1000, 1000);
@@ -209,25 +210,32 @@ TEST(AutomaticReconstructionTests, VocabTreeTieredCrossover) {
         desc.data(f, f * 16 + 1) = 100;
       }
       db->WriteKeypoints(img_id, kps);
-      db->WriteDescriptors(img_id, desc);
+      if (!omit_last_descriptor || i + 1 < num_images) {
+        db->WriteDescriptors(img_id, desc);
+      }
     }
   };
 
-  auto run_matching =
-      [&](const std::string& name,
-          const int num_images,
-          AutomaticReconstructionController::Quality quality) -> size_t {
+  auto run_matching = [&](const std::string& name,
+                          const int num_images,
+                          AutomaticReconstructionController::Quality quality,
+                          const std::vector<std::string>& image_names = {},
+                          const bool omit_last_descriptor = false,
+                          const bool use_explicit_tree = true) -> size_t {
     const auto ws = test_dir / name;
     CreateDirIfNotExists(ws);
     const auto db_path = ws / "database.db";
-    write_seed_db(db_path, num_images);
+    write_seed_db(db_path, num_images, omit_last_descriptor);
 
     AutomaticReconstructionController::Options options;
     options.workspace_path = ws;
     options.image_path = image_path;
     options.data_type = AutomaticReconstructionController::DataType::INDIVIDUAL;
     options.quality = quality;
-    options.vocab_tree_path = vocab_tree_path;
+    options.image_names = image_names;
+    if (use_explicit_tree) {
+      options.vocab_tree_path = vocab_tree_path;
+    }
     options.extraction = false;
     options.matching = true;
     options.sparse = false;
@@ -260,6 +268,27 @@ TEST(AutomaticReconstructionTests, VocabTreeTieredCrossover) {
   EXPECT_GT(low_51, 0u);
   EXPECT_LT(low_51, 51u * 50u / 2u);
   EXPECT_EQ(med_51, 51u * 50u / 2u);
+
+  // Supplying a small image_names list must not flip a 51-image database back
+  // to exhaustive matching over all 51 images.
+  const size_t low_51_subset =
+      run_matching("ws_low_51_subset",
+                   51,
+                   AutomaticReconstructionController::Quality::LOW,
+                   {"img_0.jpg", "img_1.jpg"});
+  EXPECT_EQ(low_51_subset, low_51);
+
+  // When reusing precomputed features with an implicit default vocab tree and
+  // any image is missing descriptors, fall back cleanly to exhaustive matching
+  // instead of throwing in VisualIndex indexing.
+  const size_t low_51_missing_desc =
+      run_matching("ws_low_51_missing_desc",
+                   51,
+                   AutomaticReconstructionController::Quality::LOW,
+                   {},
+                   /*omit_last_descriptor=*/true,
+                   /*use_explicit_tree=*/false);
+  EXPECT_EQ(low_51_missing_desc, 50u * 49u / 2u);
 }
 
 }  // namespace
