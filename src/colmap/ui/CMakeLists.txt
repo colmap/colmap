@@ -57,3 +57,9 @@ COLMAP_ADD_LIBRARY(
 if(MVS_ENABLED)
     target_link_libraries(colmap_ui PUBLIC colmap_mvs)
 endif()
+
+COLMAP_ADD_TEST(
+    NAME qt_utils_test
+    SRCS qt_utils_test.cc
+    LINK_LIBS colmap_ui
+)

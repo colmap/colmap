@@ -9,6 +9,7 @@
 #include "colmap/feature/aliked.h"
 #endif
 #include "colmap/ui/options_widget.h"
+#include "colmap/ui/qt_utils.h"
 #include "colmap/ui/thread_control_widget.h"
 #include "colmap/util/file.h"
 
@@ -211,8 +212,12 @@ void FeatureMatchingTab::WriteOptions() {
       matcher_types_[matcher_type_cb_->currentIndex()];
   // FlexGlue reads the image pixels during matching. The GUI has no field for
   // this option, so always use the image path of the current project.
-  options_->feature_matching->flexglue->image_path =
-      options_->image_path->string();
+  // The option is a narrow string, so the conversion can throw on Windows. Only
+  // convert the path if it is needed to not affect the other matchers.
+  if (options_->feature_matching->type == FeatureMatcherType::FLEXGLUE) {
+    options_->feature_matching->flexglue->image_path =
+        options_->image_path->string();
+  }
 }
 
 void FeatureMatchingTab::RunMatcher(std::unique_ptr<Thread> matcher) {
@@ -222,7 +227,8 @@ void FeatureMatchingTab::RunMatcher(std::unique_ptr<Thread> matcher) {
 // An empty path is valid: the matcher then resolves the default vocabulary
 // tree for the database's feature type via GetVocabTreeUriForFeatureType.
 bool CheckVocabTreePath(QWidget* parent, const std::filesystem::path& path) {
-  if (!path.empty() && !ExistsFile(path) && !IsURI(path.string())) {
+  if (!path.empty() && !ExistsFile(path) &&
+      !IsURI(PathToQString(path).toStdString())) {
     QMessageBox::critical(
         parent, "", parent->tr("Invalid vocabulary tree path."));
     return false;

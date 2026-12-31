@@ -9,10 +9,19 @@
 #include <QtCore>
 #include <QtGui>
 #include <QtOpenGL>
+#include <filesystem>
 
 #include <Eigen/Core>
 
 namespace colmap {
+
+// Convert between Qt strings and filesystem paths without loss. On Windows,
+// constructing a path from a narrow string (or calling path.string()) uses the
+// active code page, which mangles or rejects the UTF-8 bytes produced by
+// QString::toUtf8(). All conversions of paths in the UI must therefore use
+// these functions.
+std::filesystem::path QStringToPath(const QString& str);
+QString PathToQString(const std::filesystem::path& path);
 
 // Loads a monochrome SVG icon from a Qt resource path and tints it to match
 // the current application palette, so that icons remain legible under both

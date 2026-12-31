@@ -3,6 +3,7 @@
 #include "colmap/ui/project_widget.h"
 
 #include "colmap/scene/database.h"
+#include "colmap/ui/qt_utils.h"
 #include "colmap/util/file.h"
 
 namespace colmap {
@@ -25,8 +26,7 @@ ProjectWidget::ProjectWidget(QWidget* parent, OptionManager* options)
           this,
           &ProjectWidget::SelectExistingDatabasePath);
   database_path_text_ = new QLineEdit(this);
-  database_path_text_->setText(
-      QString::fromStdString(options_->database_path->string()));
+  database_path_text_->setText(PathToQString(*options_->database_path));
 
   // Image path.
   QPushButton* image_path_select = new QPushButton(tr("Select"), this);
@@ -35,8 +35,7 @@ ProjectWidget::ProjectWidget(QWidget* parent, OptionManager* options)
           this,
           &ProjectWidget::SelectImagePath);
   image_path_text_ = new QLineEdit(this);
-  image_path_text_->setText(
-      QString::fromStdString(options_->image_path->string()));
+  image_path_text_->setText(PathToQString(*options_->image_path));
 
   // Save button.
   QPushButton* create_button = new QPushButton(tr("Save"), this);
@@ -67,19 +66,19 @@ void ProjectWidget::Reset() {
 }
 
 std::filesystem::path ProjectWidget::GetDatabasePath() const {
-  return database_path_text_->text().toUtf8().constData();
+  return QStringToPath(database_path_text_->text());
 }
 
 std::filesystem::path ProjectWidget::GetImagePath() const {
-  return image_path_text_->text().toUtf8().constData();
+  return QStringToPath(image_path_text_->text());
 }
 
 void ProjectWidget::SetDatabasePath(const std::filesystem::path& path) {
-  database_path_text_->setText(QString::fromStdString(path.string()));
+  database_path_text_->setText(PathToQString(path));
 }
 
 void ProjectWidget::SetImagePath(const std::filesystem::path& path) {
-  image_path_text_->setText(QString::fromStdString(path.string()));
+  image_path_text_->setText(PathToQString(path));
 }
 
 void ProjectWidget::Save() {
@@ -103,7 +102,7 @@ void ProjectWidget::SelectNewDatabasePath() {
                                    DefaultDirectory(),
                                    tr("SQLite3 database (*.db)"));
   if (database_path != "") {
-    if (!HasFileExtension(database_path.toUtf8().constData(), ".db")) {
+    if (!database_path.endsWith(".db", Qt::CaseInsensitive)) {
       database_path += ".db";
     }
     database_path_text_->setText(database_path);
@@ -142,15 +141,14 @@ QString ProjectWidget::DefaultDirectory() {
   if (!options_->project_path->empty()) {
     const auto parent_path = GetParentDir(*options_->project_path);
     if (ExistsDir(parent_path)) {
-      return QString::fromStdString(parent_path.string());
+      return PathToQString(parent_path);
     }
   }
 
   if (!database_path_text_->text().isEmpty()) {
-    const auto parent_path =
-        GetParentDir(database_path_text_->text().toUtf8().constData());
+    const auto parent_path = GetParentDir(GetDatabasePath());
     if (ExistsDir(parent_path)) {
-      return QString::fromStdString(parent_path.string());
+      return PathToQString(parent_path);
     }
   }
 

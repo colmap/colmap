@@ -2,6 +2,8 @@
 
 #include "colmap/ui/options_widget.h"
 
+#include "colmap/ui/qt_utils.h"
+
 #include <limits>
 
 namespace colmap {
@@ -179,7 +181,7 @@ QLineEdit* OptionsWidget::AddOptionPath(std::filesystem::path* option,
                                         const std::string& label_text,
                                         bool directory) {
   QLineEdit* line_edit = new QLineEdit(this);
-  line_edit->setText(QString::fromStdString(option->string()));
+  line_edit->setText(PathToQString(*option));
 
   AddOptionRow(label_text, line_edit, option);
 
@@ -255,7 +257,7 @@ void OptionsWidget::ReadOptions() {
   }
 
   for (auto& option : options_path_) {
-    option.first->setText(QString::fromStdString(option.second->string()));
+    option.first->setText(PathToQString(*option.second));
   }
 }
 
@@ -289,7 +291,7 @@ void OptionsWidget::WriteOptions() {
   }
 
   for (auto& option : options_path_) {
-    *option.second = option.first->text().toUtf8().constData();
+    *option.second = QStringToPath(option.first->text());
   }
 }
 
