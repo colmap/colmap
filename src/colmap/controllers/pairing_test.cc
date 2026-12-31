@@ -109,7 +109,7 @@ TEST(VocabTreePairGenerator, SkipsImagesWithoutDescriptors) {
   Image missing_desc_image;
   missing_desc_image.SetName("missing_desc.jpg");
   missing_desc_image.SetCameraId(database->ReadAllImages().front().CameraId());
-  database->WriteImage(missing_desc_image);
+  const image_t missing_id = database->WriteImage(missing_desc_image);
 
   VocabTreePairingOptions options;
   options.num_images = 3;
@@ -117,12 +117,27 @@ TEST(VocabTreePairGenerator, SkipsImagesWithoutDescriptors) {
   // NOLINTNEXTLINE(clang-analyzer-optin.cplusplus.VirtualCall)
   CreateSyntheticVisualIndex()->Write(options.vocab_tree_path);
 
-  VocabTreePairGenerator generator(options, database);
-  size_t total_pairs = 0;
-  while (!generator.HasFinished()) {
-    total_pairs += generator.Next().size();
+  {
+    VocabTreePairGenerator generator(options, database);
+    size_t total_pairs = 0;
+    while (!generator.HasFinished()) {
+      for (const auto& [id1, id2] : generator.Next()) {
+        EXPECT_NE(id1, missing_id);
+        EXPECT_NE(id2, missing_id);
+        ++total_pairs;
+      }
+    }
+    EXPECT_EQ(total_pairs, 4u * 3u);
   }
-  EXPECT_EQ(total_pairs, 4u * 3u);
+
+  // All-descriptorless database finishes immediately without scheduling
+  // queries.
+  database->ClearDescriptors();
+  {
+    VocabTreePairGenerator generator(options, database);
+    EXPECT_TRUE(generator.HasFinished());
+    EXPECT_TRUE(generator.Next().empty());
+  }
 }
 
 TEST(VocabTreePairGenerator, DoesNotDeadlockOnFailedQuery) {

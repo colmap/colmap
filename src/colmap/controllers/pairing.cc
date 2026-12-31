@@ -277,13 +277,18 @@ VocabTreePairGenerator::VocabTreePairGenerator(
           query_image_ids,
           std::move(image_pair_filter)) {}
 
+VocabTreePairGenerator::~VocabTreePairGenerator() {
+  queue_.Stop();
+  thread_pool_.Stop();
+}
+
 void VocabTreePairGenerator::Reset() {
   query_idx_ = 0;
   result_idx_ = 0;
 }
 
 bool VocabTreePairGenerator::HasFinished() const {
-  return result_idx_ >= query_image_ids_.size();
+  return visual_index_ == nullptr || result_idx_ >= query_image_ids_.size();
 }
 
 std::vector<std::pair<image_t, image_t>> VocabTreePairGenerator::Next() {
@@ -383,7 +388,7 @@ void VocabTreePairGenerator::Query(const image_t image_id) {
   if (visual_index_ == nullptr) {
     LOG(WARNING) << "Visual index is not initialized; skipping query for image "
                  << image_id;
-    THROW_CHECK(queue_.Push(std::move(retrieval)));
+    queue_.Push(std::move(retrieval));
     return;
   }
 
@@ -398,7 +403,7 @@ void VocabTreePairGenerator::Query(const image_t image_id) {
     if (descriptors.data.rows() == 0) {
       LOG(WARNING) << "No descriptors found for image " << image_id
                    << "; skipping query.";
-      THROW_CHECK(queue_.Push(std::move(retrieval)));
+      queue_.Push(std::move(retrieval));
       return;
     }
     if (options_.max_num_features > 0 &&
@@ -423,7 +428,7 @@ void VocabTreePairGenerator::Query(const image_t image_id) {
     retrieval.image_scores.clear();
   }
 
-  THROW_CHECK(queue_.Push(std::move(retrieval)));
+  queue_.Push(std::move(retrieval));
 }
 
 SequentialPairGenerator::SequentialPairGenerator(

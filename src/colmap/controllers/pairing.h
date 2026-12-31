@@ -264,6 +264,8 @@ class VocabTreePairGenerator : public PairGenerator {
       const std::vector<image_t>& query_image_ids = {},
       std::function<bool(image_t, image_t)> image_pair_filter = {});
 
+  ~VocabTreePairGenerator() override;
+
   void Reset() override;
 
   bool HasFinished() const override;

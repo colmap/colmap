@@ -207,7 +207,7 @@ TEST(AutomaticReconstructionTests, VocabTreeTieredCrossover) {
     options.data_type = AutomaticReconstructionController::DataType::INDIVIDUAL;
     options.quality = quality;
     options.image_names = image_names;
-    options.vocab_tree_path = clear_descriptors ? "" : vocab_tree_path;
+    options.vocab_tree_path = vocab_tree_path;
     options.extraction = false;
     options.matching = true;
     options.sparse = false;
