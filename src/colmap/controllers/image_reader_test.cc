@@ -1081,5 +1081,69 @@ TEST(ImageReaderTest, AutoModeExifGrouping) {
   EXPECT_NE(cam_by_name["4_phys_a.jpg"], cam_by_name["6_f35_a.jpg"]);
 }
 
+TEST(ImageReader, ReadScaledPreservesOriginalCameraDimensionsAndExif) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  ImageReaderOptions options;
+  options.image_path = CreateTestDir();
+  options.as_rgb = false;
+
+  Bitmap src(400, 300, /*as_rgb=*/true);
+  src.Fill(BitmapColor<uint8_t>(100, 120, 140));
+  src.SetMetaData("Make", "Canon");
+  src.SetMetaData("Model", "EOS 5D");
+  const int focal_35mm = 50;
+  src.SetMetaData("Exif:FocalLengthIn35mmFilm", "int", &focal_35mm);
+  const int orientation = 6;
+  src.SetMetaData("Orientation", "int", &orientation);
+  ASSERT_TRUE(src.Write(options.image_path / "img.jpg"));
+
+  // Compare full-res Next() against scaled Next(..., max_image_size=200).
+  auto database_full = Database::Open(kInMemorySqliteDatabasePath);
+  ImageReader reader_full(options, database_full.get());
+  Rig rig_full;
+  Camera cam_full;
+  Image img_full;
+  PosePrior prior_full;
+  Bitmap bmp_full;
+  Bitmap mask_full;
+  ASSERT_EQ(
+      reader_full.Next(
+          &rig_full, &cam_full, &img_full, &prior_full, &bmp_full, &mask_full),
+      ImageReader::Status::SUCCESS);
+
+  ImageReader reader_scaled(options, database.get());
+  Rig rig_scaled;
+  Camera cam_scaled;
+  Image img_scaled;
+  PosePrior prior_scaled;
+  Bitmap bmp_scaled;
+  Bitmap mask_scaled;
+  ASSERT_EQ(reader_scaled.Next(&rig_scaled,
+                               &cam_scaled,
+                               &img_scaled,
+                               &prior_scaled,
+                               &bmp_scaled,
+                               &mask_scaled,
+                               /*max_image_size=*/200),
+            ImageReader::Status::SUCCESS);
+
+  EXPECT_EQ(cam_scaled.width, 400);
+  EXPECT_EQ(cam_scaled.height, 300);
+  EXPECT_EQ(cam_scaled.params, cam_full.params);
+  EXPECT_EQ(cam_scaled.source, CameraSource::EXIF);
+  EXPECT_EQ(cam_scaled.source, cam_full.source);
+  ASSERT_TRUE(prior_full.HasGravity());
+  ASSERT_TRUE(prior_scaled.HasGravity());
+  EXPECT_TRUE(prior_scaled.gravity.isApprox(prior_full.gravity));
+  EXPECT_GE(std::max(bmp_scaled.Width(), bmp_scaled.Height()), 200);
+#ifdef COLMAP_JPEG_ENABLED
+  EXPECT_EQ(bmp_scaled.Width(), 200);
+  EXPECT_EQ(bmp_scaled.Height(), 150);
+#else
+  EXPECT_EQ(bmp_scaled.Width(), 400);
+  EXPECT_EQ(bmp_scaled.Height(), 300);
+#endif
+}
+
 }  // namespace
 }  // namespace colmap

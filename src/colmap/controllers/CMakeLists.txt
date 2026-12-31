@@ -80,6 +80,10 @@ COLMAP_ADD_TEST(
     SRCS image_reader_test.cc
     LINK_LIBS colmap_controllers
 )
+if(TESTS_ENABLED AND COLMAP_JPEG_ENABLED AND TARGET JPEG::JPEG)
+    target_compile_definitions(
+        colmap_controllers_image_reader_test PRIVATE COLMAP_JPEG_ENABLED)
+endif()
 COLMAP_ADD_TEST(
     NAME feature_extraction_test
     SRCS feature_extraction_test.cc

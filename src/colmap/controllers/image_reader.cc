@@ -173,7 +173,8 @@ ImageReader::Status ImageReader::Next(Rig* rig,
                                       Image* image,
                                       PosePrior* pose_prior,
                                       Bitmap* bitmap,
-                                      Bitmap* mask) {
+                                      Bitmap* mask,
+                                      const int max_image_size) {
   THROW_CHECK_NOTNULL(camera);
   THROW_CHECK_NOTNULL(image);
   THROW_CHECK_NOTNULL(bitmap);
@@ -232,7 +233,20 @@ ImageReader::Status ImageReader::Next(Rig* rig,
   // Read image.
   //////////////////////////////////////////////////////////////////////////////
 
-  if (!bitmap->Read(image_path, /*as_rgb=*/options_.as_rgb)) {
+  Bitmap original_metadata;
+  const Bitmap* meta_bitmap = bitmap;
+  if (max_image_size > 0) {
+    if (!bitmap->ReadScaled(image_path,
+                            max_image_size,
+                            /*as_rgb=*/options_.as_rgb,
+                            /*linearize_colorspace=*/false,
+                            &original_metadata)) {
+      return Status::BITMAP_ERROR;
+    }
+    if (original_metadata.Width() > 0 && original_metadata.Height() > 0) {
+      meta_bitmap = &original_metadata;
+    }
+  } else if (!bitmap->Read(image_path, /*as_rgb=*/options_.as_rgb)) {
     return Status::BITMAP_ERROR;
   }
 
@@ -273,13 +287,13 @@ ImageReader::Status ImageReader::Next(Rig* rig,
   if (exists_image) {
     Camera current_camera = database_->ReadCamera(image->CameraId());
 
-    if (static_cast<size_t>(bitmap->Width()) != current_camera.width ||
-        static_cast<size_t>(bitmap->Height()) != current_camera.height) {
+    if (static_cast<size_t>(meta_bitmap->Width()) != current_camera.width ||
+        static_cast<size_t>(meta_bitmap->Height()) != current_camera.height) {
       return Status::CAMERA_EXIST_DIM_ERROR;
     }
 
     if (const std::optional<internal::CameraGroupKey> group_key =
-            ComputeCameraGroupKey(image_folder, bitmap);
+            ComputeCameraGroupKey(image_folder, meta_bitmap);
         group_key.has_value()) {
       const auto [it, inserted] =
           camera_group_to_id_.try_emplace(*group_key, current_camera.camera_id);
@@ -304,19 +318,19 @@ ImageReader::Status ImageReader::Next(Rig* rig,
   Rig assigned_rig;
 
   const std::optional<internal::CameraGroupKey> group_key =
-      ComputeCameraGroupKey(image_folder, bitmap);
+      ComputeCameraGroupKey(image_folder, meta_bitmap);
   const auto it = group_key.has_value() ? camera_group_to_id_.find(*group_key)
                                         : camera_group_to_id_.end();
   if (it != camera_group_to_id_.end()) {
     assigned_camera = database_->ReadCamera(it->second);
-    if (assigned_camera.width != static_cast<size_t>(bitmap->Width()) ||
-        assigned_camera.height != static_cast<size_t>(bitmap->Height())) {
+    if (assigned_camera.width != static_cast<size_t>(meta_bitmap->Width()) ||
+        assigned_camera.height != static_cast<size_t>(meta_bitmap->Height())) {
       return needs_bitmap_for_group_key ? Status::CAMERA_EXIST_DIM_ERROR
                                         : Status::CAMERA_SINGLE_DIM_ERROR;
     }
     assigned_rig = ReadOrCreateRigForCamera(database_, assigned_camera);
   } else {
-    assigned_camera = CreateCameraFromBitmap(*bitmap);
+    assigned_camera = CreateCameraFromBitmap(*meta_bitmap);
     if (!assigned_camera.VerifyParams()) {
       return Status::CAMERA_PARAM_ERROR;
     }
@@ -333,9 +347,9 @@ ImageReader::Status ImageReader::Next(Rig* rig,
   // Extract GPS data.
   //////////////////////////////////////////////////////////////////////////////
 
-  const std::optional<double> latitude = bitmap->ExifLatitude();
-  const std::optional<double> longitude = bitmap->ExifLongitude();
-  const std::optional<double> altitude = bitmap->ExifAltitude();
+  const std::optional<double> latitude = meta_bitmap->ExifLatitude();
+  const std::optional<double> longitude = meta_bitmap->ExifLongitude();
+  const std::optional<double> altitude = meta_bitmap->ExifAltitude();
   if (latitude.has_value() && longitude.has_value() && altitude.has_value()) {
     pose_prior->position = Eigen::Vector3d(*latitude, *longitude, *altitude);
     pose_prior->coordinate_system = PosePrior::CoordinateSystem::WGS84;
@@ -345,7 +359,7 @@ ImageReader::Status ImageReader::Next(Rig* rig,
   // Extract Gravity from Orientation.
   //////////////////////////////////////////////////////////////////////////////
 
-  const std::optional<int> orientation = bitmap->ExifOrientation();
+  const std::optional<int> orientation = meta_bitmap->ExifOrientation();
   if (orientation.has_value()) {
     const auto gravity = GravityFromExifOrientation(orientation.value());
     if (gravity.has_value()) {

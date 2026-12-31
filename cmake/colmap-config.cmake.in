@@ -64,6 +64,8 @@ set(MVS_ENABLED @MVS_ENABLED@)
 
 set(LSD_ENABLED @LSD_ENABLED@)
 
+set(COLMAP_JPEG_ENABLED @COLMAP_JPEG_ENABLED@)
+
 # Whether the installed COLMAP was built with interprocedural optimization.
 # Consumers linking COLMAP's static libraries (e.g. pycolmap) must match this:
 # linking non-IPO archives into an IPO binary fails with GCC.

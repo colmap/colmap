@@ -1668,6 +1668,191 @@ TEST(Bitmap, ReadMetaData) {
   }
 }
 
+TEST(Bitmap, ReadScaledJpegAndFallback) {
+  const auto dir = CreateTestDir();
+  const auto jpg_path = dir / "large.jpg";
+  const auto png_path = dir / "large.png";
+
+  Bitmap src(400, 300, /*as_rgb=*/true);
+  for (int y = 0; y < 300; ++y) {
+    for (int x = 0; x < 400; ++x) {
+      src.SetPixel(x,
+                   y,
+                   BitmapColor<uint8_t>(static_cast<uint8_t>((x * 255) / 399),
+                                        static_cast<uint8_t>((y * 255) / 299),
+                                        120));
+    }
+  }
+  src.SetMetaData("Make", "Canon");
+  src.SetMetaData("Model", "EOS 5D");
+  ASSERT_TRUE(src.Write(jpg_path));
+  ASSERT_TRUE(src.Write(png_path));
+
+  // RGB & grayscale scaled JPEG decoding.
+  for (const bool as_rgb : {true, false}) {
+    Bitmap scaled;
+    ASSERT_TRUE(scaled.ReadScaled(jpg_path, /*max_image_size=*/200, as_rgb));
+    EXPECT_EQ(scaled.Channels(), as_rgb ? 3 : 1);
+    EXPECT_GE(std::max(scaled.Width(), scaled.Height()), 200);
+    EXPECT_LE(scaled.Width(), 400);
+    EXPECT_LE(scaled.Height(), 300);
+#ifdef COLMAP_JPEG_ENABLED
+    EXPECT_EQ(scaled.Width(), 200);
+    EXPECT_EQ(scaled.Height(), 150);
+#endif
+    EXPECT_EQ(scaled.GetMetaData("Make"), "Canon");
+    EXPECT_EQ(scaled.GetMetaData("Model"), "EOS 5D");
+
+    Bitmap ref;
+    ASSERT_TRUE(ref.Read(jpg_path, as_rgb));
+    ref.Thumbnail(200);
+    scaled.Thumbnail(200);
+    ASSERT_EQ(scaled.Width(), ref.Width());
+    ASSERT_EQ(scaled.Height(), ref.Height());
+    double max_diff = 0.0;
+    for (int y = 0; y < ref.Height(); ++y) {
+      for (int x = 0; x < ref.Width(); ++x) {
+        const auto p1 = scaled.GetPixel(x, y);
+        const auto p2 = ref.GetPixel(x, y);
+        ASSERT_TRUE(p1.has_value() && p2.has_value());
+        max_diff =
+            std::max<double>(max_diff, std::abs(int(p1->r) - int(p2->r)));
+        if (as_rgb) {
+          max_diff =
+              std::max<double>(max_diff, std::abs(int(p1->g) - int(p2->g)));
+          max_diff =
+              std::max<double>(max_diff, std::abs(int(p1->b) - int(p2->b)));
+        }
+      }
+    }
+    EXPECT_LT(max_diff, 8.0);
+  }
+
+  // Linearized scaled read matches linearized full read + Thumbnail.
+  Bitmap linear_scaled;
+  ASSERT_TRUE(linear_scaled.ReadScaled(
+      jpg_path, /*max_image_size=*/100, /*as_rgb=*/true, /*linearize=*/true));
+  EXPECT_GE(std::max(linear_scaled.Width(), linear_scaled.Height()), 100);
+#ifdef COLMAP_JPEG_ENABLED
+  EXPECT_EQ(linear_scaled.Width(), 100);
+  EXPECT_EQ(linear_scaled.Height(), 75);
+#endif
+  Bitmap linear_ref;
+  ASSERT_TRUE(linear_ref.Read(jpg_path, /*as_rgb=*/true, /*linearize=*/true));
+  linear_ref.Thumbnail(100);
+  linear_scaled.Thumbnail(100);
+  ASSERT_EQ(linear_scaled.Width(), linear_ref.Width());
+  ASSERT_EQ(linear_scaled.Height(), linear_ref.Height());
+  EXPECT_LT(std::abs(int(linear_scaled.GetPixel(50, 37)->r) -
+                     int(linear_ref.GetPixel(50, 37)->r)),
+            8);
+
+  // max_image_size <= 0 or >= image size reads full resolution.
+  Bitmap full_zero;
+  ASSERT_TRUE(full_zero.ReadScaled(jpg_path, /*max_image_size=*/0));
+  EXPECT_EQ(full_zero.Width(), 400);
+  EXPECT_EQ(full_zero.Height(), 300);
+
+  Bitmap full_large;
+  ASSERT_TRUE(full_large.ReadScaled(jpg_path, /*max_image_size=*/500));
+  EXPECT_EQ(full_large.Width(), 400);
+  EXPECT_EQ(full_large.Height(), 300);
+
+  // Non-JPEG formats fall back cleanly to full-resolution Read().
+  Bitmap png_bitmap;
+  ASSERT_TRUE(png_bitmap.ReadScaled(png_path, /*max_image_size=*/100));
+  EXPECT_EQ(png_bitmap.Width(), 400);
+  EXPECT_EQ(png_bitmap.Height(), 300);
+
+  // Native grayscale JPEG scaled read (both as_rgb=false and as_rgb=true).
+  const auto gray_jpg = dir / "gray.jpg";
+  Bitmap gray_src(400, 300, /*as_rgb=*/false);
+  for (int y = 0; y < 300; ++y) {
+    for (int x = 0; x < 400; ++x) {
+      gray_src.SetPixel(
+          x, y, BitmapColor<uint8_t>(static_cast<uint8_t>((x * 255) / 399)));
+    }
+  }
+  ASSERT_TRUE(gray_src.Write(gray_jpg));
+  for (const bool as_rgb : {false, true}) {
+    Bitmap gray_scaled;
+    Bitmap orig_meta;
+    ASSERT_TRUE(gray_scaled.ReadScaled(gray_jpg,
+                                       /*max_image_size=*/200,
+                                       as_rgb,
+                                       /*linearize_colorspace=*/false,
+                                       &orig_meta));
+    EXPECT_EQ(gray_scaled.Channels(), as_rgb ? 3 : 1);
+#ifdef COLMAP_JPEG_ENABLED
+    EXPECT_EQ(gray_scaled.Width(), 200);
+    EXPECT_EQ(gray_scaled.Height(), 150);
+    EXPECT_EQ(orig_meta.Width(), 400);
+    EXPECT_EQ(orig_meta.Height(), 300);
+#endif
+  }
+
+  // Non-divisible odd dimensions fall back to full resolution to avoid
+  // partial-block DCT coordinate shift.
+  const auto odd_jpg = dir / "odd.jpg";
+  Bitmap odd_src(401, 301, /*as_rgb=*/true);
+  odd_src.Fill(BitmapColor<uint8_t>(90, 120, 150));
+  ASSERT_TRUE(odd_src.Write(odd_jpg));
+  Bitmap odd_scaled;
+  Bitmap odd_meta;
+  ASSERT_TRUE(odd_scaled.ReadScaled(odd_jpg,
+                                    /*max_image_size=*/200,
+                                    /*as_rgb=*/true,
+                                    /*linearize_colorspace=*/false,
+                                    &odd_meta));
+  EXPECT_EQ(odd_scaled.Width(), 401);
+  EXPECT_EQ(odd_scaled.Height(), 301);
+  EXPECT_EQ(odd_meta.Width(), 0);
+
+  // Truncated scan JPEG falls back to OIIO's Read() policy instead of silently
+  // returning libjpeg's fabricated gray-filled scanlines.
+  const auto truncated_jpg = dir / "truncated_scan.jpg";
+  {
+    std::ifstream in(jpg_path, std::ios::binary | std::ios::ate);
+    const std::streamsize full_size = in.tellg();
+    const std::streamsize trunc_size = (full_size * 65) / 100;
+    in.seekg(0, std::ios::beg);
+    std::vector<char> buf(static_cast<size_t>(trunc_size));
+    ASSERT_TRUE(in.read(buf.data(), trunc_size));
+    std::ofstream out(truncated_jpg, std::ios::binary);
+    out.write(buf.data(), trunc_size);
+  }
+  Bitmap trunc_ref;
+  const bool oiio_accepts = trunc_ref.Read(truncated_jpg, /*as_rgb=*/true);
+  Bitmap trunc_scaled(3, 4, /*as_rgb=*/true);
+  Bitmap trunc_meta;
+  const bool scaled_accepts = trunc_scaled.ReadScaled(truncated_jpg,
+                                                      /*max_image_size=*/200,
+                                                      /*as_rgb=*/true,
+                                                      false,
+                                                      &trunc_meta);
+  EXPECT_EQ(scaled_accepts, oiio_accepts);
+  EXPECT_EQ(trunc_meta.Width(), 0);
+  if (!oiio_accepts) {
+    EXPECT_EQ(trunc_scaled.Width(), 3);
+    EXPECT_EQ(trunc_scaled.Height(), 4);
+  } else {
+    EXPECT_EQ(trunc_scaled.Width(), trunc_ref.Width());
+    EXPECT_EQ(trunc_scaled.Height(), trunc_ref.Height());
+  }
+
+  // Corrupt JPEG leaves existing bitmap unchanged and returns false.
+  const auto bad_jpg = dir / "corrupt.jpg";
+  {
+    std::ofstream out(bad_jpg, std::ios::binary);
+    const unsigned char bytes[] = {0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00};
+    out.write(reinterpret_cast<const char*>(bytes), sizeof(bytes));
+  }
+  Bitmap keep(3, 4, /*as_rgb=*/true);
+  EXPECT_FALSE(keep.ReadScaled(bad_jpg, /*max_image_size=*/100));
+  EXPECT_EQ(keep.Width(), 3);
+  EXPECT_EQ(keep.Height(), 4);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     BitmapFormatTests,
     ParameterizedBitmapFormatTests,

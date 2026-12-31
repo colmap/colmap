@@ -500,12 +500,14 @@ class FeatureExtractorController : public Thread {
       ImageData image_data;
       image_data.bitmap = std::make_unique<Bitmap>();
       Bitmap mask;
-      image_data.status = image_reader_.Next(&image_data.rig,
-                                             &image_data.camera,
-                                             &image_data.image,
-                                             &image_data.pose_prior,
-                                             image_data.bitmap.get(),
-                                             &mask);
+      image_data.status =
+          image_reader_.Next(&image_data.rig,
+                             &image_data.camera,
+                             &image_data.image,
+                             &image_data.pose_prior,
+                             image_data.bitmap.get(),
+                             &mask,
+                             extraction_options_.EffMaxImageSize());
       if (!mask.IsEmpty()) {
         image_data.mask = std::make_unique<Bitmap>(std::move(mask));
       }

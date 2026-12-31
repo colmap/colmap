@@ -160,6 +160,38 @@ find_package(Eigen3 ${COLMAP_FIND_TYPE})
 
 find_package(OpenImageIO ${COLMAP_FIND_TYPE})
 
+# Optional libjpeg / libjpeg-turbo for fast scaled DCT JPEG decoding.
+# Consumers importing a static COLMAP build that linked JPEG::JPEG pre-set
+# COLMAP_JPEG_ENABLED=ON via colmap-config.cmake so JPEG::JPEG is required.
+if(DEFINED COLMAP_JPEG_ENABLED)
+    if(COLMAP_JPEG_ENABLED)
+        find_package(JPEG REQUIRED)
+    endif()
+else()
+    set(COLMAP_JPEG_ENABLED OFF)
+    find_package(JPEG QUIET)
+    if(TARGET JPEG::JPEG)
+        include(CheckCXXSourceCompiles)
+        set(_colmap_saved_req_libs "${CMAKE_REQUIRED_LIBRARIES}")
+        set(CMAKE_REQUIRED_LIBRARIES JPEG::JPEG)
+        check_cxx_source_compiles("
+            #include <cstdio>
+            #include <jpeglib.h>
+            int main() {
+                jpeg_decompress_struct cinfo{};
+                unsigned char buf[1] = {0};
+                jpeg_mem_src(&cinfo, buf, 1UL);
+                return 0;
+            }
+        " COLMAP_JPEG_HAS_MEM_SRC)
+        set(CMAKE_REQUIRED_LIBRARIES "${_colmap_saved_req_libs}")
+        unset(_colmap_saved_req_libs)
+        if(COLMAP_JPEG_HAS_MEM_SRC)
+            set(COLMAP_JPEG_ENABLED ON)
+        endif()
+    endif()
+endif()
+
 find_package(Metis ${COLMAP_FIND_TYPE})
 
 find_package(SQLite3 ${COLMAP_FIND_TYPE})

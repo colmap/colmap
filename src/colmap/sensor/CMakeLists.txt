@@ -32,6 +32,10 @@ COLMAP_ADD_LIBRARY(
     PRIVATE_LINK_LIBS
         OpenImageIO::OpenImageIO
 )
+if(COLMAP_JPEG_ENABLED AND TARGET JPEG::JPEG)
+    target_link_libraries(colmap_sensor PRIVATE JPEG::JPEG)
+    target_compile_definitions(colmap_sensor PRIVATE COLMAP_JPEG_ENABLED)
+endif()
 
 COLMAP_ADD_TEST(
     NAME bitmap_test
@@ -39,6 +43,9 @@ COLMAP_ADD_TEST(
     LINK_LIBS
         colmap_sensor
 )
+if(TESTS_ENABLED AND COLMAP_JPEG_ENABLED AND TARGET JPEG::JPEG)
+    target_compile_definitions(colmap_sensor_bitmap_test PRIVATE COLMAP_JPEG_ENABLED)
+endif()
 if(TESTS_ENABLED AND MSVC)
     target_compile_options(colmap_sensor_bitmap_test PRIVATE /utf-8)
 endif()

@@ -115,12 +115,16 @@ class ImageReader {
 
   ImageReader(const ImageReaderOptions& options, Database* database);
 
+  // If max_image_size > 0, decodes pixels using Bitmap::ReadScaled() while
+  // still deriving camera dimensions, EXIF focal length, and pose priors from
+  // the original full-resolution image header.
   Status Next(Rig* rig,
               Camera* camera,
               Image* image,
               PosePrior* pose_prior,
               Bitmap* bitmap,
-              Bitmap* mask);
+              Bitmap* mask,
+              int max_image_size = -1);
   size_t NextIndex() const;
   size_t NumImages() const;
 

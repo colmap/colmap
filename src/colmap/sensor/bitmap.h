@@ -131,6 +131,22 @@ class Bitmap {
             bool as_rgb = true,
             bool linearize_colorspace = false);
 
+  // Read bitmap at given path, decoding at a reduced resolution when the file
+  // format supports native exact-ratio scaled decoding (e.g., power-of-two JPEG
+  // DCT scaling when both dimensions are divisible by the scale denominator)
+  // and the decoded longer side remains >= max_image_size. Falls back to full-
+  // resolution Read() when max_image_size <= 0, the image already fits within
+  // max_image_size, or native scaled decoding is unavailable. When native
+  // scaled decoding is used and `original_metadata` is non-null, it is
+  // populated with the source image's full-resolution dimensions and metadata
+  // (otherwise `original_metadata` is reset to empty). Follows the same
+  // colorspace conversion, error-return, and exception semantics as Read().
+  bool ReadScaled(const std::filesystem::path& path,
+                  int max_image_size,
+                  bool as_rgb = true,
+                  bool linearize_colorspace = false,
+                  Bitmap* original_metadata = nullptr);
+
   // Read only image dimensions and metadata (e.g., EXIF) from the file header
   // without decoding pixel data. On success, the pixel buffer is cleared
   // (IsEmpty() is true) while Width(), Height(), and metadata accessors remain
