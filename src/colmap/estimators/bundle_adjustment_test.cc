@@ -873,6 +873,8 @@ TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
                 CameraModelId::kPinhole,
                 CameraModelId::kSimpleRadial,
                 CameraModelId::kRadial,
+                CameraModelId::kOpenCV,
+                CameraModelId::kOpenCVFisheye,
                 CameraModelId::kSimpleFisheye,
                 CameraModelId::kFisheye,
                 CameraModelId::kSimpleRadialFisheye,
@@ -891,6 +893,8 @@ TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
                 CameraModelId::kPinhole,
                 CameraModelId::kSimpleRadial,
                 CameraModelId::kRadial,
+                CameraModelId::kOpenCV,
+                CameraModelId::kOpenCVFisheye,
                 CameraModelId::kSimpleFisheye,
                 CameraModelId::kFisheye,
                 CameraModelId::kSimpleRadialFisheye,
@@ -919,6 +923,14 @@ TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
         model_id == CameraModelId::kSimpleRadialFisheye ||
         model_id == CameraModelId::kRadialFisheye) {
       data.camera_params[3] = -0.05;
+    } else if (model_id == CameraModelId::kOpenCV) {
+      data.camera_params[4] = -0.05;
+      data.camera_params[5] = 0.01;
+      data.camera_params[6] = 0.001;
+      data.camera_params[7] = -0.001;
+    } else if (model_id == CameraModelId::kOpenCVFisheye) {
+      data.camera_params[4] = -0.05;
+      data.camera_params[5] = 0.01;
     } else if (model_id == CameraModelId::kSimpleDivision) {
       data.camera_params[3] = -0.05;
     } else if (model_id == CameraModelId::kDivision) {
@@ -964,6 +976,78 @@ TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
                                    /*max_scale_error=*/std::nullopt,
                                    /*num_obs_tolerance=*/0.0));
   }
+}
+
+TEST_P(BundleAdjusterBackendTest, MixedCameraModels) {
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions data;
+  data.num_rigs = 3;
+  data.num_cameras_per_rig = 1;
+  data.num_frames_per_rig = 4;
+  data.num_points3D = 150;
+  data.camera_model_id = PinholeCameraModel::model_id;
+  data.camera_params = {1280, 1280, 512, 384};
+  SynthesizeDataset(data, &gt_reconstruction);
+
+  // Convert camera 2 to SIMPLE_RADIAL and (for CERES/CUNLS) camera 3 to OPENCV,
+  // re-projecting 2D observations so all models share the same 3D scene.
+  auto convert_camera = [&](const camera_t camera_id,
+                            const CameraModelId model_id,
+                            const std::vector<double>& params) {
+    Camera& cam = gt_reconstruction.Camera(camera_id);
+    cam.model_id = model_id;
+    cam.params = params;
+    for (const image_t image_id : gt_reconstruction.RegImageIds()) {
+      Image& img = gt_reconstruction.Image(image_id);
+      if (img.CameraId() != camera_id) {
+        continue;
+      }
+      for (point2D_t idx = 0; idx < img.NumPoints2D(); ++idx) {
+        Point2D& pt2d = img.Point2D(idx);
+        if (!pt2d.HasPoint3D()) {
+          continue;
+        }
+        const auto proj =
+            cam.ImgFromCam(img.CamFromWorld() *
+                           gt_reconstruction.Point3D(pt2d.point3D_id).xyz);
+        ASSERT_TRUE(proj.has_value());
+        pt2d.xy = *proj;
+      }
+    }
+  };
+  convert_camera(2, CameraModelId::kSimpleRadial, {1280, 512, 384, -0.05});
+  if (GetParam() != BundleAdjustmentBackend::CASPAR) {
+    convert_camera(3,
+                   CameraModelId::kOpenCV,
+                   {1280, 1280, 512, 384, -0.05, 0.01, 0.001, -0.001});
+  }
+
+  Reconstruction reconstruction = gt_reconstruction;
+  SyntheticNoiseOptions noise;
+  noise.point2D_stddev = 0.25;
+  noise.point3D_stddev = 0.02;
+  noise.rig_from_world_rotation_stddev = 0.25;
+  noise.rig_from_world_translation_stddev = 0.02;
+  SynthesizeNoise(noise, &reconstruction);
+
+  BundleAdjustmentConfig config;
+  for (const image_t image_id : reconstruction.RegImageIds()) {
+    config.AddImage(image_id);
+  }
+  BundleAdjustmentOptions options;
+  options.backend = GetParam();
+  options.print_summary = false;
+  const auto summary =
+      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+  ASSERT_TRUE(summary->IsSolutionUsable());
+  EXPECT_EQ(summary->num_reprojection_observations,
+            reconstruction.ComputeNumObservations());
+  EXPECT_THAT(gt_reconstruction,
+              ReconstructionNear(reconstruction,
+                                 /*max_rotation_error_deg=*/0.2,
+                                 /*max_proj_center_error=*/0.2,
+                                 /*max_scale_error=*/std::nullopt,
+                                 /*num_obs_tolerance=*/0.0));
 }
 
 INSTANTIATE_TEST_SUITE_P(BundleAdjusterBackends,

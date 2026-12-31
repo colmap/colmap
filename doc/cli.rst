@@ -478,14 +478,14 @@ available as ``colmap [command]``:
           --BundleAdjustmentCuNLS.max_num_iterations 50
 
   cuNLS supports standalone adjustment of models with constant ``sensor_from_rig``
-  extrinsics, squared reprojection loss, and up-to-6-parameter camera models
-  (``SIMPLE_PINHOLE``, ``PINHOLE``, ``SIMPLE_RADIAL``, ``RADIAL``,
-  ``SIMPLE_FISHEYE``, ``FISHEYE``, ``SIMPLE_RADIAL_FISHEYE``,
-  ``RADIAL_FISHEYE``, ``SIMPLE_DIVISION``, ``DIVISION``, ``FOV``,
-  ``SKEWED_PINHOLE``, ``EQUIRECTANGULAR``). Position priors and explicit camera
-  parameter bounds are unsupported. The solver works in single precision in a
-  centered and scaled coordinate system. COLMAP checks the objective in double
-  precision before applying an update.
+  extrinsics, squared reprojection loss, and up-to-8-parameter camera models
+  (``SIMPLE_PINHOLE``, ``PINHOLE``, ``SIMPLE_RADIAL``, ``RADIAL``, ``OPENCV``,
+  ``OPENCV_FISHEYE``, ``SIMPLE_FISHEYE``, ``FISHEYE``,
+  ``SIMPLE_RADIAL_FISHEYE``, ``RADIAL_FISHEYE``, ``SIMPLE_DIVISION``,
+  ``DIVISION``, ``FOV``, ``SKEWED_PINHOLE``, ``EQUIRECTANGULAR``). Position
+  priors and explicit camera parameter bounds are unsupported. The solver works
+  in single precision in a centered and scaled coordinate system. COLMAP checks
+  the objective in double precision before applying an update.
 
 - ``database_cleaner``: Clean specific or all database tables.
 

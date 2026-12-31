@@ -57,8 +57,8 @@ TEST(CuNLSBundleAdjuster, RejectsUnsupportedOptions) {
 TEST(CuNLSBundleAdjuster, RejectsUnsupportedCamera) {
   SyntheticDatasetOptions data;
   data.num_rigs = 1;
-  data.camera_model_id = OpenCVCameraModel::model_id;
-  data.camera_params = {1280, 1280, 512, 384, 0, 0, 0, 0};
+  data.camera_model_id = FullOpenCVCameraModel::model_id;
+  data.camera_params = FullOpenCVCameraModel::InitializeParams(1280, 1024, 768);
   Reconstruction reconstruction;
   SynthesizeDataset(data, &reconstruction);
   BundleAdjustmentOptions options;

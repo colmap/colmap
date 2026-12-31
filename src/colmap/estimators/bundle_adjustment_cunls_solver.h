@@ -10,7 +10,7 @@ namespace colmap::cunls_solver {
 
 // The CUDA translation unit does not need COLMAP's host scene dependencies.
 // All indices are local to this solve, with one Camera per shared calibration.
-constexpr int kMaxCameraParams = 6;
+constexpr int kMaxCameraParams = 8;
 
 // Matches colmap::CameraModelId values for supported camera models.
 enum class CameraModel : int {
@@ -18,13 +18,15 @@ enum class CameraModel : int {
   kPinhole = 1,
   kSimpleRadial = 2,
   kRadial = 3,
+  kOpenCV = 4,
+  kOpenCVFisheye = 5,
+  kFOV = 7,
   kSimpleRadialFisheye = 8,
   kRadialFisheye = 9,
   kSimpleDivision = 12,
   kDivision = 13,
   kSimpleFisheye = 14,
   kFisheye = 15,
-  kFOV = 7,
   kEquirectangular = 17,
   kSkewedPinhole = 18,
 };
