@@ -9,7 +9,7 @@
 #include "colmap/scene/synthetic.h"
 #include "colmap/sensor/models.h"
 
-#ifdef CASPAR_ENABLED
+#if defined(CASPAR_ENABLED) || defined(COLMAP_CUNLS_ENABLED)
 #include "colmap/util/cuda.h"
 #endif
 
@@ -65,6 +65,9 @@ std::vector<BundleAdjustmentBackend> BundleAdjustmentBackends() {
       BundleAdjustmentBackend::CERES};
 #ifdef CASPAR_ENABLED
   backends.push_back(BundleAdjustmentBackend::CASPAR);
+#endif
+#ifdef COLMAP_CUNLS_ENABLED
+  backends.push_back(BundleAdjustmentBackend::CUNLS);
 #endif
   return backends;
 }
@@ -340,8 +343,9 @@ class BundleAdjusterBackendTest
     : public ::testing::TestWithParam<BundleAdjustmentBackend> {
  protected:
   void SetUp() override {
-#ifdef CASPAR_ENABLED
-    if (GetParam() == BundleAdjustmentBackend::CASPAR &&
+#if defined(CASPAR_ENABLED) || defined(COLMAP_CUNLS_ENABLED)
+    if ((GetParam() == BundleAdjustmentBackend::CASPAR ||
+         GetParam() == BundleAdjustmentBackend::CUNLS) &&
         GetNumCudaDevices() == 0) {
       GTEST_SKIP() << "No CUDA devices available";
     }
@@ -859,6 +863,107 @@ TEST_P(BundleAdjusterBackendTest, IgnorePoint) {
 
   // 99 points (point 42 ignored), 2 images, 2 residuals per observation.
   EXPECT_EQ(2 * summary->num_reprojection_observations, 396);
+}
+
+TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
+  std::vector<CameraModelId> models;
+  switch (GetParam()) {
+    case BundleAdjustmentBackend::CERES:
+      models = {CameraModelId::kSimplePinhole,
+                CameraModelId::kPinhole,
+                CameraModelId::kSimpleRadial,
+                CameraModelId::kRadial,
+                CameraModelId::kSimpleFisheye,
+                CameraModelId::kFisheye,
+                CameraModelId::kSimpleRadialFisheye,
+                CameraModelId::kRadialFisheye,
+                CameraModelId::kSimpleDivision,
+                CameraModelId::kDivision,
+                CameraModelId::kFOV,
+                CameraModelId::kSkewedPinhole,
+                CameraModelId::kEquirectangular};
+      break;
+    case BundleAdjustmentBackend::CASPAR:
+      models = {CameraModelId::kPinhole, CameraModelId::kSimpleRadial};
+      break;
+    case BundleAdjustmentBackend::CUNLS:
+      models = {CameraModelId::kSimplePinhole,
+                CameraModelId::kPinhole,
+                CameraModelId::kSimpleRadial,
+                CameraModelId::kRadial,
+                CameraModelId::kSimpleFisheye,
+                CameraModelId::kFisheye,
+                CameraModelId::kSimpleRadialFisheye,
+                CameraModelId::kRadialFisheye,
+                CameraModelId::kSimpleDivision,
+                CameraModelId::kDivision,
+                CameraModelId::kFOV,
+                CameraModelId::kSkewedPinhole,
+                CameraModelId::kEquirectangular};
+      break;
+  }
+
+  for (const CameraModelId model_id : models) {
+    SCOPED_TRACE(CameraModelIdToName(model_id));
+    Reconstruction gt_reconstruction;
+    SyntheticDatasetOptions data;
+    data.num_rigs = 1;
+    data.num_cameras_per_rig = 1;
+    data.num_frames_per_rig = 8;
+    data.num_points3D = 150;
+    data.camera_model_id = model_id;
+    data.camera_params = CameraModelInitializeParams(
+        model_id, /*focal_length=*/1280, /*width=*/1024, /*height=*/768);
+    if (model_id == CameraModelId::kSimpleRadial ||
+        model_id == CameraModelId::kRadial ||
+        model_id == CameraModelId::kSimpleRadialFisheye ||
+        model_id == CameraModelId::kRadialFisheye) {
+      data.camera_params[3] = -0.05;
+    } else if (model_id == CameraModelId::kSimpleDivision) {
+      data.camera_params[3] = -0.05;
+    } else if (model_id == CameraModelId::kDivision) {
+      data.camera_params[4] = -0.05;
+    } else if (model_id == CameraModelId::kFOV) {
+      data.camera_params[4] = 0.5;
+    } else if (model_id == CameraModelId::kSkewedPinhole) {
+      data.camera_params[4] = 10.0;
+    }
+    SynthesizeDataset(data, &gt_reconstruction);
+
+    Reconstruction reconstruction = gt_reconstruction;
+    SyntheticNoiseOptions noise;
+    noise.point2D_stddev = 0.25;
+    noise.point3D_stddev = 0.02;
+    noise.rig_from_world_rotation_stddev = 0.25;
+    noise.rig_from_world_translation_stddev = 0.02;
+    SynthesizeNoise(noise, &reconstruction);
+    if (CameraModelIsPerspective(model_id)) {
+      Camera& cam = reconstruction.Camera(1);
+      for (const size_t f_idx : cam.FocalLengthIdxs()) {
+        cam.params[f_idx] *= 1.02;
+      }
+    }
+
+    BundleAdjustmentConfig config;
+    for (const image_t image_id : reconstruction.RegImageIds()) {
+      config.AddImage(image_id);
+    }
+
+    BundleAdjustmentOptions options;
+    options.backend = GetParam();
+    options.print_summary = false;
+    const auto summary =
+        CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+    ASSERT_TRUE(summary->IsSolutionUsable());
+    EXPECT_EQ(summary->num_reprojection_observations,
+              reconstruction.ComputeNumObservations());
+    EXPECT_THAT(gt_reconstruction,
+                ReconstructionNear(reconstruction,
+                                   /*max_rotation_error_deg=*/0.2,
+                                   /*max_proj_center_error=*/0.2,
+                                   /*max_scale_error=*/std::nullopt,
+                                   /*num_obs_tolerance=*/0.0));
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(BundleAdjusterBackends,

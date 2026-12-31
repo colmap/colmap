@@ -3,10 +3,12 @@
 #include "colmap/estimators/bundle_adjustment_cunls_solver.h"
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <climits>
 #include <cmath>
 #include <cstddef>
+#include <memory>
 #include <stdexcept>
 
 #include <cuda_runtime.h>
@@ -22,13 +24,21 @@ namespace colmap::cunls_solver {
 namespace {
 
 // cuNLS Schur requires the same tangent size for every retained block
-// connected to a point. Pad the four intrinsics to six Jacobian columns.
-// The last *ambient* entry of each block holds its active-parameter mask.
+// connected to a point. All <=6-parameter camera models fit directly into the
+// 6-DOF pose tangent size with zero padding overhead on poses.
 constexpr int kPoseSize = 13;
-constexpr int kCameraSize = 5;
+constexpr int kCameraSize = kMaxCameraParams + 1;
 constexpr int kTangentSize = 6;
 constexpr int kJacobianCols = 2 * kTangentSize + 3;
 constexpr int kThreads = 128;
+
+// FP32-safe depth floor in normalized scene coordinates and gradient magnitude
+// cap below sqrt(FLT_MAX) so J^T J cannot overflow to Inf.
+constexpr float kMinDepth = 1e-6f;
+constexpr float kMaxGrad = 1e15f;
+
+constexpr float kInvPi = 0.31830988618379067154f;
+constexpr float kInvTwoPi = 0.15915494309189533577f;
 
 int NumBlocks(const size_t size) {
   return static_cast<int>((size + kThreads - 1) / kThreads);
@@ -68,8 +78,8 @@ __device__ void PosePlus(const float* pose, const float* delta, float* out) {
     const float x = delta[0], y = delta[1], z = delta[2];
     const float sq = x * x + y * y + z * z;
     const float theta = sqrtf(sq);
-    const float a = sq < 1e-4f ? 1 - sq / 6 : sinf(theta) / theta;
-    const float b = sq < 1e-4f ? 0.5f - sq / 24 : (1 - cosf(theta)) / sq;
+    const float a = sq < 1e-4f ? 1.0f - sq / 6.0f : sinf(theta) / theta;
+    const float b = sq < 1e-4f ? 0.5f - sq / 24.0f : (1.0f - cosf(theta)) / sq;
     for (int i = 0; i < 3; ++i) {
       const float u = pose[i], v = pose[i + 4], w = pose[i + 8];
       const float dx = y * w - z * v;
@@ -106,11 +116,11 @@ __global__ void PlusKernel(const float* states,
   if constexpr (Size == kPoseSize) {
     PosePlus(state, delta, out);
   } else {
-    const int mask = static_cast<int>(state[4]);
-    for (int j = 0; j < 4; ++j) {
+    const int mask = static_cast<int>(state[kMaxCameraParams]);
+    for (int j = 0; j < kMaxCameraParams; ++j) {
       out[j] = state[j] + ((mask & (1 << j)) ? delta[j] : 0);
     }
-    out[4] = state[4];
+    out[kMaxCameraParams] = state[kMaxCameraParams];
   }
 }
 
@@ -133,7 +143,345 @@ class MaskedStates final : public cunls::SizedStateBatch<Size, kTangentSize> {
   }
 };
 
+// Perspective chain rule from (u, v) = (x / z, y / z) to camera-frame point.
+__device__ __forceinline__ void PerspectiveGrad(const float u,
+                                                const float v,
+                                                const float inv_z,
+                                                const float dpx_du,
+                                                const float dpx_dv,
+                                                const float dpy_du,
+                                                const float dpy_dv,
+                                                float g[2][3]) {
+  g[0][0] = dpx_du * inv_z;
+  g[0][1] = dpx_dv * inv_z;
+  g[0][2] = -(dpx_du * u + dpx_dv * v) * inv_z;
+  g[1][0] = dpy_du * inv_z;
+  g[1][1] = dpy_dv * inv_z;
+  g[1][2] = -(dpy_du * u + dpy_dv * v) * inv_z;
+}
+
+// Equidistant fisheye mapping (a, b) = (x/z, y/z) -> (uu, vv) = atan(r)/r*(a,b)
+// with 2x2 row-major Jacobian J_fish = d(uu, vv) / d(a, b).
+__device__ __forceinline__ void FisheyeFromNormalWithJac(const float a,
+                                                         const float b,
+                                                         float* uu,
+                                                         float* vv,
+                                                         float j_fish[4],
+                                                         const bool need_jac) {
+  const float r2 = a * a + b * b;
+  float s, g;
+  if (r2 < 1e-3f) {
+    // Taylor expansion avoids catastrophic cancellation in
+    // (r/(1+r^2)-atan(r))/r^3.
+    const float r4 = r2 * r2;
+    s = 1.0f - r2 / 3.0f + r4 / 5.0f;
+    g = -2.0f / 3.0f + (4.0f / 5.0f) * r2 - (6.0f / 7.0f) * r4;
+  } else {
+    const float r = sqrtf(r2);
+    const float theta = atanf(r);
+    s = theta / r;
+    g = (r / (1.0f + r2) - theta) / (r2 * r);
+  }
+  *uu = s * a;
+  *vv = s * b;
+  if (need_jac) {
+    j_fish[0] = s + a * a * g;
+    j_fish[1] = a * b * g;
+    j_fish[2] = j_fish[1];
+    j_fish[3] = s + b * b * g;
+  }
+}
+
+// Projects camera-frame point `cam` and evaluates pixel residual + analytic
+// Jacobians w.r.t. camera point (`g_cam[2][3]`) and camera params
+// (`j_cam[2][kMaxCameraParams]`). Returns false if the projection is invalid.
+template <CameraModel M>
+__device__ __forceinline__ bool ProjectWithJac(const float* p,
+                                               const float cam[3],
+                                               const float ox,
+                                               const float oy,
+                                               float* rx,
+                                               float* ry,
+                                               float g_cam[2][3],
+                                               float j_cam[2][kMaxCameraParams],
+                                               const bool need_jac) {
+  if (need_jac) {
+    for (int row = 0; row < 2; ++row) {
+      for (int c = 0; c < kMaxCameraParams; ++c) {
+        j_cam[row][c] = 0.0f;
+      }
+    }
+  }
+
+  if constexpr (M == CameraModel::kEquirectangular) {
+    const float cx = cam[0], cy = cam[1], cz = cam[2];
+    const float h2 = cx * cx + cz * cz;
+    const float r2 = h2 + cy * cy;
+    const float h = sqrtf(h2);
+    if (!(h >= kMinDepth) || !(r2 >= kMinDepth * kMinDepth)) {
+      return false;
+    }
+    const float w = p[0], height = p[1];
+    const float theta = atan2f(cx, cz);
+    const float phi = atan2f(-cy, h);
+    const float px = (theta * kInvTwoPi + 0.5f) * w;
+    const float py = (0.5f - phi * kInvPi) * height;
+    float dx = px - ox;
+    dx -= w * floorf(dx / w + 0.5f);
+    *rx = dx;
+    *ry = py - oy;
+    if (need_jac) {
+      const float sx = w * kInvTwoPi;
+      const float sy = height * kInvPi;
+      const float inv_h2 = 1.0f / h2;
+      const float inv_r2 = 1.0f / r2;
+      const float inv_hr2 = inv_r2 / h;
+      g_cam[0][0] = sx * cz * inv_h2;
+      g_cam[0][1] = 0.0f;
+      g_cam[0][2] = -sx * cx * inv_h2;
+      g_cam[1][0] = -sy * cx * cy * inv_hr2;
+      g_cam[1][1] = sy * h * inv_r2;
+      g_cam[1][2] = -sy * cz * cy * inv_hr2;
+    }
+    return true;
+  } else if constexpr (M == CameraModel::kSimpleDivision ||
+                       M == CameraModel::kDivision) {
+    constexpr bool kTwoF = (M == CameraModel::kDivision);
+    const float fx = p[0];
+    const float fy = kTwoF ? p[1] : p[0];
+    const float cx_p = kTwoF ? p[2] : p[1];
+    const float cy_p = kTwoF ? p[3] : p[2];
+    const float k = kTwoF ? p[4] : p[3];
+    const float u = cam[0], v = cam[1], w = cam[2];
+    const float rho2 = u * u + v * v;
+    const float disc_sq = w * w - 4.0f * rho2 * k;
+    if (!(disc_sq >= 0.0f)) {
+      return false;
+    }
+    const float disc = sqrtf(disc_sq);
+    const float denom = w + disc;
+    if (!(denom >= kMinDepth) || !(disc >= kMinDepth)) {
+      return false;
+    }
+    const float r = 2.0f / denom;
+    const float ru = r * u;
+    const float rv = r * v;
+    *rx = fx * ru + (cx_p - ox);
+    *ry = fy * rv + (cy_p - oy);
+    if (need_jac) {
+      const float inv_disc = 1.0f / disc;
+      const float r2 = r * r;
+      const float dr_du = 2.0f * r2 * k * u * inv_disc;
+      const float dr_dv = 2.0f * r2 * k * v * inv_disc;
+      const float dr_dw = -0.5f * r2 * (1.0f + w * inv_disc);
+      const float dr_dk = r2 * rho2 * inv_disc;
+      g_cam[0][0] = fx * (r + u * dr_du);
+      g_cam[0][1] = fx * u * dr_dv;
+      g_cam[0][2] = fx * u * dr_dw;
+      g_cam[1][0] = fy * v * dr_du;
+      g_cam[1][1] = fy * (r + v * dr_dv);
+      g_cam[1][2] = fy * v * dr_dw;
+      if constexpr (kTwoF) {
+        j_cam[0][0] = ru;
+        j_cam[1][1] = rv;
+        j_cam[0][2] = 1.0f;
+        j_cam[1][3] = 1.0f;
+        j_cam[0][4] = fx * u * dr_dk;
+        j_cam[1][4] = fy * v * dr_dk;
+      } else {
+        j_cam[0][0] = ru;
+        j_cam[1][0] = rv;
+        j_cam[0][1] = 1.0f;
+        j_cam[1][2] = 1.0f;
+        j_cam[0][3] = fx * u * dr_dk;
+        j_cam[1][3] = fy * v * dr_dk;
+      }
+    }
+    return true;
+  } else {
+    // All remaining models share positive-depth perspective normalization.
+    const float depth = cam[2];
+    if (!(depth >= kMinDepth)) {
+      return false;
+    }
+    const float inv_z = 1.0f / depth;
+    const float u = cam[0] * inv_z;
+    const float v = cam[1] * inv_z;
+
+    if constexpr (M == CameraModel::kSimplePinhole) {
+      const float f = p[0];
+      *rx = f * u + (p[1] - ox);
+      *ry = f * v + (p[2] - oy);
+      if (need_jac) {
+        PerspectiveGrad(u, v, inv_z, f, 0.0f, 0.0f, f, g_cam);
+        j_cam[0][0] = u;
+        j_cam[1][0] = v;
+        j_cam[0][1] = 1.0f;
+        j_cam[1][2] = 1.0f;
+      }
+    } else if constexpr (M == CameraModel::kPinhole ||
+                         M == CameraModel::kSkewedPinhole) {
+      constexpr bool kSkew = (M == CameraModel::kSkewedPinhole);
+      const float fx = p[0], fy = p[1];
+      const float s = kSkew ? p[4] : 0.0f;
+      *rx = fx * u + s * v + (p[2] - ox);
+      *ry = fy * v + (p[3] - oy);
+      if (need_jac) {
+        PerspectiveGrad(u, v, inv_z, fx, s, 0.0f, fy, g_cam);
+        j_cam[0][0] = u;
+        j_cam[1][1] = v;
+        j_cam[0][2] = 1.0f;
+        j_cam[1][3] = 1.0f;
+        if constexpr (kSkew) {
+          j_cam[0][4] = v;
+        }
+      }
+    } else if constexpr (M == CameraModel::kSimpleRadial ||
+                         M == CameraModel::kRadial) {
+      constexpr bool kHasK2 = (M == CameraModel::kRadial);
+      const float f = p[0], k1 = p[3], k2 = kHasK2 ? p[4] : 0.0f;
+      const float r2 = u * u + v * v;
+      const float r4 = r2 * r2;
+      const float radial = 1.0f + k1 * r2 + (kHasK2 ? k2 * r4 : 0.0f);
+      const float xd = u * radial;
+      const float yd = v * radial;
+      *rx = f * xd + (p[1] - ox);
+      *ry = f * yd + (p[2] - oy);
+      if (need_jac) {
+        const float dr = 2.0f * (k1 + (kHasK2 ? 2.0f * k2 * r2 : 0.0f));
+        const float dpx_du = f * (radial + u * u * dr);
+        const float dpx_dv = f * (u * v * dr);
+        const float dpy_du = dpx_dv;
+        const float dpy_dv = f * (radial + v * v * dr);
+        PerspectiveGrad(u, v, inv_z, dpx_du, dpx_dv, dpy_du, dpy_dv, g_cam);
+        j_cam[0][0] = xd;
+        j_cam[1][0] = yd;
+        j_cam[0][1] = 1.0f;
+        j_cam[1][2] = 1.0f;
+        j_cam[0][3] = f * u * r2;
+        j_cam[1][3] = f * v * r2;
+        if constexpr (kHasK2) {
+          j_cam[0][4] = f * u * r4;
+          j_cam[1][4] = f * v * r4;
+        }
+      }
+    } else if constexpr (M == CameraModel::kSimpleFisheye ||
+                         M == CameraModel::kFisheye ||
+                         M == CameraModel::kSimpleRadialFisheye ||
+                         M == CameraModel::kRadialFisheye) {
+      constexpr bool kTwoF = (M == CameraModel::kFisheye);
+      constexpr bool kHasK1 = (M == CameraModel::kSimpleRadialFisheye ||
+                               M == CameraModel::kRadialFisheye);
+      constexpr bool kHasK2 = (M == CameraModel::kRadialFisheye);
+      float uu, vv, j_fish[4];
+      FisheyeFromNormalWithJac(u, v, &uu, &vv, j_fish, need_jac);
+      const float fx = p[0];
+      const float fy = kTwoF ? p[1] : p[0];
+      const float cx_p = kTwoF ? p[2] : p[1];
+      const float cy_p = kTwoF ? p[3] : p[2];
+      const float k1 = kHasK1 ? p[3] : 0.0f;
+      const float k2 = kHasK2 ? p[4] : 0.0f;
+      const float th2 = uu * uu + vv * vv;
+      const float th4 = th2 * th2;
+      const float radial =
+          1.0f + (kHasK1 ? k1 * th2 : 0.0f) + (kHasK2 ? k2 * th4 : 0.0f);
+      const float xd = uu * radial;
+      const float yd = vv * radial;
+      *rx = fx * xd + (cx_p - ox);
+      *ry = fy * yd + (cy_p - oy);
+      if (need_jac) {
+        const float dr =
+            kHasK1 ? 2.0f * (k1 + (kHasK2 ? 2.0f * k2 * th2 : 0.0f)) : 0.0f;
+        const float dpx_duu = fx * (radial + uu * uu * dr);
+        const float dpx_dvv = fx * (uu * vv * dr);
+        const float dpy_duu = fy * (uu * vv * dr);
+        const float dpy_dvv = fy * (radial + vv * vv * dr);
+        const float dpx_du = dpx_duu * j_fish[0] + dpx_dvv * j_fish[2];
+        const float dpx_dv = dpx_duu * j_fish[1] + dpx_dvv * j_fish[3];
+        const float dpy_du = dpy_duu * j_fish[0] + dpy_dvv * j_fish[2];
+        const float dpy_dv = dpy_duu * j_fish[1] + dpy_dvv * j_fish[3];
+        PerspectiveGrad(u, v, inv_z, dpx_du, dpx_dv, dpy_du, dpy_dv, g_cam);
+        if constexpr (kTwoF) {
+          j_cam[0][0] = xd;
+          j_cam[1][1] = yd;
+          j_cam[0][2] = 1.0f;
+          j_cam[1][3] = 1.0f;
+        } else {
+          j_cam[0][0] = xd;
+          j_cam[1][0] = yd;
+          j_cam[0][1] = 1.0f;
+          j_cam[1][2] = 1.0f;
+          if constexpr (kHasK1) {
+            j_cam[0][3] = fx * uu * th2;
+            j_cam[1][3] = fy * vv * th2;
+          }
+          if constexpr (kHasK2) {
+            j_cam[0][4] = fx * uu * th4;
+            j_cam[1][4] = fy * vv * th4;
+          }
+        }
+      }
+    } else if constexpr (M == CameraModel::kFOV) {
+      const float fx = p[0], fy = p[1], cx_p = p[2], cy_p = p[3], omega = p[4];
+      constexpr float kEps = 1e-4f;
+      const float r2 = u * u + v * v;
+      const float w2 = omega * omega;
+      float factor = 1.0f;
+      float dfactor_dr2 = 0.0f;
+      float dfactor_dw = 0.0f;
+      if (w2 < kEps) {
+        factor = w2 / 12.0f - (w2 * r2) / 3.0f + 1.0f;
+        dfactor_dr2 = -w2 / 3.0f;
+        dfactor_dw = omega / 6.0f - (2.0f / 3.0f) * omega * r2;
+      } else if (r2 < kEps) {
+        const float t = tanf(0.5f * omega);
+        const float t2 = t * t;
+        const float t3 = t2 * t;
+        const float num = 2.0f * t - (8.0f / 3.0f) * r2 * t3;
+        factor = num / omega;
+        dfactor_dr2 = -(8.0f / 3.0f) * t3 / omega;
+        const float dt_dw = 0.5f * (1.0f + t2);
+        const float dnum_dt = 2.0f - 8.0f * r2 * t2;
+        dfactor_dw = (dnum_dt * dt_dw * omega - num) / w2;
+      } else {
+        const float r = sqrtf(r2);
+        const float t = tanf(0.5f * omega);
+        const float arg = 2.0f * r * t;
+        const float num = atanf(arg);
+        const float dnum_darg = 1.0f / (1.0f + arg * arg);
+        factor = num / (r * omega);
+        const float dfactor_dr =
+            (dnum_darg * 2.0f * t * r - num) / (r2 * omega);
+        dfactor_dr2 = dfactor_dr / (2.0f * r);
+        const float dt_dw = 0.5f * (1.0f + t * t);
+        dfactor_dw = (dnum_darg * 2.0f * r * dt_dw * omega - num) / (r * w2);
+      }
+      const float xd = u * factor;
+      const float yd = v * factor;
+      *rx = fx * xd + (cx_p - ox);
+      *ry = fy * yd + (cy_p - oy);
+      if (need_jac) {
+        const float dpx_du = fx * (factor + 2.0f * u * u * dfactor_dr2);
+        const float dpx_dv = fx * (2.0f * u * v * dfactor_dr2);
+        const float dpy_du = fy * (2.0f * u * v * dfactor_dr2);
+        const float dpy_dv = fy * (factor + 2.0f * v * v * dfactor_dr2);
+        PerspectiveGrad(u, v, inv_z, dpx_du, dpx_dv, dpy_du, dpy_dv, g_cam);
+        j_cam[0][0] = xd;
+        j_cam[1][1] = yd;
+        j_cam[0][2] = 1.0f;
+        j_cam[1][3] = 1.0f;
+        j_cam[0][4] = fx * u * dfactor_dw;
+        j_cam[1][4] = fy * v * dfactor_dw;
+      }
+    }
+    return true;
+  }
+}
+
+template <CameraModel M>
 __global__ void ReprojectionKernel(const float* xy,
+                                   const int* sfr_indices,
+                                   const float* sensor_from_rig,
                                    const size_t num_observations,
                                    const int* ids,
                                    const size_t count,
@@ -144,45 +492,58 @@ __global__ void ReprojectionKernel(const float* xy,
   if (i >= count) {
     return;
   }
+  auto zero_outputs = [&]() {
+    if (residuals) {
+      residuals[2 * i] = residuals[2 * i + 1] = 0.0f;
+    }
+    if (jacobians) {
+      for (int j = 0; j < 2 * kJacobianCols; ++j) {
+        jacobians[2 * i * kJacobianCols + j] = 0.0f;
+      }
+    }
+  };
+
   const size_t obs = ids ? ids[i] : i % num_observations;
   const float* pose = states[3 * i];
   const float* camera = states[3 * i + 1];
   const float* point = states[3 * i + 2];
 
   float rotated[3];
+  float rig[3];
   for (int d = 0; d < 3; ++d) {
     const float* row = pose + 4 * d;
     rotated[d] = row[0] * point[0] + row[1] * point[1] + row[2] * point[2];
-  }
-  auto zero_outputs = [&]() {
-    if (residuals) {
-      residuals[2 * i] = residuals[2 * i + 1] = 0;
-    }
-    if (jacobians) {
-      for (int j = 0; j < 2 * kJacobianCols; ++j) {
-        jacobians[2 * i * kJacobianCols + j] = 0;
-      }
-    }
-  };
-
-  // Use an FP32-safe depth floor in normalized scene coordinates and cap
-  // Jacobian magnitude below sqrt(FLT_MAX) so J^T J cannot overflow to Inf.
-  constexpr float kMinDepth = 1e-6f;
-  constexpr float kMaxGrad = 1e15f;
-  const float depth = rotated[2] + pose[11];
-  if (!(depth >= kMinDepth)) {
-    zero_outputs();
-    return;
+    rig[d] = rotated[d] + row[3];
   }
 
-  const float u = (rotated[0] + pose[3]) / depth;
-  const float v = (rotated[1] + pose[7]) / depth;
-  const float f = camera[0], k = camera[3];
-  const float r2 = u * u + v * v;
-  const float radial = 1 + k * r2;
-  const float rx = f * (u * radial) + (camera[1] - xy[2 * obs]);
-  const float ry = f * (v * radial) + (camera[2] - xy[2 * obs + 1]);
-  if (!isfinite(rx) || !isfinite(ry)) {
+  const int sfr_idx = sfr_indices[obs];
+  const float* sfr = sfr_idx > 0 ? (sensor_from_rig + 12 * sfr_idx) : nullptr;
+  float cam[3];
+  if (sfr) {
+    for (int d = 0; d < 3; ++d) {
+      const float* row = sfr + 4 * d;
+      cam[d] = row[0] * rig[0] + row[1] * rig[1] + row[2] * rig[2] + row[3];
+    }
+  } else {
+    cam[0] = rig[0];
+    cam[1] = rig[1];
+    cam[2] = rig[2];
+  }
+
+  float rx = 0.0f, ry = 0.0f;
+  float g_cam[2][3];
+  float j_cam[2][kMaxCameraParams];
+  const bool need_jac = jacobians != nullptr;
+  if (!ProjectWithJac<M>(camera,
+                         cam,
+                         xy[2 * obs],
+                         xy[2 * obs + 1],
+                         &rx,
+                         &ry,
+                         g_cam,
+                         j_cam,
+                         need_jac) ||
+      !isfinite(rx) || !isfinite(ry)) {
     zero_outputs();
     return;
   }
@@ -190,50 +551,65 @@ __global__ void ReprojectionKernel(const float* xy,
     residuals[2 * i] = rx;
     residuals[2 * i + 1] = ry;
   }
-  if (!jacobians) {
+  if (!need_jac) {
     return;
   }
 
   const int pose_mask = static_cast<int>(pose[12]);
-  const int camera_mask = static_cast<int>(camera[4]);
+  const int camera_mask = static_cast<int>(camera[kMaxCameraParams]);
   const bool refine_rot = (pose_mask & 1) != 0;
   const bool refine_trans = (pose_mask & 2) != 0;
   for (int row = 0; row < 2; ++row) {
     float* jac = jacobians + (2 * i + row) * kJacobianCols;
-    // For g = d(pixel)/d(camera point), the three geometric blocks are
-    // (R * point) x g, g and R^T * g, respectively.
-    const float coord = row == 0 ? u : v;
-    const float du = f * ((row == 0 ? radial : 0) + 2 * k * coord * u) / depth;
-    const float dv = f * ((row == 1 ? radial : 0) + 2 * k * coord * v) / depth;
-    const float g[3] = {du, dv, -(du * u + dv * v)};
+    float g[3];
+    if (sfr) {
+      for (int d = 0; d < 3; ++d) {
+        g[d] = g_cam[row][0] * sfr[d] + g_cam[row][1] * sfr[d + 4] +
+               g_cam[row][2] * sfr[d + 8];
+      }
+    } else {
+      g[0] = g_cam[row][0];
+      g[1] = g_cam[row][1];
+      g[2] = g_cam[row][2];
+    }
     const float max_g = fmaxf(fabsf(g[0]), fmaxf(fabsf(g[1]), fabsf(g[2])));
     if (!isfinite(max_g) || max_g > kMaxGrad) {
       for (int j = 0; j < kJacobianCols; ++j) {
-        jac[j] = 0;
+        jac[j] = 0.0f;
       }
       continue;
     }
     for (int d = 0; d < 3; ++d) {
       const int a = (d + 1) % 3, b = (d + 2) % 3;
-      jac[d] = refine_rot ? rotated[a] * g[b] - rotated[b] * g[a] : 0;
-      jac[d + 3] = refine_trans ? g[d] : 0;
+      jac[d] = refine_rot ? rotated[a] * g[b] - rotated[b] * g[a] : 0.0f;
+      jac[d + 3] = refine_trans ? g[d] : 0.0f;
       jac[2 * kTangentSize + d] =
           g[0] * pose[d] + g[1] * pose[d + 4] + g[2] * pose[d + 8];
     }
     float* intrinsics = jac + kTangentSize;
-    intrinsics[0] = (camera_mask & 1) ? coord * radial : 0;
-    intrinsics[1] = (camera_mask & 2) && row == 0 ? 1 : 0;
-    intrinsics[2] = (camera_mask & 4) && row == 1 ? 1 : 0;
-    intrinsics[3] = (camera_mask & 8) ? f * coord * r2 : 0;
-    intrinsics[4] = intrinsics[5] = 0;
+    for (int c = 0; c < kMaxCameraParams; ++c) {
+      const float val = j_cam[row][c];
+      intrinsics[c] =
+          ((camera_mask & (1 << c)) && isfinite(val) && fabsf(val) <= kMaxGrad)
+              ? val
+              : 0.0f;
+    }
   }
 }
 
 class Reprojections final
     : public cunls::SizedFactorBatch<2, kTangentSize, kTangentSize, 3> {
  public:
-  Reprojections(const float* xy, const size_t count)
-      : SizedFactorBatch(count), xy_(xy) {
+  Reprojections(const CameraModel model,
+                const float* xy,
+                const int* sfr_indices,
+                const float* sensor_from_rig,
+                const size_t count)
+      : SizedFactorBatch(count),
+        model_(model),
+        xy_(xy),
+        sfr_indices_(sfr_indices),
+        sensor_from_rig_(sensor_from_rig) {
     SetNumActiveFactors(count);
   }
 
@@ -246,18 +622,59 @@ class Reprojections final
     if (!count) {
       count = NumActiveFactors();
     }
-    ReprojectionKernel<<<NumBlocks(count), kThreads, 0, stream>>>(
-        xy_, NumActiveFactors(), ids, count, states, residuals, jacobians);
+    if (!count) {
+      return true;
+    }
+    const size_t num_obs = NumActiveFactors();
+#define COLMAP_CUNLS_LAUNCH(MODEL)                                    \
+  case CameraModel::MODEL:                                            \
+    ReprojectionKernel<CameraModel::MODEL>                            \
+        <<<NumBlocks(count), kThreads, 0, stream>>>(xy_,              \
+                                                    sfr_indices_,     \
+                                                    sensor_from_rig_, \
+                                                    num_obs,          \
+                                                    ids,              \
+                                                    count,            \
+                                                    states,           \
+                                                    residuals,        \
+                                                    jacobians);       \
+    break
+    switch (model_) {
+      COLMAP_CUNLS_LAUNCH(kSimplePinhole);
+      COLMAP_CUNLS_LAUNCH(kPinhole);
+      COLMAP_CUNLS_LAUNCH(kSimpleRadial);
+      COLMAP_CUNLS_LAUNCH(kRadial);
+      COLMAP_CUNLS_LAUNCH(kSimpleRadialFisheye);
+      COLMAP_CUNLS_LAUNCH(kRadialFisheye);
+      COLMAP_CUNLS_LAUNCH(kSimpleDivision);
+      COLMAP_CUNLS_LAUNCH(kDivision);
+      COLMAP_CUNLS_LAUNCH(kSimpleFisheye);
+      COLMAP_CUNLS_LAUNCH(kFisheye);
+      COLMAP_CUNLS_LAUNCH(kFOV);
+      COLMAP_CUNLS_LAUNCH(kEquirectangular);
+      COLMAP_CUNLS_LAUNCH(kSkewedPinhole);
+      default:
+        return false;
+    }
+#undef COLMAP_CUNLS_LAUNCH
     CheckCuda(cudaGetLastError());
     return true;
   }
 
  private:
+  const CameraModel model_;
   const float* xy_;
+  const int* sfr_indices_;
+  const float* sensor_from_rig_;
 };
 
-// One Gaussian prior per *shared*, variable distortion coefficient.
-__global__ void PriorKernel(const float weight,
+// One Gaussian prior residual per variable camera extra parameter:
+// r_i = weight_i * (param[param_idx_i] - target_i).
+__global__ void PriorKernel(const int* param_idxs,
+                            const float* weights,
+                            const float* targets,
+                            const size_t num_priors,
+                            const int* ids,
                             const size_t count,
                             const float* const* states,
                             float* residuals,
@@ -266,20 +683,29 @@ __global__ void PriorKernel(const float weight,
   if (i >= count) {
     return;
   }
+  const size_t p = ids ? ids[i] : i % num_priors;
+  const int param_idx = param_idxs[p];
+  const float weight = weights[p];
   if (residuals) {
-    residuals[i] = weight * states[i][3];
+    residuals[i] = weight * (states[i][param_idx] - targets[p]);
   }
   if (jacobians) {
     for (int j = 0; j < kTangentSize; ++j) {
-      jacobians[i * kTangentSize + j] = j == 3 ? weight : 0;
+      jacobians[i * kTangentSize + j] = (j == param_idx) ? weight : 0.0f;
     }
   }
 }
 
-class DistortionPriors final : public cunls::SizedFactorBatch<1, kTangentSize> {
+class ExtraParamPriors final : public cunls::SizedFactorBatch<1, kTangentSize> {
  public:
-  DistortionPriors(const float weight, const size_t count)
-      : SizedFactorBatch(count), weight_(weight) {
+  ExtraParamPriors(const int* param_idxs,
+                   const float* weights,
+                   const float* targets,
+                   const size_t count)
+      : SizedFactorBatch(count),
+        param_idxs_(param_idxs),
+        weights_(weights),
+        targets_(targets) {
     SetNumActiveFactors(count);
   }
 
@@ -287,19 +713,31 @@ class DistortionPriors final : public cunls::SizedFactorBatch<1, kTangentSize> {
                 float* jacobians,
                 const float* const* states,
                 cudaStream_t stream,
-                const int*,
+                const int* ids,
                 size_t count) const override {
     if (!count) {
       count = NumActiveFactors();
     }
-    PriorKernel<<<NumBlocks(count), kThreads, 0, stream>>>(
-        weight_, count, states, residuals, jacobians);
+    if (!count) {
+      return true;
+    }
+    PriorKernel<<<NumBlocks(count), kThreads, 0, stream>>>(param_idxs_,
+                                                           weights_,
+                                                           targets_,
+                                                           NumActiveFactors(),
+                                                           ids,
+                                                           count,
+                                                           states,
+                                                           residuals,
+                                                           jacobians);
     CheckCuda(cudaGetLastError());
     return true;
   }
 
  private:
-  const float weight_;
+  const int* param_idxs_;
+  const float* weights_;
+  const float* targets_;
 };
 
 float ToFloat(const double value) {
@@ -342,6 +780,30 @@ struct StateStorage {
   Batch batch;
 };
 
+struct ModelBucket {
+  CameraModel model;
+  std::vector<int> indices;
+  std::vector<float> xy;
+  std::vector<int> sfr_indices;
+};
+
+struct DeviceModelBucket {
+  DeviceModelBucket(const ModelBucket& host, const float* sensor_from_rig)
+      : indices(host.indices),
+        xy(host.xy),
+        sfr_indices(host.sfr_indices),
+        batch(host.model,
+              xy.data(),
+              sfr_indices.data(),
+              sensor_from_rig,
+              host.sfr_indices.size()) {}
+
+  cunls::DeviceVector<int> indices;
+  cunls::DeviceVector<float> xy;
+  cunls::DeviceVector<int> sfr_indices;
+  Reprojections batch;
+};
+
 // Preserve the original doubles for unchanged values. A rotation must be
 // either replaced or retained in full, not rounded entry by entry.
 void Unpack(const std::vector<float>& poses,
@@ -373,7 +835,7 @@ void Unpack(const std::vector<float>& poses,
   }
   for (size_t i = 0; i < scene.cameras.size(); ++i) {
     Camera& camera = scene.cameras[i];
-    for (int j = 0; j < 4; ++j) {
+    for (int j = 0; j < camera.num_params; ++j) {
       if (camera.refine[j]) {
         update(camera.params[j], cameras[kCameraSize * i + j]);
       }
@@ -393,9 +855,8 @@ void SolveImpl(const SolveOptions& options, Scene& scene, SolveResult& result) {
   const size_t nc = scene.cameras.size();
   const size_t nx = scene.points.size();
   const size_t no = scene.observations.size();
-  if (!np || !nc || !nx || !no || options.max_iterations <= 0 ||
-      !std::isfinite(options.extra_params_weight) ||
-      options.extra_params_weight < 0) {
+  const size_t nsfr = scene.sensor_from_rig.size();
+  if (!np || !nc || !nx || !no || !nsfr || options.max_iterations <= 0) {
     throw std::invalid_argument("Invalid cuNLS graph or solver options");
   }
   if (np > INT_MAX / kPoseSize || nc > INT_MAX / kTangentSize ||
@@ -403,14 +864,16 @@ void SolveImpl(const SolveOptions& options, Scene& scene, SolveResult& result) {
     throw std::invalid_argument("Graph exceeds cuNLS 32-bit indexing");
   }
 
-  std::vector<float> poses, cameras, points, xy;
-  std::vector<int> fixed_poses, fixed_cameras, fixed_points, indices, priors;
+  std::vector<float> poses, cameras, points, sfr_data;
+  std::vector<int> fixed_poses, fixed_cameras, fixed_points;
   poses.reserve(np * kPoseSize);
   cameras.reserve(nc * kCameraSize);
   points.reserve(nx * 3);
-  xy.reserve(no * 2);
-  indices.reserve(no * 3);
+  sfr_data.reserve(nsfr * 12);
 
+  for (const auto& sfr : scene.sensor_from_rig) {
+    Append(sfr, sfr_data);
+  }
   for (int i = 0; i < static_cast<int>(np); ++i) {
     const Pose& pose = scene.poses[i];
     const int mask =
@@ -421,20 +884,19 @@ void SolveImpl(const SolveOptions& options, Scene& scene, SolveResult& result) {
     Append(pose.matrix, poses);
     poses.push_back(static_cast<float>(mask));
   }
-  const float weight = ToFloat(options.extra_params_weight);
   for (int i = 0; i < static_cast<int>(nc); ++i) {
     const Camera& camera = scene.cameras[i];
+    if (camera.num_params <= 0 || camera.num_params > kMaxCameraParams) {
+      throw std::invalid_argument("Invalid cuNLS camera parameter count");
+    }
     int mask = 0;
-    for (int j = 0; j < 4; ++j) {
+    for (int j = 0; j < camera.num_params; ++j) {
       if (camera.refine[j]) {
         mask |= 1 << j;
       }
     }
     if (!mask) {
       fixed_cameras.push_back(i);
-    }
-    if (camera.refine[3] && weight > 0) {
-      priors.push_back(i);
     }
     Append(camera.params, cameras);
     cameras.push_back(static_cast<float>(mask));
@@ -446,15 +908,48 @@ void SolveImpl(const SolveOptions& options, Scene& scene, SolveResult& result) {
     }
     Append(point.xyz, points);
   }
+
+  // Bucket observations by camera model so each batch runs one model kernel.
+  std::vector<ModelBucket> host_buckets;
   for (const auto& obs : scene.observations) {
     if (static_cast<size_t>(obs.pose) >= np ||
         static_cast<size_t>(obs.camera) >= nc ||
-        static_cast<size_t>(obs.point) >= nx) {
+        static_cast<size_t>(obs.point) >= nx ||
+        static_cast<size_t>(obs.sensor_from_rig) >= nsfr) {
       throw std::invalid_argument("Observation index outside cuNLS graph");
     }
-    indices.insert(indices.end(), {obs.pose, obs.camera, obs.point});
-    xy.push_back(ToFloat(obs.x));
-    xy.push_back(ToFloat(obs.y));
+    const CameraModel model = scene.cameras[obs.camera].model;
+    auto it = std::find_if(
+        host_buckets.begin(),
+        host_buckets.end(),
+        [model](const ModelBucket& b) { return b.model == model; });
+    if (it == host_buckets.end()) {
+      host_buckets.push_back({model, {}, {}, {}});
+      it = std::prev(host_buckets.end());
+    }
+    it->indices.insert(it->indices.end(), {obs.pose, obs.camera, obs.point});
+    it->xy.push_back(ToFloat(obs.x));
+    it->xy.push_back(ToFloat(obs.y));
+    it->sfr_indices.push_back(obs.sensor_from_rig);
+  }
+
+  std::vector<int> prior_cameras, prior_param_idxs;
+  std::vector<float> prior_weights, prior_targets;
+  prior_cameras.reserve(scene.priors.size());
+  prior_param_idxs.reserve(scene.priors.size());
+  prior_weights.reserve(scene.priors.size());
+  prior_targets.reserve(scene.priors.size());
+  for (const auto& prior : scene.priors) {
+    if (static_cast<size_t>(prior.camera) >= nc || prior.param_idx < 0 ||
+        prior.param_idx >= scene.cameras[prior.camera].num_params ||
+        !std::isfinite(prior.weight) || prior.weight <= 0 ||
+        !std::isfinite(prior.target)) {
+      throw std::invalid_argument("Invalid cuNLS camera extra-param prior");
+    }
+    prior_cameras.push_back(prior.camera);
+    prior_param_idxs.push_back(prior.param_idx);
+    prior_weights.push_back(ToFloat(prior.weight));
+    prior_targets.push_back(ToFloat(prior.target));
   }
 
   DeviceGuard guard(options.device);
@@ -464,23 +959,38 @@ void SolveImpl(const SolveOptions& options, Scene& scene, SolveResult& result) {
       cameras, fixed_cameras, nc);
   StateStorage<cunls::VectorStateBatch<3>> point_states(
       points, fixed_points, nx);
-  cunls::DeviceVector<int> device_indices(indices), device_priors(priors);
-  cunls::DeviceVector<float> device_xy(xy);
-  Reprojections reprojections(device_xy.data(), no);
-  DistortionPriors distortion_priors(weight, priors.size());
+  cunls::DeviceVector<float> device_sfr(sfr_data);
+
   cunls::Problem problem;
   problem.AddStateBatch(&pose_states.batch);
   problem.AddStateBatch(&camera_states.batch);
   problem.AddStateBatch(&point_states.batch);
-  problem.AddFactorBatch(
-      &reprojections,
-      {&pose_states.batch, &camera_states.batch, &point_states.batch},
-      device_indices.data());
-  if (!priors.empty()) {
+
+  std::vector<std::unique_ptr<DeviceModelBucket>> device_buckets;
+  device_buckets.reserve(host_buckets.size());
+  for (const auto& bucket : host_buckets) {
+    device_buckets.push_back(
+        std::make_unique<DeviceModelBucket>(bucket, device_sfr.data()));
+    auto& dev = *device_buckets.back();
     problem.AddFactorBatch(
-        &distortion_priors,
+        &dev.batch,
+        {&pose_states.batch, &camera_states.batch, &point_states.batch},
+        dev.indices.data());
+  }
+
+  cunls::DeviceVector<int> dev_prior_cameras(prior_cameras);
+  cunls::DeviceVector<int> dev_prior_param_idxs(prior_param_idxs);
+  cunls::DeviceVector<float> dev_prior_weights(prior_weights);
+  cunls::DeviceVector<float> dev_prior_targets(prior_targets);
+  ExtraParamPriors extra_param_priors(dev_prior_param_idxs.data(),
+                                      dev_prior_weights.data(),
+                                      dev_prior_targets.data(),
+                                      prior_cameras.size());
+  if (!prior_cameras.empty()) {
+    problem.AddFactorBatch(
+        &extra_param_priors,
         std::vector<cunls::StateBatch*>{&camera_states.batch},
-        device_priors.data());
+        dev_prior_cameras.data());
   }
   problem.CheckSizes();
 
