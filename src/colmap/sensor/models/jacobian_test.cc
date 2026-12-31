@@ -61,6 +61,42 @@ void TestImgFromCamWithJac(const std::vector<double>& params,
     EXPECT_NEAR(J_uvw[kNumUvw + i], y_jet.v[kNumParams + i], 1e-10)
         << "J_uvw mismatch at dy/d(uvw)[" << i << "]";
   }
+
+  // Also validate the float instantiation used by GPU backends against the
+  // double autodiff reference.
+  float params_f[kNumParams];
+  for (size_t i = 0; i < kNumParams; ++i) {
+    params_f[i] = static_cast<float>(params[i]);
+  }
+  float x_f = 0.0f, y_f = 0.0f;
+  float J_params_f[2 * kNumParams];
+  float J_uvw_f[2 * kNumUvw];
+  ASSERT_TRUE(CameraModel::ImgFromCamWithJac(params_f,
+                                             static_cast<float>(u),
+                                             static_cast<float>(v),
+                                             static_cast<float>(w),
+                                             &x_f,
+                                             &y_f,
+                                             J_params_f,
+                                             J_uvw_f));
+  auto float_tol = [](const double ref) { return 1e-3 + 1e-4 * std::abs(ref); };
+  EXPECT_NEAR(x_f, x_jet.a, float_tol(x_jet.a));
+  EXPECT_NEAR(y_f, y_jet.a, float_tol(y_jet.a));
+  for (size_t i = 0; i < kNumParams; ++i) {
+    EXPECT_NEAR(J_params_f[i], x_jet.v[i], float_tol(x_jet.v[i]))
+        << "float J_params mismatch at dx/dparam[" << i << "]";
+    EXPECT_NEAR(J_params_f[kNumParams + i], y_jet.v[i], float_tol(y_jet.v[i]))
+        << "float J_params mismatch at dy/dparam[" << i << "]";
+  }
+  for (size_t i = 0; i < kNumUvw; ++i) {
+    EXPECT_NEAR(
+        J_uvw_f[i], x_jet.v[kNumParams + i], float_tol(x_jet.v[kNumParams + i]))
+        << "float J_uvw mismatch at dx/d(uvw)[" << i << "]";
+    EXPECT_NEAR(J_uvw_f[kNumUvw + i],
+                y_jet.v[kNumParams + i],
+                float_tol(y_jet.v[kNumParams + i]))
+        << "float J_uvw mismatch at dy/d(uvw)[" << i << "]";
+  }
 }
 
 // Validate the runtime dispatch and the unprojection Jacobian derived from it.
@@ -131,6 +167,8 @@ void TestModelImgFromCamWithJac(const std::vector<double>& params) {
   for (const double w : {0.5, 1.0, 2.0}) {
     TestImgFromCamWithJac<CameraModel>(params, 0.0, 0.0, w);
     TestCamRayJac<CameraModel>(params, 0.0, 0.0, w);
+    // Near-axis point inside the FP32 fisheye Taylor threshold.
+    TestImgFromCamWithJac<CameraModel>(params, 1e-4, 2e-4, w);
   }
   // NOLINTNEXTLINE(clang-analyzer-security.FloatLoopCounter)
   for (double u = -0.5; u <= 0.5; u += 0.1) {
