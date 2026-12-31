@@ -89,6 +89,10 @@ TEST(GrayscaleImagePyramid, BoundsSelectLevelEarlyStopAndPreconditions) {
 
   EXPECT_FALSE(pyramid.Level(0).InterpolateBilinear(0.1, 10.0).has_value());
   EXPECT_FALSE(pyramid.Level(0).InterpolateBilinear(31.9, 10.0).has_value());
+  // Exact last pixel center: 31.0 * 0.5 - 0.5 == 15.0 == width - 1.
+  const auto border_val = pyramid.Level(0).InterpolateBilinear(31.0, 31.0);
+  ASSERT_TRUE(border_val.has_value());
+  EXPECT_DOUBLE_EQ(*border_val, 100.0);
   const auto val = pyramid.Level(0).InterpolateBilinear(16.0, 16.0);
   ASSERT_TRUE(val.has_value());
   EXPECT_DOUBLE_EQ(*val, 100.0);

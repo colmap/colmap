@@ -29,6 +29,29 @@ float GetPixelConstantBorder(const float* data,
   }
 }
 
+// Keep this cold outer-border fallback out of the per-pixel warp loop; inlining
+// a second copy of Bitmap::InterpolateBilinear slows interior warps down.
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+std::optional<BitmapColor<uint8_t>> InterpolateBilinearOuterBorder(
+    const Bitmap& image, const double x, const double y) {
+  // Match nearest-neighbor support (-0.5, width - 0.5) x (-0.5, height - 0.5)
+  // by clamping the outer half-pixel strip onto the border pixel centers.
+  if (x > -0.5 && x < image.Width() - 0.5 && y > -0.5 &&
+      y < image.Height() - 0.5) {
+    if (const std::optional<BitmapColor<float>> color =
+            image.InterpolateBilinear(
+                std::clamp(x, 0.0, static_cast<double>(image.Width() - 1)),
+                std::clamp(y, 0.0, static_cast<double>(image.Height() - 1)))) {
+      return color->Cast<uint8_t>();
+    }
+  }
+  return std::nullopt;
+}
+
 template <WarpImageOptions::Interpolation interpolation>
 std::optional<BitmapColor<uint8_t>> InterpolatePixel(
     const Bitmap& image, const Eigen::Vector2d& point) {
@@ -39,9 +62,11 @@ std::optional<BitmapColor<uint8_t>> InterpolatePixel(
     return image.InterpolateNearestNeighbor(x, y);
   } else {
     static_assert(interpolation == WarpImageOptions::Interpolation::kBilinear);
-    const std::optional<BitmapColor<float>> color =
-        image.InterpolateBilinear(x, y);
-    return color ? std::make_optional(color->Cast<uint8_t>()) : std::nullopt;
+    if (const std::optional<BitmapColor<float>> color =
+            image.InterpolateBilinear(x, y)) {
+      return color->Cast<uint8_t>();
+    }
+    return InterpolateBilinearOuterBorder(image, x, y);
   }
 }
 
@@ -267,9 +292,10 @@ void WarpImageWithHomography(const Eigen::Matrix3d& H,
 
       const Eigen::Vector2d source_pixel = (H * target_pixel).hnormalized();
 
-      if (const auto color = source_image.InterpolateBilinear(
-              source_pixel.x() - 0.5, source_pixel.y() - 0.5)) {
-        target_image->SetPixel(x, y, color->Cast<uint8_t>());
+      if (const auto color =
+              InterpolatePixel<WarpImageOptions::Interpolation::kBilinear>(
+                  source_image, source_pixel)) {
+        target_image->SetPixel(x, y, *color);
       } else {
         target_image->SetPixel(x, y, BitmapColor<uint8_t>(0));
       }
