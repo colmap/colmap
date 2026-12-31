@@ -4,6 +4,7 @@
 
 #include "colmap/controllers/image_reader.h"
 #include "colmap/controllers/incremental_pipeline.h"
+#include "colmap/controllers/pairing.h"
 #include "colmap/feature/flexglue.h"
 #include "colmap/feature/sift.h"
 #include "colmap/mvs/patch_match_options.h"
@@ -589,6 +590,39 @@ TEST(OptionManager, ImageReaderCameraModeAndLegacyAliases) {
                             "--ImageReader.single_camera",
                             "0"}));
     EXPECT_EQ(options.image_reader->camera_mode, CameraMode::AUTO);
+  }
+}
+
+TEST(OptionManager, VocabTreeQualityTiers) {
+  auto make_sentinel_options = []() {
+    OptionManager options;
+    options.vocab_tree_pairing->max_num_features = 12345;
+    options.vocab_tree_pairing->num_images = 777;
+    return options;
+  };
+  {
+    OptionManager options = make_sentinel_options();
+    options.ModifyForLowQuality();
+    EXPECT_EQ(options.vocab_tree_pairing->max_num_features, 512);
+    EXPECT_EQ(options.vocab_tree_pairing->num_images, 25);
+  }
+  {
+    OptionManager options = make_sentinel_options();
+    options.ModifyForMediumQuality();
+    EXPECT_EQ(options.vocab_tree_pairing->max_num_features, 1024);
+    EXPECT_EQ(options.vocab_tree_pairing->num_images, 50);
+  }
+  {
+    OptionManager options = make_sentinel_options();
+    options.ModifyForHighQuality();
+    EXPECT_EQ(options.vocab_tree_pairing->max_num_features, 2048);
+    EXPECT_EQ(options.vocab_tree_pairing->num_images, 100);
+  }
+  {
+    OptionManager options = make_sentinel_options();
+    options.ModifyForExtremeQuality();
+    EXPECT_EQ(options.vocab_tree_pairing->max_num_features, -1);
+    EXPECT_EQ(options.vocab_tree_pairing->num_images, 100);
   }
 }
 
