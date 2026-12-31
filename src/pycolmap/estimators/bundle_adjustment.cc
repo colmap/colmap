@@ -325,6 +325,17 @@ void BindBundleAdjuster(py::module& m) {
   auto PyCuNLSBundleAdjustmentOptions =
       py::classh<CuNLSBAOpts>(m, "CuNLSBundleAdjustmentOptions")
           .def(py::init<>())
+          .def_readwrite("loss_function_type",
+                         &CuNLSBAOpts::loss_function_type,
+                         "Loss function types: Trivial (non-robust) and "
+                         "robust loss functions.")
+          .def_readwrite("loss_function_scale",
+                         &CuNLSBAOpts::loss_function_scale,
+                         "Scaling factor determines residual at which "
+                         "robustification takes place.")
+          .def_readwrite("loss_function_weight",
+                         &CuNLSBAOpts::loss_function_weight,
+                         "Multiplier applied to the loss function output.")
           .def_readwrite(
               "gpu_index",
               &CuNLSBAOpts::gpu_index,

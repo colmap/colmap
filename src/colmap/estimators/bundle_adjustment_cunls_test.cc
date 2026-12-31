@@ -52,6 +52,15 @@ TEST(CuNLSBundleAdjuster, RejectsUnsupportedOptions) {
   options.pose_prior.use_position = false;
   options.camera_bounds.mode = CameraParamBoundsMode::ON;
   EXPECT_TRUE(options.Check());
+  options.cunls->loss_function_type = CeresLossFunctionType::SOFT_L1;
+  options.cunls->loss_function_scale = 1.0;
+  options.cunls->loss_function_weight = 2.0;
+  EXPECT_TRUE(options.Check());
+  options.cunls->loss_function_scale = 0.0;
+  EXPECT_FALSE(options.Check());
+  options.cunls->loss_function_scale = 1.0;
+  options.cunls->loss_function_weight = 0.0;
+  EXPECT_FALSE(options.Check());
 }
 
 class CuNLSBundleAdjusterTest : public testing::Test {
@@ -118,6 +127,20 @@ TEST_F(CuNLSBundleAdjusterTest, PreservesCeresAccuracyAtConvergence) {
   EXPECT_LE(ReprojectionRMSE(reconstruction), initial_error);
 }
 
+TEST_F(CuNLSBundleAdjusterTest, HandlesBehindCameraInitialObservation) {
+  // Move one outlier 3D point behind the first camera so an initial
+  // observation fails cheirality (common right after registration in local BA).
+  const point3D_t outlier_id = *reconstruction.Point3DIds().begin();
+  const Image& first_img =
+      reconstruction.Image(*reconstruction.RegImageIds().begin());
+  reconstruction.Point3D(outlier_id).xyz =
+      Inverse(first_img.CamFromWorld()) * Eigen::Vector3d(0.0, 0.0, -2.0);
+  options.cunls->loss_function_type = CeresLossFunctionType::SOFT_L1;
+  const auto summary =
+      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+  ASSERT_TRUE(summary->IsSolutionUsable());
+}
+
 TEST_F(CuNLSBundleAdjusterTest, RejectsForeignCamera) {
   const Reconstruction original = reconstruction;
   Camera foreign = reconstruction.Camera(1);
@@ -127,17 +150,6 @@ TEST_F(CuNLSBundleAdjusterTest, RejectsForeignCamera) {
       std::invalid_argument);
   reconstruction.Image(1).SetCameraPtr(&reconstruction.Camera(1));
   EXPECT_EQ(foreign.params, original.Camera(1).params);
-  ExpectUnchanged(original);
-}
-
-TEST_F(CuNLSBundleAdjusterTest, RejectsNegativeDepth) {
-  reconstruction.Point3D(1).xyz =
-      Inverse(reconstruction.Image(1).CamFromWorld()) *
-      Eigen::Vector3d(0, 0, -1);
-  const Reconstruction original = reconstruction;
-  EXPECT_THROW(
-      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve(),
-      std::invalid_argument);
   ExpectUnchanged(original);
 }
 

@@ -61,6 +61,11 @@ BundleAdjustmentOptions RefinementBundleAdjustmentOptions(
     custom_ba_options.ceres->solver_options.max_num_iterations = 50;
     custom_ba_options.ceres->solver_options.max_linear_solver_iterations = 100;
   }
+  if (custom_ba_options.cunls) {
+    custom_ba_options.cunls->loss_function_type =
+        CeresLossFunctionType::TRIVIAL;
+    custom_ba_options.cunls->max_num_iterations = 50;
+  }
   return custom_ba_options;
 }
 
@@ -562,11 +567,6 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
                          const std::function<bool()>& on_progress) {
   THROW_CHECK_NOTNULL(reconstruction_);
   THROW_CHECK_NOTNULL(pose_graph_);
-
-  if (options.bundle_adjustment.backend == BundleAdjustmentBackend::CUNLS) {
-    LOG(ERROR) << "cuNLS is only available for standalone bundle adjustment";
-    return false;
-  }
 
   if (pose_graph_->Empty()) {
     LOG(ERROR) << "Cannot continue with empty pose graph";

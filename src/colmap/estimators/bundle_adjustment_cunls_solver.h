@@ -91,9 +91,20 @@ struct Scene {
   std::vector<ExtraParamPrior> priors;
 };
 
+enum class LossFunctionType : int {
+  kTrivial = 0,
+  kSoftL1 = 1,
+  kCauchy = 2,
+  kHuber = 3,
+  kGemanMcClure = 4,
+};
+
 struct SolveOptions {
   int device = 0;
   int max_iterations = 50;
+  LossFunctionType loss_type = LossFunctionType::kTrivial;
+  double loss_scale = 1.0;
+  double loss_weight = 1.0;
 };
 
 struct SolveResult {

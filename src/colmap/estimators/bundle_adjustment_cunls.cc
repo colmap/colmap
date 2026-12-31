@@ -25,6 +25,12 @@ bool CuNLSBundleAdjustmentOptions::Check() const {
   CHECK_OPTION_GT(gpu_indices.size(), 0);
   CHECK_OPTION_GE(gpu_indices[0], -1);
   CHECK_OPTION_GT(max_num_iterations, 0);
+  CHECK_OPTION(IsValidCeresLossFunction(
+      loss_function_type, loss_function_scale, loss_function_weight));
+  if (loss_function_type != CeresLossFunctionType::TRIVIAL) {
+    CHECK_OPTION(std::isfinite(loss_function_scale) &&
+                 loss_function_scale > 0.0);
+  }
   return true;
 }
 
@@ -32,6 +38,23 @@ bool CuNLSBundleAdjustmentOptions::Check() const {
 namespace {
 
 using Matrix34 = Eigen::Matrix<double, 3, 4, Eigen::RowMajor>;
+
+cunls_solver::LossFunctionType ToCuNLSLossType(
+    const CeresLossFunctionType type) {
+  switch (type) {
+    case CeresLossFunctionType::TRIVIAL:
+      return cunls_solver::LossFunctionType::kTrivial;
+    case CeresLossFunctionType::SOFT_L1:
+      return cunls_solver::LossFunctionType::kSoftL1;
+    case CeresLossFunctionType::CAUCHY:
+      return cunls_solver::LossFunctionType::kCauchy;
+    case CeresLossFunctionType::HUBER:
+      return cunls_solver::LossFunctionType::kHuber;
+    case CeresLossFunctionType::GEMAN_MCCLURE:
+      return cunls_solver::LossFunctionType::kGemanMcClure;
+  }
+  throw std::invalid_argument("Unsupported cuNLS loss function type");
+}
 
 std::optional<cunls_solver::CameraModel> ToCuNLSCameraModel(
     const CameraModelId model_id) {
@@ -106,6 +129,7 @@ struct CandidateState {
   std::vector<Rigid3d> poses;
   std::vector<Eigen::Vector3d> points;
   double cost = std::numeric_limits<double>::infinity();
+  size_t num_invalid = 0;
 };
 
 // Computes a percentile-based bounding span and median center so that a single
@@ -221,7 +245,8 @@ struct Problem {
     return frame.radius * xyz + frame.center;
   }
 
-  CandidateState EvaluateCandidate() const {
+  CandidateState EvaluateCandidate(
+      const ceres::LossFunction* reprojection_loss) const {
     CandidateState state;
     state.poses.reserve(poses.size());
     for (size_t i = 0; i < poses.size(); ++i) {
@@ -271,8 +296,11 @@ struct Problem {
       const std::optional<Eigen::Vector2d> proj =
           CameraModelImgFromCam(model_id, params, cam_xyz);
       if (!proj.has_value()) {
-        // A solution must not gain by moving points behind the camera.
-        return state;
+        // Count invalid (e.g. behind-camera) projections rather than rejecting
+        // the entire solve; Solve() ensures the optimized state never creates
+        // more invalid projections than the initial state.
+        ++state.num_invalid;
+        continue;
       }
       double dx = proj->x() - obs.x;
       const double dy = proj->y() - obs.y;
@@ -280,7 +308,14 @@ struct Problem {
         const double width = params[0];
         dx -= width * std::floor(dx / width + 0.5);
       }
-      cost += dx * dx + dy * dy;
+      const double sq_err = dx * dx + dy * dy;
+      if (reprojection_loss != nullptr) {
+        double rho[3];
+        reprojection_loss->Evaluate(sq_err, rho);
+        cost += rho[0];
+      } else {
+        cost += sq_err;
+      }
     }
     state.cost = 0.5 * cost;
     return state;
@@ -685,7 +720,13 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
                              static_cast<int>(scene.priors.size());
 
     problem.Normalize();
-    const double initial_cost = problem.EvaluateCandidate().cost;
+    const std::unique_ptr<ceres::LossFunction> reprojection_loss =
+        CreateCeresLossFunction(options_.cunls->loss_function_type,
+                                options_.cunls->loss_function_scale,
+                                options_.cunls->loss_function_weight);
+    const CandidateState initial =
+        problem.EvaluateCandidate(reprojection_loss.get());
+    const double initial_cost = initial.cost;
     THROW_CHECK(std::isfinite(initial_cost))
         << "Invalid initial cuNLS projection";
 
@@ -695,8 +736,14 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
     const int device =
         gpu_indices[0] >= 0 ? gpu_indices[0] : FindBestCudaDevice();
 
-    const auto result = cunls_solver::Solve(
-        {device, options_.cunls->max_num_iterations}, problem.scene);
+    cunls_solver::SolveOptions solve_options;
+    solve_options.device = device;
+    solve_options.max_iterations = options_.cunls->max_num_iterations;
+    solve_options.loss_type =
+        ToCuNLSLossType(options_.cunls->loss_function_type);
+    solve_options.loss_scale = options_.cunls->loss_function_scale;
+    solve_options.loss_weight = options_.cunls->loss_function_weight;
+    const auto result = cunls_solver::Solve(solve_options, problem.scene);
     if (options_.check_if_stopped && options_.check_if_stopped()) {
       summary->termination_type = BundleAdjustmentTerminationType::USER_FAILURE;
       return summary;
@@ -707,15 +754,17 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
       return summary;
     }
 
-    const CandidateState candidate = problem.EvaluateCandidate();
+    const CandidateState candidate =
+        problem.EvaluateCandidate(reprojection_loss.get());
     const double final_cost = candidate.cost;
     // At or near a stationary point, rounding to FP32 can make a step slightly
-    // worse in FP64. Never commit a non-improving step, and report FAILURE if
-    // the FP64 objective increased beyond rounding tolerance.
-    const bool improved = final_cost < initial_cost;
+    // worse in FP64. Never commit a non-improving step or one that creates more
+    // behind-camera observations than the initial state.
+    const bool valid_cheirality = candidate.num_invalid <= initial.num_invalid;
+    const bool improved = valid_cheirality && final_cost < initial_cost;
     if (improved) {
       problem.Commit(candidate);
-    } else if (!std::isfinite(final_cost) ||
+    } else if (!valid_cheirality || !std::isfinite(final_cost) ||
                final_cost - initial_cost >
                    std::max(1e-9, 1e-5 * initial_cost)) {
       LOG(ERROR) << "cuNLS failed FP64 cost check: " << initial_cost << " -> "

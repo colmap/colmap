@@ -19,6 +19,12 @@
 #include <cunls/minimizer/constrained/augmented_lagrangian_minimizer.h>
 #include <cunls/minimizer/problem/problem.h>
 #include <cunls/minimizer/unconstrained/levenberg_marquardt_minimizer.h>
+#include <cunls/robustifier/cauchy_loss_function_batch.h>
+#include <cunls/robustifier/huber_loss_function_batch.h>
+#include <cunls/robustifier/loss_function_batch.h>
+#include <cunls/robustifier/scaled_loss_function_batch.h>
+#include <cunls/robustifier/soft_lone_loss_function_batch.h>
+#include <cunls/robustifier/trivial_loss_function_batch.h>
 #include <cunls/state/sized_state_batch.h>
 #include <cunls/state/vector_state_batch.h>
 
@@ -929,6 +935,105 @@ void Append(const std::array<double, N>& input, std::vector<float>& output) {
   }
 }
 
+// Redescending Geman-McClure loss matching COLMAP's GemanMcClureLoss:
+//   rho(s) = (c * s) / (c + s), with c = a^2 and rho'(0) = 1.
+__global__ void GemanMcClureLossKernel(const float* s_in,
+                                       float3* out,
+                                       const int num_losses,
+                                       const float c,
+                                       const float inv_c) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= num_losses) {
+    return;
+  }
+  const float s = s_in[i];
+  if (s > c) {
+    const float t = c / s;
+    const float inv = 1.0f / (1.0f + t);
+    const float u = t * inv;
+    const float rho1 = u * u;
+    out[i] = make_float3(c * inv, rho1, -2.0f * rho1 * (inv / s));
+  } else {
+    const float inv = 1.0f / (1.0f + s * inv_c);
+    const float rho1 = inv * inv;
+    out[i] = make_float3(s * inv, rho1, -2.0f * rho1 * inv * inv_c);
+  }
+}
+
+class GemanMcClureLossFunctionBatch final : public cunls::LossFunctionBatch {
+ public:
+  explicit GemanMcClureLossFunctionBatch(const float scale)
+      : c_(scale * scale), inv_c_(1.0f / c_) {}
+
+  void Evaluate(float* s,
+                float3* out,
+                const int num_losses,
+                cudaStream_t stream) const override {
+    if (num_losses <= 0) {
+      return;
+    }
+    GemanMcClureLossKernel<<<NumBlocks(num_losses), kThreads, 0, stream>>>(
+        s, out, num_losses, c_, inv_c_);
+    CheckCuda(cudaGetLastError());
+  }
+
+ private:
+  const float c_;
+  const float inv_c_;
+};
+
+struct LossStorage {
+  explicit LossStorage(const SolveOptions& options) {
+    const float weight = ToFloat(options.loss_weight);
+    if (weight <= 0.0f) {
+      throw std::invalid_argument("cuNLS loss weight must be positive");
+    }
+    if (options.loss_type == LossFunctionType::kTrivial) {
+      if (weight != 1.0f) {
+        base = std::make_unique<cunls::TrivialLossFunctionBatch>();
+        scaled =
+            std::make_unique<cunls::ScaledLossFunctionBatch>(*base, weight);
+      }
+      return;
+    }
+    const float scale = ToFloat(options.loss_scale);
+    if (!(scale > 0.0f)) {
+      throw std::invalid_argument("cuNLS robust loss scale must be positive");
+    }
+    const float c = scale * scale;
+    if (!(c > 0.0f) || !std::isfinite(c) || !std::isfinite(1.0f / c)) {
+      throw std::invalid_argument("cuNLS robust loss scale outside FP32 range");
+    }
+    switch (options.loss_type) {
+      case LossFunctionType::kSoftL1:
+        base = std::make_unique<cunls::SoftLOneLossFunctionBatch>(c, 1.0f / c);
+        break;
+      case LossFunctionType::kCauchy:
+        base = std::make_unique<cunls::CauchyLossFunctionBatch>(c, 1.0f / c);
+        break;
+      case LossFunctionType::kHuber:
+        base = std::make_unique<cunls::HuberLossFunctionBatch>(scale);
+        break;
+      case LossFunctionType::kGemanMcClure:
+        base = std::make_unique<GemanMcClureLossFunctionBatch>(scale);
+        break;
+      default:
+        throw std::invalid_argument("Unsupported cuNLS loss function type");
+    }
+    if (weight != 1.0f) {
+      scaled = std::make_unique<cunls::ScaledLossFunctionBatch>(*base, weight);
+    }
+  }
+
+  cunls::LossFunctionBatch* Get() const {
+    return scaled ? static_cast<cunls::LossFunctionBatch*>(scaled.get())
+                  : base.get();
+  }
+
+  std::unique_ptr<cunls::LossFunctionBatch> base;
+  std::unique_ptr<cunls::ScaledLossFunctionBatch> scaled;
+};
+
 // cuNLS does not own the device states or constant indices.
 template <typename Batch>
 struct StateStorage {
@@ -1262,6 +1367,7 @@ void SolveWithTangent(const SolveOptions& options,
   problem.AddStateBatch(&camera_states.batch);
   problem.AddStateBatch(&point_states.batch);
 
+  LossStorage reprojection_loss(options);
   std::vector<std::unique_ptr<DeviceModelBucket<Tangent>>> device_buckets;
   device_buckets.reserve(host_buckets.size());
   for (const auto& bucket : host_buckets) {
@@ -1270,6 +1376,7 @@ void SolveWithTangent(const SolveOptions& options,
     auto& dev = *device_buckets.back();
     if (dev.extended) {
       problem.AddFactorBatch(&*dev.ext_batch,
+                             reprojection_loss.Get(),
                              {&pose_states.batch,
                               &camera_states.batch,
                               &point_states.batch,
@@ -1278,6 +1385,7 @@ void SolveWithTangent(const SolveOptions& options,
     } else {
       problem.AddFactorBatch(
           &*dev.batch,
+          reprojection_loss.Get(),
           {&pose_states.batch, &camera_states.batch, &point_states.batch},
           dev.indices.data());
     }

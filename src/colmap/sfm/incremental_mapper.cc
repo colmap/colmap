@@ -4,6 +4,7 @@
 
 #include "colmap/estimators/bundle_adjustment.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
+#include "colmap/estimators/bundle_adjustment_cunls.h"
 #include "colmap/estimators/generalized_pose.h"
 #include "colmap/estimators/pose.h"
 #include "colmap/estimators/triangulation.h"
@@ -1219,6 +1220,10 @@ void IncrementalMapper::IterativeLocalRefinement(
     // Only use robust cost function for first iteration.
     if (custom_ba_options.ceres) {
       custom_ba_options.ceres->loss_function_type =
+          CeresLossFunctionType::TRIVIAL;
+    }
+    if (custom_ba_options.cunls) {
+      custom_ba_options.cunls->loss_function_type =
           CeresLossFunctionType::TRIVIAL;
     }
   }
