@@ -259,5 +259,242 @@ TEST(GlobalMapperOptions, RetriangulationSyncsCameraBoundsWhenEnabled) {
   EXPECT_DOUBLE_EQ(tri_eucm.max_extra_param, 3.0);
 }
 
+TEST(GlobalMapper, EstablishTracksFilteringAndSelection) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const Camera camera = Camera::CreateFromModelId(
+      1, SimplePinholeCameraModel::model_id, 500, 640, 480);
+  const camera_t camera_id = database->WriteCamera(camera);
+
+  Rig rig;
+  rig.AddRefSensor(camera.SensorId());
+  const rig_t rig_id = database->WriteRig(rig);
+
+  // 4 images with 10 keypoints each:
+  //   pt 0: matched across all 4 images (valid 4-view track)
+  //   pt 1: matched across images 0, 1, 2 (valid 3-view track)
+  //   pt 2: matched across images 0, 1, 2 AND linked to pt 3 in image 0 at
+  //         distance 2 px (within threshold 5 px -> valid 3-view, 4-obs track)
+  //   pt 4: matched across images 0, 1, 2 AND linked to pt 5 in image 0 at
+  //         distance 20 px (exceeds threshold 5 px -> discarded)
+  //   pt 6: matched only across images 0, 1 (below min_num_views=3 -> filtered)
+  //   pt 7: matched across images 0, 1, 2 AND linked to pt 8 (dist 4 px) and
+  //         pt 9 (dist 4 px from pt 8, 8 px from pt 7 -> pairwise check
+  //         rejects the 3-obs same-image run at threshold 5 px)
+  std::vector<image_t> image_ids;
+  for (int i = 0; i < 4; ++i) {
+    Image image;
+    image.SetName("img" + std::to_string(i) + ".jpg");
+    image.SetCameraId(camera_id);
+    const image_t image_id = database->WriteImage(image);
+    image_ids.push_back(image_id);
+
+    Frame frame;
+    frame.SetRigId(rig_id);
+    frame.AddDataId(data_t(camera.SensorId(), image_id));
+    database->WriteFrame(frame);
+
+    FeatureKeypoints keypoints(10);
+    keypoints[0] = FeatureKeypoint(10, 10);
+    keypoints[1] = FeatureKeypoint(20, 20);
+    keypoints[2] = FeatureKeypoint(30, 30);
+    keypoints[3] = FeatureKeypoint(32, 30);  // 2 px from pt 2
+    keypoints[4] = FeatureKeypoint(50, 50);
+    keypoints[5] = FeatureKeypoint(70, 50);  // 20 px from pt 4
+    keypoints[6] = FeatureKeypoint(90, 90);
+    keypoints[7] = FeatureKeypoint(100, 10);
+    keypoints[8] = FeatureKeypoint(104, 10);  // 4 px from pt 7
+    keypoints[9] = FeatureKeypoint(108, 10);  // 4 px from pt 8, 8 px from pt 7
+    database->WriteKeypoints(image_id, keypoints);
+  }
+
+  auto write_pair = [&](int a, int b, FeatureMatches matches) {
+    TwoViewGeometry tvg;
+    tvg.config = TwoViewGeometry::CALIBRATED;
+    tvg.inlier_matches = std::move(matches);
+    tvg.cam2_from_cam1 = Rigid3d();
+    database->WriteTwoViewGeometry(image_ids[a], image_ids[b], tvg);
+  };
+
+  write_pair(0,
+             1,
+             {{0, 0},
+              {1, 1},
+              {2, 2},
+              {3, 2},
+              {4, 4},
+              {5, 4},
+              {6, 6},
+              {7, 7},
+              {8, 7},
+              {9, 7}});
+  write_pair(1, 2, {{0, 0}, {1, 1}, {2, 2}, {4, 4}, {7, 7}});
+  write_pair(2, 3, {{0, 0}});
+
+  const auto database_cache = CreateDatabaseCache(*database);
+
+  auto run_establish = [&](const GlobalMapperOptions& options) {
+    auto reconstruction = std::make_shared<Reconstruction>();
+    GlobalMapper mapper(database_cache);
+    mapper.BeginReconstruction(reconstruction);
+    for (const auto& [frame_id, _] : reconstruction->Frames()) {
+      reconstruction->Frame(frame_id).SetRigFromWorld(Rigid3d());
+      reconstruction->RegisterFrame(frame_id);
+    }
+    mapper.EstablishTracks(options);
+    EXPECT_TRUE(reconstruction->IsValid());
+    return reconstruction;
+  };
+
+  auto extract_track_sets = [](const Reconstruction& rec) {
+    std::set<std::set<std::pair<image_t, point2D_t>>> tracks;
+    for (const auto& [point3D_id, p] : rec.Points3D()) {
+      std::set<std::pair<image_t, point2D_t>> elems;
+      for (const auto& el : p.track.Elements()) {
+        elems.emplace(el.image_id, el.point2D_idx);
+        EXPECT_EQ(rec.Image(el.image_id).Point2D(el.point2D_idx).point3D_id,
+                  point3D_id);
+      }
+      tracks.insert(std::move(elems));
+    }
+    return tracks;
+  };
+
+  const std::set<std::pair<image_t, point2D_t>> expected_track0 = {
+      {image_ids[0], 0},
+      {image_ids[1], 0},
+      {image_ids[2], 0},
+      {image_ids[3], 0}};
+  const std::set<std::pair<image_t, point2D_t>> expected_track1 = {
+      {image_ids[0], 1}, {image_ids[1], 1}, {image_ids[2], 1}};
+  const std::set<std::pair<image_t, point2D_t>> expected_track2 = {
+      {image_ids[0], 2},
+      {image_ids[0], 3},
+      {image_ids[1], 2},
+      {image_ids[2], 2}};
+
+  GlobalMapperOptions options;
+  options.track_intra_image_consistency_threshold = 5.0;
+  options.track_min_num_views_per_track = 3;
+  options.track_max_num_views_per_track = 10;
+
+  // Verify exact membership: tracks 0, 1, 2 kept; tracks 4+5, 6, and 7+8+9
+  // rejected.
+  const auto rec_all = run_establish(options);
+  EXPECT_EQ(extract_track_sets(*rec_all),
+            (std::set<std::set<std::pair<image_t, point2D_t>>>{
+                expected_track0, expected_track1, expected_track2}));
+
+  // Respect keep_max_num_tracks: keeps the 2 longest tracks (length 4).
+  GlobalMapperOptions capped = options;
+  capped.keep_max_num_tracks = 2;
+  EXPECT_EQ(extract_track_sets(*run_establish(capped)),
+            (std::set<std::set<std::pair<image_t, point2D_t>>>{
+                expected_track0, expected_track2}));
+
+  // Respect keep_max_num_tracks == 1: keeps exactly one length-4 track.
+  GlobalMapperOptions cap1 = options;
+  cap1.keep_max_num_tracks = 1;
+  const auto rec_cap1 = run_establish(cap1);
+  ASSERT_EQ(rec_cap1->NumPoints3D(), 1);
+  EXPECT_EQ(rec_cap1->Points3D().begin()->second.track.Length(), 4);
+
+  // Respect track_max_num_views_per_track: excludes 4-view track 0.
+  GlobalMapperOptions max3 = options;
+  max3.track_max_num_views_per_track = 3;
+  EXPECT_EQ(extract_track_sets(*run_establish(max3)),
+            (std::set<std::set<std::pair<image_t, point2D_t>>>{
+                expected_track1, expected_track2}));
+
+  // Respect track_required_tracks_per_view == 0: once every image has 1
+  // observation (count > 0), stop early (track 0 covers all 4 images).
+  GlobalMapperOptions quota0 = options;
+  quota0.track_required_tracks_per_view = 0;
+  const auto rec_quota0 = run_establish(quota0);
+  EXPECT_LE(rec_quota0->NumPoints3D(), 2);
+  for (const image_t image_id : image_ids) {
+    EXPECT_GE(rec_quota0->Image(image_id).NumPoints3D(), 1);
+  }
+
+  // Negative option compatibility (matches unsigned size_t cast semantics).
+  GlobalMapperOptions neg_unlimited = options;
+  neg_unlimited.track_max_num_views_per_track = -1;
+  neg_unlimited.track_required_tracks_per_view = -1;
+  neg_unlimited.keep_max_num_tracks = -1;
+  EXPECT_EQ(run_establish(neg_unlimited)->NumPoints3D(), 3);
+
+  GlobalMapperOptions neg_min = options;
+  neg_min.track_min_num_views_per_track = -1;
+  EXPECT_EQ(run_establish(neg_min)->NumPoints3D(), 0);
+}
+
+TEST(GlobalMapper, EstablishTracksEqualLengthTieBreakBalancesCoverage) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const Camera camera = Camera::CreateFromModelId(
+      1, SimplePinholeCameraModel::model_id, 500, 640, 480);
+  const camera_t camera_id = database->WriteCamera(camera);
+
+  Rig rig;
+  rig.AddRefSensor(camera.SensorId());
+  const rig_t rig_id = database->WriteRig(rig);
+
+  // Two disjoint 3-view groups (images 0-2 and images 3-5) with 100 equal-
+  // length 3-view tracks each. With keep_max_num_tracks = 100, hash tie-
+  // breaking should give substantial coverage to both groups rather than
+  // starving images 3-5.
+  constexpr int kNumTracksPerGroup = 100;
+  std::vector<image_t> image_ids;
+  for (int i = 0; i < 6; ++i) {
+    Image image;
+    image.SetName("img" + std::to_string(i) + ".jpg");
+    image.SetCameraId(camera_id);
+    const image_t image_id = database->WriteImage(image);
+    image_ids.push_back(image_id);
+
+    Frame frame;
+    frame.SetRigId(rig_id);
+    frame.AddDataId(data_t(camera.SensorId(), image_id));
+    database->WriteFrame(frame);
+
+    FeatureKeypoints keypoints(kNumTracksPerGroup);
+    for (int k = 0; k < kNumTracksPerGroup; ++k) {
+      keypoints[k] = FeatureKeypoint(static_cast<float>(k), 0.0f);
+    }
+    database->WriteKeypoints(image_id, keypoints);
+  }
+
+  FeatureMatches identity_matches;
+  identity_matches.reserve(kNumTracksPerGroup);
+  for (point2D_t k = 0; k < kNumTracksPerGroup; ++k) {
+    identity_matches.emplace_back(k, k);
+  }
+  auto write_pair = [&](int a, int b) {
+    TwoViewGeometry tvg;
+    tvg.config = TwoViewGeometry::CALIBRATED;
+    tvg.inlier_matches = identity_matches;
+    tvg.cam2_from_cam1 = Rigid3d();
+    database->WriteTwoViewGeometry(image_ids[a], image_ids[b], tvg);
+  };
+  write_pair(0, 1);
+  write_pair(1, 2);
+  write_pair(3, 4);
+  write_pair(4, 5);
+
+  auto reconstruction = std::make_shared<Reconstruction>();
+  GlobalMapper mapper(CreateDatabaseCache(*database));
+  mapper.BeginReconstruction(reconstruction);
+  for (const auto& [frame_id, _] : reconstruction->Frames()) {
+    reconstruction->Frame(frame_id).SetRigFromWorld(Rigid3d());
+    reconstruction->RegisterFrame(frame_id);
+  }
+
+  GlobalMapperOptions options;
+  options.keep_max_num_tracks = kNumTracksPerGroup;
+  mapper.EstablishTracks(options);
+
+  EXPECT_EQ(reconstruction->NumPoints3D(), kNumTracksPerGroup);
+  EXPECT_GT(reconstruction->Image(image_ids[0]).NumPoints3D(), 20);
+  EXPECT_GT(reconstruction->Image(image_ids[3]).NumPoints3D(), 20);
+}
+
 }  // namespace
 }  // namespace colmap

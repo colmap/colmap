@@ -5,7 +5,6 @@
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/rotation_averaging.h"
 #include "colmap/estimators/rotation_averaging_ceres.h"
-#include "colmap/math/union_find.h"
 #include "colmap/scene/projection.h"
 #include "colmap/sfm/incremental_mapper.h"
 #include "colmap/sfm/observation_manager.h"
@@ -15,6 +14,9 @@
 #include "colmap/util/timer.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <tuple>
 
 namespace colmap {
 namespace {
@@ -62,6 +64,281 @@ BundleAdjustmentOptions RefinementBundleAdjustmentOptions(
     custom_ba_options.ceres->solver_options.max_linear_solver_iterations = 100;
   }
   return custom_ba_options;
+}
+
+template <typename IndexT>
+struct RawTracksCSR {
+  std::vector<IndexT> offsets;
+  std::vector<std::pair<uint32_t, point2D_t>> obs;
+};
+
+inline uint64_t MixTrackTieBreakKey(image_t image_id, point2D_t point2D_idx) {
+  uint64_t x = (static_cast<uint64_t>(image_id) << 32) |
+               static_cast<uint64_t>(point2D_idx);
+  x += 0x9e3779b97f4a7c15ULL;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+  return x ^ (x >> 31);
+}
+
+// Groups matched observations into connected components stored in CSR order.
+// Observations are scattered in ascending (image_idx, point2D_idx) order so
+// same-image observations are contiguous within every component.
+template <typename IndexT>
+RawTracksCSR<IndexT> BuildRawTracksCSR(
+    const FlatHashMap<image_t, uint32_t>& image_id_to_idx,
+    const std::vector<const std::vector<Point2D>*>& image_points,
+    const std::vector<int64_t>& image_offsets,
+    const PoseGraph& pose_graph,
+    const CorrespondenceGraph& corr_graph) {
+  const uint32_t num_reg_images = static_cast<uint32_t>(image_points.size());
+  const IndexT total_obs = static_cast<IndexT>(image_offsets.back());
+
+  // Flat negative-size union-find over dense observation indices:
+  //   parent[i] >= 0  -> parent index
+  //   parent[i] == -1 -> unmatched singleton
+  //   parent[i] <= -2 -> root of component of size (-parent[i])
+  std::vector<IndexT> parent(static_cast<size_t>(total_obs), -1);
+  auto find_root = [&parent](IndexT x) {
+    while (parent[x] >= 0) {
+      const IndexT p = parent[x];
+      if (parent[p] >= 0) {
+        parent[x] = parent[p];
+      }
+      x = p;
+    }
+    return x;
+  };
+
+  FeatureMatches matches;
+  for (const auto& [pair_id, edge] : pose_graph.ValidEdges()) {
+    const auto [image_id1, image_id2] = PairIdToImagePair(pair_id);
+    const auto it1 = image_id_to_idx.find(image_id1);
+    const auto it2 = image_id_to_idx.find(image_id2);
+    THROW_CHECK(it1 != image_id_to_idx.end())
+        << "Missing keypoints for image " << image_id1;
+    THROW_CHECK(it2 != image_id_to_idx.end())
+        << "Missing keypoints for image " << image_id2;
+
+    const uint32_t idx1 = it1->second;
+    const uint32_t idx2 = it2->second;
+    const IndexT off1 = static_cast<IndexT>(image_offsets[idx1]);
+    const IndexT off2 = static_cast<IndexT>(image_offsets[idx2]);
+    const size_t num_pts1 = image_points[idx1]->size();
+    const size_t num_pts2 = image_points[idx2]->size();
+
+    corr_graph.ExtractMatchesBetweenImages(image_id1, image_id2, matches);
+    for (const auto& match : matches) {
+      THROW_CHECK_LT(match.point2D_idx1, num_pts1);
+      THROW_CHECK_LT(match.point2D_idx2, num_pts2);
+      IndexT root1 = find_root(off1 + static_cast<IndexT>(match.point2D_idx1));
+      IndexT root2 = find_root(off2 + static_cast<IndexT>(match.point2D_idx2));
+      if (root1 == root2) {
+        continue;
+      }
+      if (parent[root1] > parent[root2]) {
+        std::swap(root1, root2);
+      }
+      parent[root1] += parent[root2];
+      parent[root2] = root1;
+    }
+  }
+
+  // Assign contiguous CSR ranges to every connected component of size >= 2.
+  // Overwrite each root's negative size with -(track_idx + 2) so find_root
+  // still terminates at the root and resolves track_idx in O(1).
+  RawTracksCSR<IndexT> csr;
+  IndexT total_matched_obs = 0;
+  IndexT num_raw_tracks = 0;
+  for (IndexT obs = 0; obs < total_obs; ++obs) {
+    if (parent[obs] < -1) {
+      const IndexT comp_size = -parent[obs];
+      csr.offsets.push_back(total_matched_obs);
+      total_matched_obs += comp_size;
+      parent[obs] = -(num_raw_tracks + 2);
+      ++num_raw_tracks;
+    }
+  }
+  csr.offsets.push_back(total_matched_obs);
+
+  LOG(INFO) << "Established " << num_raw_tracks << " tracks from "
+            << total_matched_obs << " observations";
+
+  if (num_raw_tracks == 0) {
+    return csr;
+  }
+
+  std::vector<IndexT> write_cursor(csr.offsets.begin(), csr.offsets.end() - 1);
+  csr.obs.resize(static_cast<size_t>(total_matched_obs));
+  for (uint32_t img_idx = 0; img_idx < num_reg_images; ++img_idx) {
+    const IndexT base = static_cast<IndexT>(image_offsets[img_idx]);
+    const point2D_t num_pts =
+        static_cast<point2D_t>(image_points[img_idx]->size());
+    for (point2D_t pt_idx = 0; pt_idx < num_pts; ++pt_idx) {
+      const IndexT obs = base + static_cast<IndexT>(pt_idx);
+      if (parent[obs] == -1) {
+        continue;
+      }
+      const IndexT root = find_root(obs);
+      const IndexT track_idx = -(parent[root] + 2);
+      csr.obs[write_cursor[track_idx]++] = {img_idx, pt_idx};
+    }
+  }
+
+  return csr;
+}
+
+template <typename IndexT>
+void EstablishTracksImpl(
+    const GlobalMapperOptions& options,
+    const std::vector<image_t>& reg_image_ids,
+    const FlatHashMap<image_t, uint32_t>& image_id_to_idx,
+    const std::vector<const std::vector<Point2D>*>& image_points,
+    const std::vector<int64_t>& image_offsets,
+    const PoseGraph& pose_graph,
+    const CorrespondenceGraph& corr_graph,
+    Reconstruction& reconstruction) {
+  // Scope union-find and staging buffers inside BuildRawTracksCSR so they are
+  // freed before bucketing and materializing Point3D tracks.
+  const RawTracksCSR<IndexT> csr = BuildRawTracksCSR<IndexT>(
+      image_id_to_idx, image_points, image_offsets, pose_graph, corr_graph);
+  const IndexT num_raw_tracks = static_cast<IndexT>(csr.offsets.size() - 1);
+
+  // Validate intra-image consistency and view-count bounds, then bucket valid
+  // tracks by length for O(M) descending-length traversal without std::sort.
+  const double sq_threshold = options.track_intra_image_consistency_threshold *
+                              options.track_intra_image_consistency_threshold;
+  const size_t min_views =
+      static_cast<size_t>(options.track_min_num_views_per_track);
+  const size_t max_views =
+      static_cast<size_t>(options.track_max_num_views_per_track);
+
+  std::vector<std::vector<IndexT>> length_buckets;
+  size_t num_valid_tracks = 0;
+  size_t discarded_counter = 0;
+
+  for (IndexT track_idx = 0; track_idx < num_raw_tracks; ++track_idx) {
+    const IndexT begin = csr.offsets[track_idx];
+    const IndexT end = csr.offsets[track_idx + 1];
+    IndexT run_start = begin;
+    size_t num_images = 1;
+    bool is_consistent = true;
+
+    for (IndexT k = begin + 1; k < end; ++k) {
+      const uint32_t img_idx = csr.obs[k].first;
+      if (img_idx != csr.obs[run_start].first) {
+        ++num_images;
+        run_start = k;
+        continue;
+      }
+      const auto& points = *image_points[img_idx];
+      const Eigen::Vector2d& xy = points[csr.obs[k].second].xy;
+      for (IndexT j = run_start; j < k; ++j) {
+        if ((points[csr.obs[j].second].xy - xy).squaredNorm() > sq_threshold) {
+          is_consistent = false;
+          ++discarded_counter;
+          break;
+        }
+      }
+      if (!is_consistent) {
+        break;
+      }
+    }
+
+    if (!is_consistent || num_images < min_views || num_images > max_views) {
+      continue;
+    }
+
+    const size_t track_len = static_cast<size_t>(end - begin);
+    if (track_len >= length_buckets.size()) {
+      length_buckets.resize(track_len + 1);
+    }
+    length_buckets[track_len].push_back(track_idx);
+    ++num_valid_tracks;
+  }
+
+  LOG(INFO) << "Kept " << num_valid_tracks << " tracks, discarded "
+            << discarded_counter << " due to inconsistency";
+
+  // Select tracks in order of decreasing length until every view meets its
+  // track quota or the global track budget is reached.
+  const uint32_t num_reg_images = static_cast<uint32_t>(reg_image_ids.size());
+  std::vector<size_t> tracks_per_image(num_reg_images, 0);
+  size_t images_left = num_reg_images;
+  const size_t max_num_tracks =
+      static_cast<size_t>(options.keep_max_num_tracks);
+  const size_t required_tracks_per_view =
+      static_cast<size_t>(options.track_required_tracks_per_view);
+  point3D_t next_point3D_id = 0;
+
+  for (size_t track_len = length_buckets.size();
+       track_len-- > 0 && reconstruction.NumPoints3D() < max_num_tracks &&
+       images_left > 0;) {
+    auto& bucket = length_buckets[track_len];
+    if (bucket.empty()) {
+      continue;
+    }
+
+    // When a budget or per-view quota can cut through an equal-length bucket,
+    // break ties by a deterministic hash of each track's canonical first
+    // observation so selection is uniformly distributed across all views and
+    // independent of union-find representative order.
+    const size_t remaining_budget =
+        max_num_tracks - reconstruction.NumPoints3D();
+    const bool may_cut_bucket =
+        bucket.size() > remaining_budget ||
+        required_tracks_per_view <
+            static_cast<size_t>(std::numeric_limits<int>::max());
+    if (may_cut_bucket && bucket.size() > 1) {
+      std::sort(bucket.begin(), bucket.end(), [&](IndexT a, IndexT b) {
+        const auto [img_a, pt_a] = csr.obs[csr.offsets[a]];
+        const auto [img_b, pt_b] = csr.obs[csr.offsets[b]];
+        const uint64_t hash_a = MixTrackTieBreakKey(reg_image_ids[img_a], pt_a);
+        const uint64_t hash_b = MixTrackTieBreakKey(reg_image_ids[img_b], pt_b);
+        if (hash_a != hash_b) {
+          return hash_a < hash_b;
+        }
+        return std::tie(img_a, pt_a) < std::tie(img_b, pt_b);
+      });
+    }
+
+    for (const IndexT track_idx : bucket) {
+      if (reconstruction.NumPoints3D() >= max_num_tracks || images_left == 0) {
+        break;
+      }
+
+      const IndexT begin = csr.offsets[track_idx];
+      const IndexT end = csr.offsets[track_idx + 1];
+
+      bool should_add = false;
+      for (IndexT k = begin; k < end; ++k) {
+        if (tracks_per_image[csr.obs[k].first] <= required_tracks_per_view) {
+          should_add = true;
+          break;
+        }
+      }
+      if (!should_add) {
+        continue;
+      }
+
+      Point3D point3D;
+      point3D.track.Reserve(track_len);
+      for (IndexT k = begin; k < end; ++k) {
+        const auto [img_idx, pt_idx] = csr.obs[k];
+        auto& count = tracks_per_image[img_idx];
+        if (count == required_tracks_per_view) {
+          --images_left;
+        }
+        ++count;
+        point3D.track.AddElement(reg_image_ids[img_idx], pt_idx);
+      }
+
+      reconstruction.AddPoint3D(next_point3D_id++, std::move(point3D));
+    }
+  }
+
+  LOG(INFO) << "Before filtering: " << num_valid_tracks
+            << ", after filtering: " << reconstruction.NumPoints3D();
 }
 
 }  // namespace
@@ -192,148 +469,46 @@ bool GlobalMapper::RotationAveraging(const RotationEstimatorOptions& options) {
 }
 
 void GlobalMapper::EstablishTracks(const GlobalMapperOptions& options) {
-  using Observation = std::pair<image_t, point2D_t>;
   THROW_CHECK_EQ(reconstruction_->NumPoints3D(), 0);
 
-  // Build keypoints map from registered images.
-  NodeHashMap<image_t, std::vector<Eigen::Vector2d>> image_id_to_keypoints;
-  for (const auto image_id : reconstruction_->RegImageIds()) {
-    const auto& image = reconstruction_->Image(image_id);
-    std::vector<Eigen::Vector2d> points;
-    points.reserve(image.NumPoints2D());
-    for (const auto& point2D : image.Points2D()) {
-      points.push_back(point2D.xy);
-    }
-    image_id_to_keypoints.emplace(image_id, std::move(points));
+  // Build deterministic dense image indexing and observation prefix sums.
+  std::vector<image_t> reg_image_ids = reconstruction_->RegImageIds();
+  std::sort(reg_image_ids.begin(), reg_image_ids.end());
+
+  const uint32_t num_reg_images = static_cast<uint32_t>(reg_image_ids.size());
+  FlatHashMap<image_t, uint32_t> image_id_to_idx;
+  image_id_to_idx.reserve(num_reg_images);
+  std::vector<const std::vector<Point2D>*> image_points;
+  image_points.reserve(num_reg_images);
+  std::vector<int64_t> image_offsets;
+  image_offsets.reserve(num_reg_images + 1);
+  image_offsets.push_back(0);
+
+  for (uint32_t idx = 0; idx < num_reg_images; ++idx) {
+    const image_t image_id = reg_image_ids[idx];
+    image_id_to_idx.emplace(image_id, idx);
+    const auto& points2D = reconstruction_->Image(image_id).Points2D();
+    image_points.push_back(&points2D);
+    image_offsets.push_back(image_offsets.back() +
+                            static_cast<int64_t>(points2D.size()));
   }
 
-  auto corr_graph = database_cache_->CorrespondenceGraph();
-
-  // Union all matching observations.
-  UnionFind<Observation, PairHash> uf;
-  FeatureMatches matches;
-  for (const auto& [pair_id, edge] : pose_graph_->ValidEdges()) {
-    const auto [image_id1, image_id2] = PairIdToImagePair(pair_id);
-    THROW_CHECK(image_id_to_keypoints.count(image_id1))
-        << "Missing keypoints for image " << image_id1;
-    THROW_CHECK(image_id_to_keypoints.count(image_id2))
-        << "Missing keypoints for image " << image_id2;
-    corr_graph->ExtractMatchesBetweenImages(image_id1, image_id2, matches);
-    for (const auto& match : matches) {
-      const Observation obs1(image_id1, match.point2D_idx1);
-      const Observation obs2(image_id2, match.point2D_idx2);
-      if (obs2 < obs1) {
-        uf.Union(obs1, obs2);
-      } else {
-        uf.Union(obs2, obs1);
-      }
-    }
+  const auto corr_graph = database_cache_->CorrespondenceGraph();
+  const auto establish = [&](auto index_tag) {
+    EstablishTracksImpl<decltype(index_tag)>(options,
+                                             reg_image_ids,
+                                             image_id_to_idx,
+                                             image_points,
+                                             image_offsets,
+                                             *pose_graph_,
+                                             *corr_graph,
+                                             *reconstruction_);
+  };
+  if (image_offsets.back() <= std::numeric_limits<int32_t>::max()) {
+    establish(int32_t{});
+  } else {
+    establish(int64_t{});
   }
-
-  // Group observations by their root.
-  uf.Compress();
-  NodeHashMap<Observation, std::vector<Observation>, PairHash> track_map;
-  for (const auto& [obs, root] : uf.Parents()) {
-    track_map[root].push_back(obs);
-  }
-  LOG(INFO) << "Established " << track_map.size() << " tracks from "
-            << uf.Parents().size() << " observations";
-
-  // Validate tracks, check consistency, and collect valid ones with lengths.
-  NodeHashMap<point3D_t, Point3D> candidate_points3D;
-  std::vector<std::pair<size_t, point3D_t>> track_lengths;
-  size_t discarded_counter = 0;
-  point3D_t next_point3D_id = 0;
-
-  for (const auto& [track_id, observations] : track_map) {
-    NodeHashMap<image_t, std::vector<Eigen::Vector2d>> image_id_set;
-    Point3D point3D;
-    bool is_consistent = true;
-
-    for (const auto& [image_id, feature_id] : observations) {
-      const Eigen::Vector2d& xy =
-          image_id_to_keypoints.at(image_id).at(feature_id);
-
-      auto it = image_id_set.find(image_id);
-      if (it != image_id_set.end()) {
-        for (const auto& existing_xy : it->second) {
-          const double sq_threshold =
-              options.track_intra_image_consistency_threshold *
-              options.track_intra_image_consistency_threshold;
-          if ((existing_xy - xy).squaredNorm() > sq_threshold) {
-            is_consistent = false;
-            break;
-          }
-        }
-        if (!is_consistent) {
-          ++discarded_counter;
-          break;
-        }
-        it->second.push_back(xy);
-      } else {
-        image_id_set[image_id].push_back(xy);
-      }
-      point3D.track.AddElement(image_id, feature_id);
-    }
-
-    if (!is_consistent) continue;
-
-    const size_t num_images = image_id_set.size();
-    if (num_images <
-            static_cast<size_t>(options.track_min_num_views_per_track) ||
-        num_images >
-            static_cast<size_t>(options.track_max_num_views_per_track)) {
-      continue;
-    }
-
-    const point3D_t point3D_id = next_point3D_id++;
-    track_lengths.emplace_back(point3D.track.Length(), point3D_id);
-    candidate_points3D.emplace(point3D_id, std::move(point3D));
-  }
-
-  LOG(INFO) << "Kept " << candidate_points3D.size() << " tracks, discarded "
-            << discarded_counter << " due to inconsistency";
-
-  // Sort tracks by length (descending) and select for problem.
-  std::sort(track_lengths.begin(), track_lengths.end(), std::greater<>());
-
-  NodeHashMap<image_t, size_t> tracks_per_image;
-  size_t images_left = image_id_to_keypoints.size();
-  const size_t max_num_tracks =
-      static_cast<size_t>(options.keep_max_num_tracks);
-  for (const auto& [track_length, point3D_id] : track_lengths) {
-    // Stop once the global track budget is exhausted. As tracks are sorted by
-    // decreasing length, this keeps the longest tracks and bounds memory usage.
-    if (reconstruction_->NumPoints3D() >= max_num_tracks) break;
-
-    auto& point3D = candidate_points3D.at(point3D_id);
-
-    // Check if any image in this track still needs more observations.
-    const bool should_add = std::any_of(
-        point3D.track.Elements().begin(),
-        point3D.track.Elements().end(),
-        [&](const auto& obs) {
-          return tracks_per_image[obs.image_id] <=
-                 static_cast<size_t>(options.track_required_tracks_per_view);
-        });
-    if (!should_add) continue;
-
-    // Update image counts.
-    for (const auto& obs : point3D.track.Elements()) {
-      auto& count = tracks_per_image[obs.image_id];
-      if (count == static_cast<size_t>(options.track_required_tracks_per_view))
-        --images_left;
-      ++count;
-    }
-
-    // Add track after updating counts so we can move.
-    reconstruction_->AddPoint3D(point3D_id, std::move(point3D));
-
-    if (images_left == 0) break;
-  }
-
-  LOG(INFO) << "Before filtering: " << candidate_points3D.size()
-            << ", after filtering: " << reconstruction_->NumPoints3D();
 }
 
 bool GlobalMapper::GlobalPositioning(const GlobalPositionerOptions& options,
