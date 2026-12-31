@@ -239,5 +239,146 @@ TEST(CreateFeatureImporterController, Nominal) {
   }
 }
 
+TEST(CreateFeatureExtractorController, MultiThreadedDeterministicAndResume) {
+  const auto test_dir = CreateTestDir();
+  const auto image_path = test_dir / "images";
+  CreateDirIfNotExists(image_path);
+  CreateDirIfNotExists(image_path / "cam_a");
+  CreateDirIfNotExists(image_path / "cam_b");
+
+  // Create images in two folders with different resolutions (larger than
+  // max_image_size = 80 so worker threads also exercise Thumbnail() resizing).
+  auto write_textured = [](const std::filesystem::path& path, int w, int h) {
+    Bitmap bmp(w, h, /*as_rgb=*/true);
+    bmp.Fill(BitmapColor<uint8_t>(20, 30, 40));
+    for (int y = h / 4; y < (3 * h) / 4; ++y) {
+      for (int x = w / 4; x < (3 * w) / 4; ++x) {
+        const uint8_t v = ((x / 8 + y / 8) % 2 == 0) ? 230 : 40;
+        bmp.SetPixel(x, y, BitmapColor<uint8_t>(v, v, v));
+      }
+    }
+    ASSERT_TRUE(bmp.Write(path));
+  };
+
+  for (int i = 0; i < 6; ++i) {
+    write_textured(
+        image_path / "cam_a" / ("a_" + std::to_string(i) + ".png"), 160, 120);
+    write_textured(
+        image_path / "cam_b" / ("b_" + std::to_string(i) + ".png"), 120, 160);
+  }
+  // Include a corrupt file to verify error handling does not disrupt ordering.
+  {
+    std::ofstream bad(image_path / "cam_a" / "a_corrupt.png", std::ios::binary);
+    bad << "not a valid png";
+  }
+
+  auto run_extraction = [&](const std::filesystem::path& db_path,
+                            int num_threads,
+                            const std::vector<std::string>& names = {}) {
+    ImageReaderOptions reader_options;
+    reader_options.image_path = image_path;
+    reader_options.camera_mode = CameraMode::PER_FOLDER;
+    reader_options.image_names = names;
+
+    FeatureExtractionOptions extraction_options;
+    extraction_options.use_gpu = false;
+    extraction_options.num_threads = num_threads;
+    extraction_options.max_image_size = 80;
+
+    auto controller = CreateFeatureExtractorController(
+        db_path, reader_options, extraction_options);
+    ASSERT_NE(controller, nullptr);
+    controller->Start();
+    controller->Wait();
+  };
+
+  const auto db_single_path = test_dir / "single.db";
+  const auto db_multi_path = test_dir / "multi.db";
+  run_extraction(db_single_path, /*num_threads=*/1);
+  run_extraction(db_multi_path, /*num_threads=*/4);
+
+  auto db_single = Database::Open(db_single_path);
+  auto db_multi = Database::Open(db_multi_path);
+  ASSERT_EQ(db_multi->NumCameras(), 2);
+  ASSERT_EQ(db_multi->NumImages(), 12);
+  EXPECT_EQ(db_multi->NumCameras(), db_single->NumCameras());
+  EXPECT_EQ(db_multi->NumImages(), db_single->NumImages());
+
+  // Verify exact full-resolution camera dimensions (not 80x60 thumbnails),
+  // deterministic camera grouping, and rescaled keypoint coordinates.
+  const Camera cam1 = db_multi->ReadCamera(1);
+  const Camera cam2 = db_multi->ReadCamera(2);
+  EXPECT_EQ(cam1.width, 160);
+  EXPECT_EQ(cam1.height, 120);
+  EXPECT_EQ(cam2.width, 120);
+  EXPECT_EQ(cam2.height, 160);
+
+  for (const Camera& cam_ref : db_single->ReadAllCameras()) {
+    const Camera cam_mt = db_multi->ReadCamera(cam_ref.camera_id);
+    EXPECT_EQ(cam_mt.width, cam_ref.width);
+    EXPECT_EQ(cam_mt.height, cam_ref.height);
+    EXPECT_EQ(cam_mt.params, cam_ref.params);
+  }
+  bool saw_rescaled_coord = false;
+  for (const Image& img_ref : db_single->ReadAllImages()) {
+    const auto img_mt_opt = db_multi->ReadImageWithName(img_ref.Name());
+    ASSERT_TRUE(img_mt_opt.has_value());
+    EXPECT_EQ(img_mt_opt->CameraId(), img_ref.CameraId());
+    const auto kps_ref = db_single->ReadKeypoints(img_ref.ImageId());
+    const auto kps_mt = db_multi->ReadKeypoints(img_mt_opt->ImageId());
+    EXPECT_EQ(kps_mt.size(), kps_ref.size());
+    EXPECT_GT(kps_mt.size(), 0);
+    for (const auto& kp : kps_mt) {
+      if (kp.x > 80.0f || kp.y > 80.0f) {
+        saw_rescaled_coord = true;
+      }
+    }
+  }
+  EXPECT_TRUE(saw_rescaled_coord);
+
+  // Resume test in PER_RESOLUTION mode (exercises kMetadataOnly path): extract
+  // a subset, tag one image's keypoints with a sentinel, then run over all
+  // images (plus a duplicate image name) with 4 threads.
+  const auto db_resume_path = test_dir / "resume.db";
+  auto run_per_res = [&](int num_threads,
+                         const std::vector<std::string>& names) {
+    ImageReaderOptions reader_options;
+    reader_options.image_path = image_path;
+    reader_options.camera_mode = CameraMode::PER_RESOLUTION;
+    reader_options.image_names = names;
+
+    FeatureExtractionOptions extraction_options;
+    extraction_options.use_gpu = false;
+    extraction_options.num_threads = num_threads;
+    extraction_options.max_image_size = 80;
+
+    auto controller = CreateFeatureExtractorController(
+        db_resume_path, reader_options, extraction_options);
+    ASSERT_NE(controller, nullptr);
+    controller->Start();
+    controller->Wait();
+  };
+
+  run_per_res(2, {"cam_a/a_0.png", "cam_a/a_0.png", "cam_b/b_0.png"});
+  {
+    auto db_resume = Database::Open(db_resume_path);
+    ASSERT_EQ(db_resume->NumImages(), 2);
+    ASSERT_EQ(db_resume->NumCameras(), 2);
+    const Image img0 = db_resume->ReadImageWithName("cam_a/a_0.png").value();
+    db_resume->UpdateKeypoints(img0.ImageId(), {FeatureKeypoint(12.5f, 34.5f)});
+  }
+  run_per_res(4, {});
+  {
+    auto db_resume = Database::Open(db_resume_path);
+    EXPECT_EQ(db_resume->NumImages(), 12);
+    EXPECT_EQ(db_resume->NumCameras(), 2);
+    const Image img0 = db_resume->ReadImageWithName("cam_a/a_0.png").value();
+    const auto kps0 = db_resume->ReadKeypoints(img0.ImageId());
+    ASSERT_EQ(kps0.size(), 1);
+    EXPECT_FLOAT_EQ(kps0[0].x, 12.5f);
+    EXPECT_FLOAT_EQ(kps0[0].y, 34.5f);
+  }
+}
+
 }  // namespace
 }  // namespace colmap

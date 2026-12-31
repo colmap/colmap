@@ -8,6 +8,7 @@
 #include "colmap/util/hash_containers.h"
 
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -113,7 +114,46 @@ class ImageReader {
     CAMERA_PARAM_ERROR
   };
 
+  enum class DecodeMode {
+    kSkip,
+    kMetadataOnly,
+    kFull,
+  };
+
+  struct DecodedImage {
+    std::string image_name;
+    DecodeMode mode = DecodeMode::kFull;
+    int max_image_size = -1;
+    bool bitmap_ok = false;
+    bool mask_ok = true;
+    std::string mask_error;
+    int orig_width = 0;
+    int orig_height = 0;
+    Bitmap::ExifCameraInfo exif_camera_info;
+    std::optional<double> exif_focal_length;
+    std::optional<double> exif_latitude;
+    std::optional<double> exif_longitude;
+    std::optional<double> exif_altitude;
+    std::optional<int> exif_orientation;
+    std::unique_ptr<Bitmap> bitmap;
+    std::unique_ptr<Bitmap> mask;
+  };
+
   ImageReader(const ImageReaderOptions& options, Database* database);
+
+  // Thread-safe helper that decodes an image (and optional per-image mask)
+  // without touching the database. When `max_image_size > 0`, full-resolution
+  // dimensions and EXIF metadata are captured before downscaling the bitmap via
+  // Bitmap::Thumbnail(max_image_size).
+  static DecodedImage DecodeImage(const ImageReaderOptions& options,
+                                  const std::string& image_name,
+                                  DecodeMode mode = DecodeMode::kFull,
+                                  int max_image_size = -1,
+                                  bool read_mask = true);
+
+  // Decides what decoding work is needed for `image_name` based on current
+  // database contents and camera grouping mode.
+  DecodeMode PlanDecode(const std::string& image_name) const;
 
   Status Next(Rig* rig,
               Camera* camera,
@@ -121,6 +161,22 @@ class ImageReader {
               PosePrior* pose_prior,
               Bitmap* bitmap,
               Bitmap* mask);
+
+  // Advances the reader using a pre-decoded image produced by DecodeImage().
+  // Must be called in the exact order of ImageNames(). All output pointers
+  // except `mask` must be non-null; if `mask` is non-null and `mask_path` is
+  // configured, `decoded` must have been produced with `read_mask = true`.
+  Status NextFromDecoded(DecodedImage decoded,
+                         Rig* rig,
+                         Camera* camera,
+                         Image* image,
+                         PosePrior* pose_prior,
+                         Bitmap* bitmap,
+                         Bitmap* mask);
+
+  const ImageReaderOptions& Options() const;
+  const std::vector<std::string>& ImageNames() const;
+
   size_t NextIndex() const;
   size_t NumImages() const;
 
@@ -128,9 +184,16 @@ class ImageReader {
 
  private:
   bool HasExistingCamera() const;
+  bool NeedsBitmapForGroupKey() const;
   std::optional<internal::CameraGroupKey> ComputeCameraGroupKey(
-      const std::string& image_folder, const Bitmap* bitmap) const;
-  Camera CreateCameraFromBitmap(const Bitmap& bitmap) const;
+      const std::string& image_folder,
+      int width,
+      int height,
+      const Bitmap::ExifCameraInfo* exif_camera_info) const;
+  Camera CreateCameraFromMetadata(
+      int width,
+      int height,
+      const std::optional<double>& exif_focal_length) const;
 
   // Image reader options.
   ImageReaderOptions options_;
