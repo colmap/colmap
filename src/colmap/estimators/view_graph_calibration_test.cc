@@ -499,5 +499,143 @@ TEST(CalibrateViewGraph, RejectedAndUnconnectedCamerasRemainGuess) {
                                             CameraSource::VIEW_GRAPH));
 }
 
+TEST(CalibrateViewGraph, SharedCameraFocalSweepInitialization) {
+  for (const double prior_scale : {0.35, 2.8}) {
+    SCOPED_TRACE(prior_scale);
+    auto database = Database::Open(kInMemorySqliteDatabasePath);
+
+    SyntheticDatasetOptions options = CalibrationDatasetOptions();
+    options.num_rigs = 1;
+    options.num_cameras_per_rig = 2;
+    options.num_frames_per_rig = 8;
+    Reconstruction reconstruction;
+    SynthesizeDataset(options, &reconstruction, database.get());
+
+    for (Camera camera : database->ReadAllCameras()) {
+      camera.SetFocalLength(camera.MeanFocalLength() * prior_scale);
+      camera.source = CameraSource::GUESS;
+      database->UpdateCamera(camera);
+    }
+
+    // With 0 Ceres iterations, verify the closed-form sweep itself seeds the
+    // non-reference shared camera near the ground-truth focal length (1280).
+    ViewGraphCalibrationOptions init_only_options;
+    init_only_options.reestimate_relative_pose = false;
+    init_only_options.solver_options.max_num_iterations = 0;
+    ASSERT_TRUE(CalibrateViewGraph(init_only_options, database.get()));
+    for (const auto& [camera_id, gt_camera] : reconstruction.Cameras()) {
+      const Camera camera = database->ReadCamera(camera_id);
+      EXPECT_EQ(camera.source, CameraSource::VIEW_GRAPH);
+      EXPECT_NEAR(camera.MeanFocalLength(), gt_camera.MeanFocalLength(), 40.0);
+    }
+
+    // Full optimization converges to within 1 px of ground truth.
+    ViewGraphCalibrationOptions calib_options;
+    calib_options.reestimate_relative_pose = false;
+    EXPECT_TRUE(CalibrateViewGraph(calib_options, database.get()));
+    ExpectCalibratedFocalLengths(reconstruction, *database);
+  }
+}
+
+TEST(CalibrateViewGraph, SharedCameraConditionedHistogramFallback) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+
+  // Single uncalibrated shared camera with 16 images.
+  const double kTrueFocal = 1280.0;
+  const double kPriorFocal = 640.0;
+  const Eigen::Vector2d kPP(512.0, 384.0);
+  Camera camera = Camera::CreateFromModelId(
+      1, SimplePinholeCameraModel::model_id, kPriorFocal, 1024, 768);
+  camera.source = CameraSource::GUESS;
+  const camera_t camera_id = database->WriteCamera(camera);
+
+  Rig rig;
+  rig.AddRefSensor(camera.SensorId());
+  database->WriteRig(rig);
+
+  std::vector<image_t> image_ids;
+  for (int i = 0; i < 16; ++i) {
+    Image image;
+    image.SetName("img_" + std::to_string(i) + ".jpg");
+    image.SetCameraId(camera_id);
+    image_ids.push_back(database->WriteImage(image));
+  }
+
+  Eigen::Matrix3d K_true = Eigen::Matrix3d::Identity();
+  K_true(0, 0) = kTrueFocal;
+  K_true(1, 1) = kTrueFocal;
+  K_true(0, 2) = kPP(0);
+  K_true(1, 2) = kPP(1);
+  const Eigen::Matrix3d K_true_inv = K_true.inverse();
+
+  auto write_f_pair = [&](int a, int b, const Eigen::Matrix3d& F, int inliers) {
+    TwoViewGeometry tvg;
+    tvg.config = TwoViewGeometry::UNCALIBRATED;
+    tvg.F = F;
+    tvg.inlier_matches.resize(inliers);
+    database->WriteTwoViewGeometry(image_ids[a], image_ids[b], tvg);
+  };
+
+  // 15 high-inlier pure-translation pairs along X: E(r) = [[0,0,0],[0,0,-r],
+  // [0,r,0]] has s1 == s2 for every focal ratio r, so the median curve is
+  // completely flat (median_rise == 0) and forces the conditioned histogram.
+  const Eigen::Matrix3d E_flat = CrossProductMatrix(Eigen::Vector3d(1, 0, 0));
+  const Eigen::Matrix3d F_flat = K_true_inv.transpose() * E_flat * K_true_inv;
+  int pair_count = 0;
+  for (int i = 0; i < 6 && pair_count < 15; ++i) {
+    for (int j = i + 1; j < 6 && pair_count < 15; ++j) {
+      write_f_pair(i, j, F_flat, /*inliers=*/300);
+      ++pair_count;
+    }
+  }
+
+  // 6 well-conditioned rotated pairs whose essential manifold residual has a
+  // sharp interior minimum at kTrueFocal (ratio 2.0 relative to kPriorFocal).
+  for (int i = 0; i < 6; ++i) {
+    const Eigen::Matrix3d R =
+        Eigen::AngleAxisd(0.4 + 0.05 * i,
+                          Eigen::Vector3d(0.3, 1.0, 0.2 * (i - 2)).normalized())
+            .toRotationMatrix();
+    const Eigen::Vector3d t =
+        Eigen::Vector3d(1.0, 0.3 * (i - 2), 0.7).normalized();
+    const Eigen::Matrix3d E_sharp = CrossProductMatrix(t) * R;
+    const Eigen::Matrix3d F_sharp =
+        K_true_inv.transpose() * E_sharp * K_true_inv;
+    write_f_pair(6 + i, 12 + (i % 4), F_sharp, /*inliers=*/120);
+  }
+
+  // Also inject 1 high-weight sharp outlier preferring ratio 0.5 (focal 320);
+  // unweighted cluster support must reject it in favor of the 6 consistent
+  // pairs at kTrueFocal.
+  {
+    Eigen::Matrix3d K_bad = K_true;
+    K_bad(0, 0) = 320.0;
+    K_bad(1, 1) = 320.0;
+    const Eigen::Matrix3d K_bad_inv = K_bad.inverse();
+    const Eigen::Matrix3d R =
+        Eigen::AngleAxisd(0.9, Eigen::Vector3d(0, 1, 0)).toRotationMatrix();
+    const Eigen::Matrix3d E_bad =
+        CrossProductMatrix(Eigen::Vector3d(0, 0, 1)) * R;
+    write_f_pair(12, 13, K_bad_inv.transpose() * E_bad * K_bad_inv, 400);
+  }
+
+  // With 0 Ceres iterations, the conditioned histogram alone must seed near
+  // kTrueFocal = 1280 (far from the prior 640 and outlier 320).
+  ViewGraphCalibrationOptions init_only_options;
+  init_only_options.reestimate_relative_pose = false;
+  init_only_options.solver_options.max_num_iterations = 0;
+  ASSERT_TRUE(CalibrateViewGraph(init_only_options, database.get()));
+  const Camera seeded = database->ReadCamera(camera_id);
+  EXPECT_EQ(seeded.source, CameraSource::VIEW_GRAPH);
+  EXPECT_NEAR(seeded.MeanFocalLength(), kTrueFocal, 40.0);
+
+  // Degenerate narrow ratio bounds must not trigger UB or fail calibration.
+  ViewGraphCalibrationOptions narrow_options;
+  narrow_options.reestimate_relative_pose = false;
+  narrow_options.min_focal_length_ratio = 1.0;
+  narrow_options.max_focal_length_ratio = 1.0 + 1e-10;
+  EXPECT_TRUE(CalibrateViewGraph(narrow_options, database.get()));
+}
+
 }  // namespace
 }  // namespace colmap

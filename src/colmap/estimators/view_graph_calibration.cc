@@ -17,7 +17,9 @@
 #include <iterator>
 #include <limits>
 #include <mutex>
+#include <numeric>
 #include <optional>
+#include <tuple>
 
 namespace colmap {
 namespace {
@@ -247,14 +249,359 @@ std::optional<std::pair<double, double>> SquaredFocalLengthsFromFundamental(
   return std::make_pair(x1, x2);
 }
 
+// Precomputed polynomial invariants of A = K_prior^T * F * K_prior (normalized
+// to unit Frobenius norm) for evaluating 1 - sigma_2(E(r)) / sigma_1(E(r))
+// across candidate focal ratios r = f / f_prior without calling SVD.
+// For E(r) = D * A * D with D = diag(r, r, 1) and x = r^2:
+//   ||E||_F^2      = a * x^2 + b * x + c
+//   ||cof(E)||_F^2 = x^2 * (ca + cb * x + cc * x^2)
+//   det(E)         = x^2 * det(A)
+// For rank-2 E, ||E||_F^2 = s1^2 + s2^2 and ||cof(E)||_F^2 = (s1 * s2)^2,
+// yielding s2 / s1 = 2 * sqrt(q) / (1 + sqrt(1 - 4 * q)) where
+// q = ||cof(E)||_F^2 / ||E||_F^4.
+struct SameCameraFundamentalInvariants {
+  Eigen::Matrix3d A = Eigen::Matrix3d::Zero();
+  double a = 0;
+  double b = 0;
+  double c = 0;
+  double ca = 0;
+  double cb = 0;
+  double cc = 0;
+  double det = 0;
+  size_t num_inliers = 0;
+  image_pair_t pair_id = kInvalidImagePairId;
+};
+
+// Builds an isotropic calibration matrix matching the scalar focal-length
+// parameterization used by Ceres in CalibrateFocalLengths.
+Eigen::Matrix3d IsotropicCalibrationMatrix(const Camera& camera) {
+  const double focal = camera.MeanFocalLength();
+  const Eigen::Vector2d pp = camera.PrincipalPoint();
+  Eigen::Matrix3d K = Eigen::Matrix3d::Identity();
+  K(0, 0) = focal;
+  K(1, 1) = focal;
+  K(0, 2) = pp(0);
+  K(1, 2) = pp(1);
+  return K;
+}
+
+std::optional<SameCameraFundamentalInvariants>
+ComputeSameCameraFundamentalInvariants(const Eigen::Matrix3d& F,
+                                       const Eigen::Matrix3d& K_prior,
+                                       size_t num_inliers,
+                                       image_pair_t pair_id) {
+  Eigen::Matrix3d A = K_prior.transpose() * F * K_prior;
+  const double norm = A.norm();
+  if (!std::isfinite(norm) || norm < 1e-30) {
+    return std::nullopt;
+  }
+  A /= norm;
+
+  const auto block_sums = [](const Eigen::Matrix3d& M) {
+    const double top_left = M.topLeftCorner<2, 2>().squaredNorm();
+    const double border = M.topRightCorner<2, 1>().squaredNorm() +
+                          M.bottomLeftCorner<1, 2>().squaredNorm();
+    const double corner = M(2, 2) * M(2, 2);
+    return std::tuple<double, double, double>(top_left, border, corner);
+  };
+
+  Eigen::Matrix3d cof;
+  cof.row(0) = A.row(1).cross(A.row(2));
+  cof.row(1) = A.row(2).cross(A.row(0));
+  cof.row(2) = A.row(0).cross(A.row(1));
+
+  const double det = A.row(0).dot(cof.row(0));
+  const double cof_sq_norm = cof.squaredNorm();
+  // Reject significantly full-rank (corrupted) matrices in O(1) before the
+  // sweep: 3 * det(A)^2 / ||cof(A)||_F^2 upper-bounds s3^2 when ||A||_F = 1.
+  if (!std::isfinite(det) || !std::isfinite(cof_sq_norm) ||
+      cof_sq_norm <= 1e-30 || 3.0 * det * det > 1e-12 * cof_sq_norm) {
+    return std::nullopt;
+  }
+
+  SameCameraFundamentalInvariants inv;
+  inv.A = A;
+  std::tie(inv.a, inv.b, inv.c) = block_sums(A);
+  std::tie(inv.ca, inv.cb, inv.cc) = block_sums(cof);
+  inv.det = det;
+  inv.num_inliers = num_inliers;
+  inv.pair_id = pair_id;
+  return inv;
+}
+
+double EvaluateEssentialManifoldRatioResidual(
+    const SameCameraFundamentalInvariants& inv, double ratio_sq) {
+  const double x = ratio_sq;
+  const double norm2 = (inv.a * x + inv.b) * x + inv.c;
+  const double cof2 = ((inv.cc * x + inv.cb) * x + inv.ca) * x * x;
+  const double q = (norm2 > 0.0) ? (cof2 / (norm2 * norm2)) : -1.0;
+  const double gap = 1.0 - 4.0 * q;
+  const double det_e = inv.det * x * x;
+  const bool degenerate = !std::isfinite(q) || norm2 <= 0.0 || q < 1e-14 ||
+                          gap < -1e-10 ||
+                          3.0 * det_e * det_e > 1e-18 * norm2 * cof2;
+  double sv_ratio = 0.0;
+  if (!degenerate) {
+    sv_ratio = 2.0 * std::sqrt(q) / (1.0 + std::sqrt(std::max(0.0, gap)));
+  } else {
+    const double r = std::sqrt(x);
+    const Eigen::Vector3d d(r, r, 1.0);
+    const Eigen::Matrix3d E = d.asDiagonal() * inv.A * d.asDiagonal();
+    const Eigen::JacobiSVD<Eigen::Matrix3d> svd(E);
+    const Eigen::Vector3d sv = svd.singularValues();
+    sv_ratio = (sv(0) > 0.0 && std::isfinite(sv(0)) && std::isfinite(sv(1)))
+                   ? sv(1) / sv(0)
+                   : 0.0;
+  }
+  return 1.0 - (std::isfinite(sv_ratio) ? std::clamp(sv_ratio, 0.0, 1.0) : 0.0);
+}
+
+double CurveRiseAtIndex(const std::vector<double>& curve, int index, int step) {
+  const int n = static_cast<int>(curve.size());
+  return std::min(curve[std::max(0, index - step)],
+                  curve[std::min(n - 1, index + step)]) -
+         curve[index];
+}
+
+// Conditioned-pair histogram fallback used when the top-inlier median curve is
+// flat or poorly conditioned (e.g., dominated by near-parallel views). Votes
+// only with pairs exhibiting a sharp interior minimum, and requires both
+// sufficient weighted cluster mass and unweighted pair support around the mode.
+std::optional<double> EstimateConditionedFocalRatioFromHistogram(
+    const std::vector<SameCameraFundamentalInvariants>& pairs,
+    const std::vector<double>& ratios,
+    const std::vector<double>& ratios_sq,
+    int step) {
+  constexpr double kMaxPairError = 0.04;
+  constexpr double kMinPairRise = 0.015;
+  constexpr int kMinInformativePairs = 5;
+  constexpr int kMinClusterSupport = 3;
+  constexpr double kMinClusterFraction = 0.25;
+
+  const int num_grid = static_cast<int>(ratios.size());
+  std::vector<double> votes(num_grid, 0.0);
+  std::vector<int> vote_counts(num_grid, 0);
+  std::vector<double> pair_residuals(num_grid);
+  int num_informative = 0;
+
+  for (const auto& inv : pairs) {
+    int pair_best_k = 0;
+    double pair_best_err = std::numeric_limits<double>::infinity();
+    for (int k = 0; k < num_grid; ++k) {
+      const double err =
+          EvaluateEssentialManifoldRatioResidual(inv, ratios_sq[k]);
+      pair_residuals[k] = err;
+      if (err < pair_best_err) {
+        pair_best_err = err;
+        pair_best_k = k;
+      }
+    }
+    if (pair_best_k == 0 || pair_best_k == num_grid - 1) {
+      continue;
+    }
+    const double pair_rise =
+        CurveRiseAtIndex(pair_residuals, pair_best_k, step);
+    if (pair_best_err < kMaxPairError && pair_rise > kMinPairRise) {
+      const double weight =
+          (std::min(pair_rise, 0.1) / (kMinPairRise + pair_best_err)) *
+          std::sqrt(std::min<double>(inv.num_inliers, 300.0) / 300.0);
+      votes[pair_best_k] += weight;
+      ++vote_counts[pair_best_k];
+      ++num_informative;
+    }
+  }
+
+  if (num_informative < kMinInformativePairs) {
+    return std::nullopt;
+  }
+
+  const double total_vote_weight =
+      std::accumulate(votes.begin(), votes.end(), 0.0);
+  if (!(total_vote_weight > 0.0)) {
+    return std::nullopt;
+  }
+
+  constexpr double kKernel[5] = {1.0, 2.0, 3.0, 2.0, 1.0};
+  int mode = 0;
+  double best_mass = -1.0;
+  for (int k = 0; k < num_grid; ++k) {
+    double mass = 0.0;
+    for (int d = -2; d <= 2; ++d) {
+      const int idx = k + d;
+      if (idx >= 0 && idx < num_grid) {
+        mass += kKernel[d + 2] * votes[idx];
+      }
+    }
+    if (mass > best_mass) {
+      best_mass = mass;
+      mode = k;
+    }
+  }
+
+  double cluster_weight = 0.0;
+  int cluster_support = 0;
+  for (int k = std::max(0, mode - 3); k <= std::min(num_grid - 1, mode + 3);
+       ++k) {
+    cluster_weight += votes[k];
+    cluster_support += vote_counts[k];
+  }
+  if (cluster_support >= kMinClusterSupport &&
+      cluster_weight / total_vote_weight >= kMinClusterFraction) {
+    return ratios[mode];
+  }
+  return std::nullopt;
+}
+
+// Estimates the focal length ratio (f_est / f_prior) for a single uncalibrated
+// camera from its same-camera fundamental matrices using a closed-form
+// log-spaced sweep of 1 - sigma_2(E) / sigma_1(E). Selects only the top-inlier
+// pairs before computing invariants to bound memory and runtime.
+std::optional<double> EstimateSameCameraFocalRatioSweep(
+    const ViewGraphCalibrationOptions& options,
+    const Camera& camera,
+    const std::vector<FocalLengthCalibInput>& all_inputs,
+    std::vector<size_t>& pair_indices) {
+  constexpr size_t kMinSweepPairs = 3;
+  constexpr size_t kMaxMedianPairs = 500;
+  constexpr size_t kMaxConditionedPairs = 4096;
+  constexpr double kMinMedianRise = 0.002;
+  constexpr double kMaxMedianError = 0.15;
+
+  const double prior_focal = camera.MeanFocalLength();
+  if (pair_indices.size() < kMinSweepPairs || !(prior_focal > 0.0) ||
+      !std::isfinite(prior_focal) ||
+      !std::isfinite(options.min_focal_length_ratio) ||
+      !std::isfinite(options.max_focal_length_ratio)) {
+    return std::nullopt;
+  }
+
+  // Clamp ratio bounds to numerically representable positive focal lengths.
+  const double min_ratio =
+      std::max(options.min_focal_length_ratio, kMinFocalLength / prior_focal);
+  const double max_ratio =
+      std::min(options.max_focal_length_ratio, kMaxFocalLength / prior_focal);
+  if (!(min_ratio > 0.0) || !(max_ratio > min_ratio)) {
+    return std::nullopt;
+  }
+
+  const double log_min = std::log(min_ratio);
+  const double log_max = std::log(max_ratio);
+  const double log_span = log_max - log_min;
+  if (!std::isfinite(log_span) || log_span <= 1e-9) {
+    return std::nullopt;
+  }
+
+  // Build a log-spaced grid with ~2.5% spacing, clamped in floating point
+  // before casting to int to avoid overflow on extreme ratio bounds.
+  const double raw_grid = std::round(log_span / std::log(1.025)) + 1.0;
+  const int num_grid = static_cast<int>(std::clamp(raw_grid, 31.0, 193.0));
+  const double delta_log = log_span / (num_grid - 1);
+  // Window of ~22% focal change for curvature/conditioning checks.
+  const double raw_step = std::round(std::log(1.22) / delta_log);
+  const int step = static_cast<int>(std::clamp(
+      raw_step, 1.0, static_cast<double>(std::max(1, num_grid / 4))));
+
+  std::vector<double> ratios(num_grid);
+  std::vector<double> ratios_sq(num_grid);
+  for (int k = 0; k < num_grid; ++k) {
+    ratios[k] = std::exp(log_min + k * delta_log);
+    ratios_sq[k] = ratios[k] * ratios[k];
+  }
+
+  const auto by_inliers_desc = [&](size_t lhs, size_t rhs) {
+    const auto& a = all_inputs[lhs];
+    const auto& b = all_inputs[rhs];
+    if (a.num_inliers != b.num_inliers) {
+      return a.num_inliers > b.num_inliers;
+    }
+    return a.pair_id < b.pair_id;
+  };
+
+  const Eigen::Matrix3d K_prior = IsotropicCalibrationMatrix(camera);
+  const size_t num_median_candidates =
+      std::min(pair_indices.size(), kMaxMedianPairs);
+  if (num_median_candidates < pair_indices.size()) {
+    std::nth_element(pair_indices.begin(),
+                     pair_indices.begin() + num_median_candidates,
+                     pair_indices.end(),
+                     by_inliers_desc);
+  }
+
+  std::vector<SameCameraFundamentalInvariants> selected_pairs;
+  selected_pairs.reserve(num_median_candidates);
+  for (size_t i = 0; i < num_median_candidates; ++i) {
+    const auto& input = all_inputs[pair_indices[i]];
+    auto inv = ComputeSameCameraFundamentalInvariants(
+        input.F, K_prior, input.num_inliers, input.pair_id);
+    if (inv.has_value()) {
+      selected_pairs.push_back(std::move(*inv));
+    }
+  }
+
+  // 1. Evaluate median residual across the highest-inlier rank-2 pairs.
+  if (selected_pairs.size() >= kMinSweepPairs) {
+    std::vector<double> median_costs(num_grid);
+    std::vector<double> scratch(selected_pairs.size());
+    for (int k = 0; k < num_grid; ++k) {
+      const double x = ratios_sq[k];
+      for (size_t i = 0; i < selected_pairs.size(); ++i) {
+        scratch[i] =
+            EvaluateEssentialManifoldRatioResidual(selected_pairs[i], x);
+      }
+      median_costs[k] = Median(scratch);
+    }
+
+    const int best_k = static_cast<int>(
+        std::min_element(median_costs.begin(), median_costs.end()) -
+        median_costs.begin());
+    const double median_rise = CurveRiseAtIndex(median_costs, best_k, step);
+    if (best_k > 0 && best_k < num_grid - 1 &&
+        median_costs[best_k] < kMaxMedianError &&
+        median_rise >= kMinMedianRise) {
+      return ratios[best_k];
+    }
+  }
+
+  // 2. Median curve was weak, noisy, or pinned at the grid boundary. Expand
+  // up to kMaxConditionedPairs highest-inlier pairs and run conditioned voting.
+  const size_t num_cond_candidates =
+      std::min(pair_indices.size(), kMaxConditionedPairs);
+  if (num_cond_candidates > num_median_candidates) {
+    if (num_cond_candidates < pair_indices.size()) {
+      std::nth_element(pair_indices.begin() + num_median_candidates,
+                       pair_indices.begin() + num_cond_candidates,
+                       pair_indices.end(),
+                       by_inliers_desc);
+    }
+    selected_pairs.reserve(num_cond_candidates);
+    for (size_t i = num_median_candidates; i < num_cond_candidates; ++i) {
+      const auto& input = all_inputs[pair_indices[i]];
+      auto inv = ComputeSameCameraFundamentalInvariants(
+          input.F, K_prior, input.num_inliers, input.pair_id);
+      if (inv.has_value()) {
+        selected_pairs.push_back(std::move(*inv));
+      }
+    }
+  }
+
+  // Sort deterministically by pair_id so floating-point vote accumulation does
+  // not depend on nth_element partitioning or input permutation.
+  std::sort(selected_pairs.begin(),
+            selected_pairs.end(),
+            [](const SameCameraFundamentalInvariants& a,
+               const SameCameraFundamentalInvariants& b) {
+              return a.pair_id < b.pair_id;
+            });
+
+  return EstimateConditionedFocalRatioFromHistogram(
+      selected_pairs, ratios, ratios_sq, step);
+}
+
 // Initializes the focal lengths of the cameras in the given image pairs.
-// Cameras without prior focal length are initialized from a consensus of the
-// closed-form two-view estimates of their image pairs. Each pair votes with its
-// estimate if it is within the plausible range relative to the prior. A camera
-// with at least three votes of small spread is initialized to their median.
-// Otherwise, it falls back to its prior focal length scaled by the median ratio
-// of estimated to prior focal lengths over all votes. Cameras with prior focal
-// length keep it.
+// Uncalibrated cameras with enough same-camera pairs are first seeded via a
+// closed-form essential-manifold focal sweep; remaining cameras fall back to
+// Bougnoux two-view consensus and a per-camera scene fallback ratio. Cameras
+// with prior focal length keep it.
 FlatHashMap<camera_t, double> InitializeFocalLengths(
     const ViewGraphCalibrationOptions& options,
     const std::vector<FocalLengthCalibInput>& inputs,
@@ -262,16 +609,47 @@ FlatHashMap<camera_t, double> InitializeFocalLengths(
   constexpr size_t kMinNumVotes = 3;
   constexpr double kMaxVoteSpread = 1.2;
 
-  // 1. Collect per-camera votes as ratios (f_est / f_prior) from each pair.
+  // 1. Index same-camera pairs per uncalibrated camera without copying F
+  // matrices, then seed each camera via the closed-form focal sweep.
+  FlatHashMap<camera_t, std::vector<size_t>> same_camera_indices;
+  for (size_t i = 0; i < inputs.size(); ++i) {
+    const auto& input = inputs[i];
+    if (input.camera_id1 == input.camera_id2 &&
+        !cameras.at(input.camera_id1).HasPriorFocalLength()) {
+      same_camera_indices[input.camera_id1].push_back(i);
+    }
+  }
+
+  FlatHashMap<camera_t, double> camera_ratios;
+  size_t num_sweep_cameras = 0;
+  for (auto& [camera_id, pair_indices] : same_camera_indices) {
+    const std::optional<double> ratio = EstimateSameCameraFocalRatioSweep(
+        options, cameras.at(camera_id), inputs, pair_indices);
+    if (ratio.has_value()) {
+      camera_ratios[camera_id] = *ratio;
+      ++num_sweep_cameras;
+    }
+  }
+
+  // 2. Collect per-camera Bougnoux votes only for pairs with at least one
+  // remaining uninitialized camera.
   FlatHashMap<camera_t, std::vector<double>> votes;
   for (const auto& input : inputs) {
     const Camera& camera1 = cameras.at(input.camera_id1);
     const Camera& camera2 = cameras.at(input.camera_id2);
-    // Pre-calibrating F with the prior K1, K2 shifts both principal points to
-    // the origin and scales coordinates by the prior focal lengths, so
+    const bool need1 = !camera1.HasPriorFocalLength() &&
+                       !camera_ratios.count(input.camera_id1);
+    const bool need2 = !camera2.HasPriorFocalLength() &&
+                       !camera_ratios.count(input.camera_id2);
+    if (!need1 && !need2) {
+      continue;
+    }
+
+    // Pre-calibrating F with isotropic prior K1, K2 shifts both principal
+    // points to the origin and scales coordinates by MeanFocalLength(), so
     // Bougnoux's closed-form solver directly returns (f_est / f_prior)^2.
-    const Eigen::Matrix3d K1 = camera1.CalibrationMatrix();
-    const Eigen::Matrix3d K2 = camera2.CalibrationMatrix();
+    const Eigen::Matrix3d K1 = IsotropicCalibrationMatrix(camera1);
+    const Eigen::Matrix3d K2 = IsotropicCalibrationMatrix(camera2);
     Eigen::Matrix3d normalized_F = K2.transpose() * input.F * K1;
     const double norm = normalized_F.norm();
     if (!std::isfinite(norm) || norm < 1e-30) {
@@ -294,15 +672,38 @@ FlatHashMap<camera_t, double> InitializeFocalLengths(
         ratio2 > options.max_focal_length_ratio) {
       continue;
     }
-    votes[input.camera_id1].push_back(ratio1);
-    votes[input.camera_id2].push_back(ratio2);
+    if (need1) {
+      votes[input.camera_id1].push_back(ratio1);
+    }
+    if (need2) {
+      votes[input.camera_id2].push_back(ratio2);
+    }
   }
 
-  // 2. Compute a scene-wide fallback ratio from all uncalibrated cameras'
-  // votes (excluding cameras with known priors, whose ratios are ~1).
+  // 3. Resolve per-camera Bougnoux consensus for cameras not seeded by the
+  // sweep, and compute a scene-wide fallback ratio with one vote per reliably
+  // estimated camera (falling back to raw votes only if no camera reached
+  // consensus).
+  size_t num_consensus_cameras = 0;
+  for (auto& [camera_id, camera_votes] : votes) {
+    if (camera_votes.size() < kMinNumVotes) {
+      continue;
+    }
+    const double p25 = Percentile(camera_votes, 25);
+    const double p75 = Percentile(camera_votes, 75);
+    if (p75 < kMaxVoteSpread * std::max(p25, 1e-12)) {
+      camera_ratios[camera_id] = Median(camera_votes);
+      ++num_consensus_cameras;
+    }
+  }
+
   std::vector<double> scene_ratios;
-  for (const auto& [camera_id, camera_votes] : votes) {
-    if (!cameras.at(camera_id).HasPriorFocalLength()) {
+  scene_ratios.reserve(camera_ratios.size());
+  for (const auto& [camera_id, ratio] : camera_ratios) {
+    scene_ratios.push_back(ratio);
+  }
+  if (scene_ratios.empty()) {
+    for (const auto& [camera_id, camera_votes] : votes) {
       scene_ratios.insert(
           scene_ratios.end(), camera_votes.begin(), camera_votes.end());
     }
@@ -310,11 +711,8 @@ FlatHashMap<camera_t, double> InitializeFocalLengths(
   const double scene_ratio =
       scene_ratios.empty() ? 1.0 : Median(std::move(scene_ratios));
 
-  // 3. Initialize each camera appearing in inputs: keep known priors, use the
-  // per-camera median when enough votes agree within kMaxVoteSpread, and fall
-  // back to the prior scaled by scene_ratio otherwise.
+  // 4. Finalize initial focal lengths for every camera appearing in inputs.
   FlatHashMap<camera_t, double> focal_lengths;
-  size_t num_consensus_cameras = 0;
   size_t num_fallback_cameras = 0;
   for (const auto& input : inputs) {
     for (const camera_t camera_id : {input.camera_id1, input.camera_id2}) {
@@ -326,29 +724,19 @@ FlatHashMap<camera_t, double> InitializeFocalLengths(
         focal_lengths[camera_id] = camera.MeanFocalLength();
         continue;
       }
-      double ratio = scene_ratio;
-      bool has_consensus = false;
-      const auto votes_it = votes.find(camera_id);
-      if (votes_it != votes.end() && votes_it->second.size() >= kMinNumVotes) {
-        std::vector<double>& camera_votes = votes_it->second;
-        const double p25 = Percentile(camera_votes, 25);
-        const double p75 = Percentile(camera_votes, 75);
-        if (p75 < kMaxVoteSpread * std::max(p25, 1e-12)) {
-          ratio = Median(camera_votes);
-          has_consensus = true;
-        }
-      }
-      if (has_consensus) {
-        ++num_consensus_cameras;
-      } else {
+      const auto it = camera_ratios.find(camera_id);
+      const double ratio =
+          (it != camera_ratios.end()) ? it->second : scene_ratio;
+      if (it == camera_ratios.end()) {
         ++num_fallback_cameras;
       }
       focal_lengths[camera_id] = ratio * camera.MeanFocalLength();
     }
   }
 
-  LOG(INFO) << "Initialized focal lengths of " << num_consensus_cameras
-            << " cameras from consensus and " << num_fallback_cameras
+  LOG(INFO) << "Initialized focal lengths of " << num_sweep_cameras
+            << " cameras from focal sweep, " << num_consensus_cameras
+            << " cameras from Bougnoux consensus, and " << num_fallback_cameras
             << " cameras from scaled priors (scene ratio: " << scene_ratio
             << ")";
 
