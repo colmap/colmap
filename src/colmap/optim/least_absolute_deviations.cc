@@ -89,6 +89,7 @@ struct SupernodalCholmodLLTLinearSolver
 template <typename DenseType>
 bool SolveLADImpl(const LeastAbsoluteDeviationSolver::Options& options,
                   const Eigen::SparseMatrix<double>& A,
+                  const Eigen::SparseMatrix<double>& At,
                   LeastAbsoluteDeviationLinearSolverImpl& linear_solver,
                   const DenseType& b,
                   DenseType* x) {
@@ -117,7 +118,7 @@ bool SolveLADImpl(const LeastAbsoluteDeviationSolver::Options& options,
       options.absolute_tolerance;
 
   for (int i = 0; i < options.max_num_iterations; ++i) {
-    rhs.noalias() = A.transpose() * (b + z - u);
+    rhs.noalias() = At * (b + z - u);
     if (!linear_solver.Solve(rhs, x)) {
       return false;
     }
@@ -132,13 +133,13 @@ bool SolveLADImpl(const LeastAbsoluteDeviationSolver::Options& options,
     u.noalias() += Ax_hat - z - b;
 
     const double r_norm = (Ax - z - b).norm();
-    const double s_norm = (-options.rho * (A.transpose() * (z - z_old))).norm();
+    const double s_norm = (-options.rho * (At * (z - z_old))).norm();
     const double eps_pri =
         eps_pri_threshold + options.relative_tolerance *
                                 std::max(b_norm, std::max(Ax.norm(), z.norm()));
     const double eps_dual =
         eps_dual_threshold +
-        options.relative_tolerance * (options.rho * (A.transpose() * u)).norm();
+        options.relative_tolerance * (options.rho * (At * u)).norm();
 
     if (r_norm < eps_pri && s_norm < eps_dual) {
       break;
@@ -172,6 +173,7 @@ LeastAbsoluteDeviationSolver::LeastAbsoluteDeviationSolver(
     const Options& options, const Eigen::SparseMatrix<double>& A)
     : options_(options),
       A_(A),
+      At_(A.transpose()),
       linear_solver_(CreateLinearSolver(options_, A)) {
   THROW_CHECK_GE(options_.ridge_regularization, 0);
   THROW_CHECK_GT(options_.rho, 0);
@@ -196,7 +198,7 @@ bool LeastAbsoluteDeviationSolver::Solve(const Eigen::VectorXd& b,
   if (!valid_) {
     return false;
   }
-  return SolveLADImpl(options_, A_, *linear_solver_, b, x);
+  return SolveLADImpl(options_, A_, At_, *linear_solver_, b, x);
 }
 
 bool LeastAbsoluteDeviationSolver::Solve(const Eigen::MatrixXd& b,
@@ -204,7 +206,7 @@ bool LeastAbsoluteDeviationSolver::Solve(const Eigen::MatrixXd& b,
   if (!valid_) {
     return false;
   }
-  return SolveLADImpl(options_, A_, *linear_solver_, b, x);
+  return SolveLADImpl(options_, A_, At_, *linear_solver_, b, x);
 }
 
 }  // namespace colmap

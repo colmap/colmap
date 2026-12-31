@@ -67,6 +67,7 @@ struct LeastAbsoluteDeviationSolver {
  private:
   const Options& options_;
   const Eigen::SparseMatrix<double>& A_;
+  const Eigen::SparseMatrix<double> At_;
   const std::shared_ptr<LeastAbsoluteDeviationLinearSolverImpl> linear_solver_;
   bool valid_ = false;
 };
