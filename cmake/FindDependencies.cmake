@@ -444,6 +444,13 @@ else()
     set(CUDA_ENABLED OFF)
 endif()
 
+if(CUNLS_ENABLED)
+    if(NOT CUDA_ENABLED OR CUDAToolkit_VERSION VERSION_LESS 12.6)
+        message(FATAL_ERROR "CUNLS_ENABLED requires CUDA_ENABLED=ON and CUDA 12.6 or newer")
+    endif()
+    find_package(cunls CONFIG REQUIRED)
+endif()
+
 if(ONNX_ENABLED)
     if(FETCH_ONNX)
         include(FetchContent)

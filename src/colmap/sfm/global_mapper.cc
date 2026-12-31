@@ -563,6 +563,11 @@ bool GlobalMapper::Solve(const GlobalMapperOptions& options,
   THROW_CHECK_NOTNULL(reconstruction_);
   THROW_CHECK_NOTNULL(pose_graph_);
 
+  if (options.bundle_adjustment.backend == BundleAdjustmentBackend::CUNLS) {
+    LOG(ERROR) << "cuNLS is only available for standalone bundle adjustment";
+    return false;
+  }
+
   if (pose_graph_->Empty()) {
     LOG(ERROR) << "Cannot continue with empty pose graph";
     return false;

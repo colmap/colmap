@@ -166,6 +166,10 @@ int RunAutomaticReconstructor(int argc, char** argv) {
   StringToUpper(&ba_backend);
   reconstruction_options.ba_backend =
       BundleAdjustmentBackendFromString(ba_backend);
+  if (reconstruction_options.ba_backend == BundleAdjustmentBackend::CUNLS) {
+    LOG(ERROR) << "cuNLS is only available for standalone bundle adjustment";
+    return EXIT_FAILURE;
+  }
 
   auto reconstruction_manager = std::make_shared<ReconstructionManager>();
 
@@ -223,7 +227,12 @@ int RunBundleAdjuster(int argc, char** argv) {
   reconstruction->Read(input_path);
 
   BundleAdjustmentController ba_controller(options, reconstruction);
-  ba_controller.Run();
+  try {
+    ba_controller.Run();
+  } catch (const std::exception& e) {
+    LOG(ERROR) << "Bundle adjustment failed: " << e.what();
+    return EXIT_FAILURE;
+  }
 
   reconstruction->Write(output_path);
 

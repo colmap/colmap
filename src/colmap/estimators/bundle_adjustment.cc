@@ -4,6 +4,7 @@
 
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
+#include "colmap/estimators/bundle_adjustment_cunls.h"
 #include "colmap/sensor/models.h"
 #include "colmap/util/hash_containers.h"
 
@@ -243,7 +244,11 @@ const BundleAdjustmentConfig& BundleAdjuster::Config() const { return config_; }
 
 BundleAdjustmentBackendOptions::BundleAdjustmentBackendOptions()
     : ceres(std::make_shared<CeresBundleAdjustmentOptions>()),
-      caspar(std::make_shared<CasparBundleAdjustmentOptions>()) {}
+      caspar(std::make_shared<CasparBundleAdjustmentOptions>()) {
+#ifdef COLMAP_CUNLS_ENABLED
+  cunls = std::make_shared<CuNLSBundleAdjustmentOptions>();
+#endif
+}
 
 BundleAdjustmentBackendOptions::BundleAdjustmentBackendOptions(
     const BundleAdjustmentBackendOptions& other) {
@@ -252,6 +257,9 @@ BundleAdjustmentBackendOptions::BundleAdjustmentBackendOptions(
   }
   if (other.caspar) {
     caspar = std::make_shared<CasparBundleAdjustmentOptions>(*other.caspar);
+  }
+  if (other.cunls) {
+    cunls = std::make_shared<CuNLSBundleAdjustmentOptions>(*other.cunls);
   }
 }
 
@@ -270,6 +278,9 @@ BundleAdjustmentBackendOptions& BundleAdjustmentBackendOptions::operator=(
   } else {
     caspar.reset();
   }
+  cunls = other.cunls
+              ? std::make_shared<CuNLSBundleAdjustmentOptions>(*other.cunls)
+              : nullptr;
   return *this;
 }
 
@@ -310,6 +321,14 @@ bool BundleAdjustmentOptions::Check() const {
   CHECK_OPTION(pose_prior.Check());
   CHECK_OPTION(camera_prior.Check());
   CHECK_OPTION(camera_bounds.Check());
+  if (backend == BundleAdjustmentBackend::CUNLS) {
+    CHECK_OPTION(cunls != nullptr);
+    CHECK_OPTION(cunls->gpu_index >= 0);
+    CHECK_OPTION(cunls->max_num_iterations > 0);
+    CHECK_OPTION(!pose_prior.use_position);
+    CHECK_OPTION(camera_bounds.mode != CameraParamBoundsMode::ON);
+    return true;
+  }
   CHECK_OPTION(!pose_prior.use_position ||
                backend != BundleAdjustmentBackend::CASPAR);
   CHECK_OPTION(camera_bounds.mode != CameraParamBoundsMode::ON ||
@@ -328,6 +347,13 @@ std::unique_ptr<BundleAdjuster> CreateDefaultBundleAdjuster(
           options, config, reconstruction, priors);
     case BundleAdjustmentBackend::CASPAR:
       return CreateDefaultCasparBundleAdjuster(options, config, reconstruction);
+    case BundleAdjustmentBackend::CUNLS:
+#ifdef COLMAP_CUNLS_ENABLED
+      return CreateDefaultCuNLSBundleAdjuster(options, config, reconstruction);
+#else
+      LOG(FATAL_THROW) << "cuNLS BA requires a build with -DCUNLS_ENABLED=ON";
+      return nullptr;
+#endif
   }
   LOG(FATAL_THROW) << "Unknown bundle adjustment backend: "
                    << static_cast<int>(options.backend);

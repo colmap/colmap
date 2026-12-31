@@ -329,6 +329,8 @@ bool IncrementalPipelineOptions::Check() const {
   CHECK_OPTION_GE(snapshot_frames_freq, 0);
   CHECK_OPTION_GE(num_threads, -1);
   CHECK_OPTION_GE(random_seed, -1);
+  CHECK_OPTION(ba_local_backend != BundleAdjustmentBackend::CUNLS);
+  CHECK_OPTION(ba_global_backend != BundleAdjustmentBackend::CUNLS);
 #ifndef CASPAR_ENABLED
   CHECK_OPTION(ba_local_backend != BundleAdjustmentBackend::CASPAR);
   CHECK_OPTION(ba_global_backend != BundleAdjustmentBackend::CASPAR);

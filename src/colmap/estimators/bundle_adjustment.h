@@ -28,7 +28,8 @@ MAKE_ENUM_CLASS_OVERLOAD_STREAM(BundleAdjustmentTerminationType,
                                 USER_FAILURE);
 
 // Backend for bundle adjustment solver.
-MAKE_ENUM_CLASS_OVERLOAD_STREAM(BundleAdjustmentBackend, 0, CERES, CASPAR);
+MAKE_ENUM_CLASS_OVERLOAD_STREAM(
+    BundleAdjustmentBackend, 0, CERES, CASPAR, CUNLS);
 MAKE_ENUM_CLASS_OVERLOAD_STREAM(CameraParamBoundsMode, 0, OFF, ON, AUTO);
 
 // Returns whether camera parameter bounds should be applied for the given
@@ -129,6 +130,7 @@ class BundleAdjustmentConfig {
 };
 
 struct CasparBundleAdjustmentOptions;
+struct CuNLSBundleAdjustmentOptions;
 
 struct BundleAdjustmentBackendOptions {
   // Ceres-specific options (only used when backend == CERES).
@@ -137,6 +139,9 @@ struct BundleAdjustmentBackendOptions {
   // Caspar-specific options (only used when backend == CASPAR).
   // Type defined in bundle_adjustment_caspar.h.
   std::shared_ptr<CasparBundleAdjustmentOptions> caspar;
+
+  // Available only in builds with cuNLS support.
+  std::shared_ptr<CuNLSBundleAdjustmentOptions> cunls;
 
   BundleAdjustmentBackendOptions();
   BundleAdjustmentBackendOptions(const BundleAdjustmentBackendOptions& other);

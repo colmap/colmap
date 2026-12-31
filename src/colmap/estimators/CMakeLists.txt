@@ -50,6 +50,21 @@ if(CASPAR_ENABLED)
     target_link_libraries(colmap_estimators PUBLIC caspar_lib_core)
 endif()
 
+if(CUNLS_ENABLED)
+    # Match the SDK's default stream semantics and preserve precise math for BA.
+    string(REPLACE "--default-stream per-thread" "" CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS}")
+    string(REPLACE "--use_fast_math" "" CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS}")
+    target_sources(colmap_estimators PRIVATE
+        bundle_adjustment_cunls.h bundle_adjustment_cunls.cc
+        bundle_adjustment_cunls_solver.h bundle_adjustment_cunls_solver.cu)
+    target_compile_definitions(colmap_estimators PRIVATE COLMAP_CUNLS_ENABLED)
+    target_link_libraries(colmap_estimators PRIVATE cunls::cunls)
+    if(IS_MSVC)
+        target_compile_options(colmap_estimators PRIVATE
+            $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>)
+    endif()
+endif()
+
 if(CUDA_ENABLED)
     target_link_libraries(colmap_estimators PUBLIC colmap_util_cuda)
 endif()
@@ -73,6 +88,13 @@ if(CASPAR_ENABLED)
     COLMAP_ADD_TEST(
         NAME bundle_adjustment_caspar_test
         SRCS bundle_adjustment_caspar_test.cc
+        LINK_LIBS colmap_estimators
+    )
+endif()
+if(CUNLS_ENABLED)
+    COLMAP_ADD_TEST(
+        NAME bundle_adjustment_cunls_test
+        SRCS bundle_adjustment_cunls_test.cc
         LINK_LIBS colmap_estimators
     )
 endif()

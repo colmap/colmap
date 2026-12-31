@@ -42,6 +42,8 @@ set(OPENMP_ENABLED @OPENMP_ENABLED@)
 
 set(CUDA_ENABLED @CUDA_ENABLED@)
 
+set(CUNLS_ENABLED @CUNLS_ENABLED@)
+
 set(HIP_ENABLED @HIP_ENABLED@)
 if(HIP_ENABLED)
     # Record the ROCm installation the library was built against, so that a
