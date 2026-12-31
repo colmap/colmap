@@ -181,7 +181,7 @@ TEST(AutomaticReconstructionTests, VocabTreeTieredCrossover) {
   // all C(N, 2) pairs while vocab-tree matching strictly prunes below C(N, 2).
   auto write_seed_db = [&](const std::filesystem::path& db_path,
                            const int num_images,
-                           const bool omit_last_descriptor = false) {
+                           const int num_images_with_descriptors) {
     auto db = Database::Open(db_path);
     const Camera cam = Camera::CreateFromModelId(
         1, SimplePinholeCameraModel::model_id, 1000, 1000, 1000);
@@ -210,7 +210,7 @@ TEST(AutomaticReconstructionTests, VocabTreeTieredCrossover) {
         desc.data(f, f * 16 + 1) = 100;
       }
       db->WriteKeypoints(img_id, kps);
-      if (!omit_last_descriptor || i + 1 < num_images) {
+      if (i < num_images_with_descriptors) {
         db->WriteDescriptors(img_id, desc);
       }
     }
@@ -220,12 +220,16 @@ TEST(AutomaticReconstructionTests, VocabTreeTieredCrossover) {
                           const int num_images,
                           AutomaticReconstructionController::Quality quality,
                           const std::vector<std::string>& image_names = {},
-                          const bool omit_last_descriptor = false,
+                          const int num_images_with_descriptors = -1,
                           const bool use_explicit_tree = true) -> size_t {
     const auto ws = test_dir / name;
     CreateDirIfNotExists(ws);
     const auto db_path = ws / "database.db";
-    write_seed_db(db_path, num_images, omit_last_descriptor);
+    write_seed_db(db_path,
+                  num_images,
+                  num_images_with_descriptors < 0
+                      ? num_images
+                      : num_images_with_descriptors);
 
     AutomaticReconstructionController::Options options;
     options.workspace_path = ws;
@@ -278,17 +282,27 @@ TEST(AutomaticReconstructionTests, VocabTreeTieredCrossover) {
                    {"img_0.jpg", "img_1.jpg"});
   EXPECT_EQ(low_51_subset, low_51);
 
-  // When reusing precomputed features with an implicit default vocab tree and
-  // any image is missing descriptors, fall back cleanly to exhaustive matching
-  // instead of throwing in VisualIndex indexing.
-  const size_t low_51_missing_desc =
-      run_matching("ws_low_51_missing_desc",
+  // Missing descriptors on one image must be skipped cleanly by
+  // VocabTreePairGenerator instead of throwing UNDEFINED.
+  const size_t low_51_missing_one =
+      run_matching("ws_low_51_missing_one",
                    51,
                    AutomaticReconstructionController::Quality::LOW,
                    {},
-                   /*omit_last_descriptor=*/true,
+                   /*num_images_with_descriptors=*/50);
+  EXPECT_GT(low_51_missing_one, 0u);
+  EXPECT_LT(low_51_missing_one, 51u * 50u / 2u);
+
+  // Descriptorless databases (e.g., keypoint-only FlexGlue) fall back cleanly
+  // to exhaustive matching without touching the default vocab tree.
+  const size_t low_51_no_desc =
+      run_matching("ws_low_51_no_desc",
+                   51,
+                   AutomaticReconstructionController::Quality::LOW,
+                   {},
+                   /*num_images_with_descriptors=*/0,
                    /*use_explicit_tree=*/false);
-  EXPECT_EQ(low_51_missing_desc, 51u * 50u / 2u);
+  EXPECT_EQ(low_51_no_desc, 51u * 50u / 2u);
 }
 
 }  // namespace

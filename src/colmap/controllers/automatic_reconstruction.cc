@@ -128,16 +128,17 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.delaunay_meshing->num_threads = options_.num_threads;
 #endif
 
-  // Use the given vocabulary tree or otherwise the default one for the
-  // feature type, which is empty if downloads are disabled.
-  const std::filesystem::path& vocab_tree_path =
-      options_.vocab_tree_path.empty()
-          ? GetVocabTreeUriForFeatureType(
-                option_manager_.feature_extraction->type)
-          : options_.vocab_tree_path;
-  option_manager_.vocab_tree_pairing->vocab_tree_path = vocab_tree_path;
-  option_manager_.sequential_pairing->vocab_tree_path = vocab_tree_path;
-  option_manager_.sequential_pairing->loop_detection = !vocab_tree_path.empty();
+  // Use the given vocabulary tree, or let VocabTreePairGenerator auto-resolve
+  // the default tree from the stored descriptors when downloads are enabled.
+  const bool has_vocab_tree =
+      !options_.vocab_tree_path.empty() ||
+      !GetVocabTreeUriForFeatureType(option_manager_.feature_extraction->type)
+           .empty();
+  option_manager_.vocab_tree_pairing->vocab_tree_path =
+      options_.vocab_tree_path;
+  option_manager_.sequential_pairing->vocab_tree_path =
+      options_.vocab_tree_path;
+  option_manager_.sequential_pairing->loop_detection = has_vocab_tree;
 
   // Apply mapper-appropriate two-view geometry defaults.
   // Global uses stricter thresholds; Incremental/Hierarchical use standard.
@@ -254,7 +255,9 @@ void AutomaticReconstructionController::Setup() {
                                        *option_manager_.two_view_geometry,
                                        *option_manager_.database_path);
 
-    if (!option_manager_.vocab_tree_pairing->vocab_tree_path.empty()) {
+    if (!option_manager_.vocab_tree_pairing->vocab_tree_path.empty() ||
+        !GetVocabTreeUriForFeatureType(option_manager_.feature_extraction->type)
+             .empty()) {
       vocab_tree_matcher_ =
           CreateVocabTreeFeatureMatcher(*option_manager_.vocab_tree_pairing,
                                         *option_manager_.feature_matching,
@@ -348,58 +351,14 @@ void AutomaticReconstructionController::RunFeatureMatching() {
     // Use vocabulary-tree retrieval once the database image count exceeds 2 * k
     // (both exhaustive and vocab-tree matchers operate on all database images;
     // below 2 * k, symmetrized top-k retrieval keeps nearly all N*(N-1)/2 pairs
-    // while paying vocab-tree load/indexing overhead).
+    // while paying vocab-tree load/indexing overhead). Fall back to exhaustive
+    // matching when no descriptors are stored (e.g., keypoint-only FlexGlue).
     const size_t max_num_exhaustive_images =
         2 * static_cast<size_t>(option_manager_.vocab_tree_pairing->num_images);
     if (vocab_tree_matcher_ == nullptr ||
-        num_images <= max_num_exhaustive_images) {
+        num_images <= max_num_exhaustive_images ||
+        database->NumDescriptors() == 0) {
       matcher = exhaustive_matcher_.get();
-    } else if (options_.vocab_tree_path.empty() && !options_.extraction) {
-      // When reusing precomputed features without an explicit vocab tree (e.g.,
-      // FlexGlue with keypoint-only, partially populated, or non-LoMa
-      // databases), verify every indexed image has valid descriptors of a
-      // single consistent type before choosing automatic retrieval.
-      bool all_have_valid_descriptors = (database->NumDescriptors() > 0);
-      FeatureExtractorType stored_type = FeatureExtractorType::UNDEFINED;
-      if (all_have_valid_descriptors) {
-        for (const Image& image : database->ReadAllImages()) {
-          if (!database->ExistsDescriptors(image.ImageId())) {
-            all_have_valid_descriptors = false;
-            break;
-          }
-          const FeatureDescriptors desc =
-              database->ReadDescriptors(image.ImageId());
-          if (desc.type == FeatureExtractorType::UNDEFINED ||
-              (stored_type != FeatureExtractorType::UNDEFINED &&
-               desc.type != stored_type)) {
-            all_have_valid_descriptors = false;
-            break;
-          }
-          stored_type = desc.type;
-        }
-      }
-      if (!all_have_valid_descriptors ||
-          stored_type == FeatureExtractorType::UNDEFINED) {
-        matcher = exhaustive_matcher_.get();
-      } else if (stored_type != option_manager_.feature_extraction->type) {
-        const std::filesystem::path resolved_tree =
-            GetVocabTreeUriForFeatureType(stored_type);
-        if (resolved_tree.empty()) {
-          matcher = exhaustive_matcher_.get();
-        } else {
-          VocabTreePairingOptions pairing_options =
-              *option_manager_.vocab_tree_pairing;
-          pairing_options.vocab_tree_path = resolved_tree;
-          vocab_tree_matcher_ =
-              CreateVocabTreeFeatureMatcher(pairing_options,
-                                            *option_manager_.feature_matching,
-                                            *option_manager_.two_view_geometry,
-                                            *option_manager_.database_path);
-          matcher = vocab_tree_matcher_.get();
-        }
-      } else {
-        matcher = vocab_tree_matcher_.get();
-      }
     } else {
       matcher = vocab_tree_matcher_.get();
     }
