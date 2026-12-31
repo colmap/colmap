@@ -103,6 +103,28 @@ TEST(VocabTreePairGenerator, Nominal) {
   }
 }
 
+TEST(VocabTreePairGenerator, SkipsImagesWithoutDescriptors) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  CreateSyntheticDatabase(/*num_images=*/4, *database);
+  Image missing_desc_image;
+  missing_desc_image.SetName("missing_desc.jpg");
+  missing_desc_image.SetCameraId(database->ReadAllImages().front().CameraId());
+  database->WriteImage(missing_desc_image);
+
+  VocabTreePairingOptions options;
+  options.num_images = 3;
+  options.vocab_tree_path = CreateTestDir() / "vocab_tree.bin";
+  // NOLINTNEXTLINE(clang-analyzer-optin.cplusplus.VirtualCall)
+  CreateSyntheticVisualIndex()->Write(options.vocab_tree_path);
+
+  VocabTreePairGenerator generator(options, database);
+  size_t total_pairs = 0;
+  while (!generator.HasFinished()) {
+    total_pairs += generator.Next().size();
+  }
+  EXPECT_EQ(total_pairs, 4u * 3u);
+}
+
 TEST(VocabTreePairGenerator, DoesNotDeadlockOnFailedQuery) {
   constexpr int kNumImages = 5;
   auto database = Database::Open(kInMemorySqliteDatabasePath);

@@ -594,36 +594,18 @@ TEST(OptionManager, ImageReaderCameraModeAndLegacyAliases) {
 }
 
 TEST(OptionManager, VocabTreeQualityTiers) {
-  auto make_sentinel_options = []() {
+  auto check = [](auto modify, int expected_features, int expected_images) {
     OptionManager options;
     options.vocab_tree_pairing->max_num_features = 12345;
     options.vocab_tree_pairing->num_images = 777;
-    return options;
+    (options.*modify)();
+    EXPECT_EQ(options.vocab_tree_pairing->max_num_features, expected_features);
+    EXPECT_EQ(options.vocab_tree_pairing->num_images, expected_images);
   };
-  {
-    OptionManager options = make_sentinel_options();
-    options.ModifyForLowQuality();
-    EXPECT_EQ(options.vocab_tree_pairing->max_num_features, 512);
-    EXPECT_EQ(options.vocab_tree_pairing->num_images, 25);
-  }
-  {
-    OptionManager options = make_sentinel_options();
-    options.ModifyForMediumQuality();
-    EXPECT_EQ(options.vocab_tree_pairing->max_num_features, 1024);
-    EXPECT_EQ(options.vocab_tree_pairing->num_images, 50);
-  }
-  {
-    OptionManager options = make_sentinel_options();
-    options.ModifyForHighQuality();
-    EXPECT_EQ(options.vocab_tree_pairing->max_num_features, 2048);
-    EXPECT_EQ(options.vocab_tree_pairing->num_images, 100);
-  }
-  {
-    OptionManager options = make_sentinel_options();
-    options.ModifyForExtremeQuality();
-    EXPECT_EQ(options.vocab_tree_pairing->max_num_features, -1);
-    EXPECT_EQ(options.vocab_tree_pairing->num_images, 100);
-  }
+  check(&OptionManager::ModifyForLowQuality, 512, 25);
+  check(&OptionManager::ModifyForMediumQuality, 1024, 50);
+  check(&OptionManager::ModifyForHighQuality, 2048, 100);
+  check(&OptionManager::ModifyForExtremeQuality, -1, 100);
 }
 
 }  // namespace
