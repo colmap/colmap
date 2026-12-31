@@ -366,15 +366,26 @@ void VocabTreePairGenerator::IndexImages(
     LOG(INFO) << StringPrintf(" in %.3fs", timer.ElapsedSeconds());
   }
 
-  if (visual_index_ != nullptr) {
-    // Compute the TF-IDF weights, etc.
-    visual_index_->Prepare();
+  if (visual_index_ == nullptr) {
+    LOG(WARNING) << "No descriptors found for indexing; skipping vocabulary "
+                    "tree preparation.";
+    return;
   }
+
+  // Compute the TF-IDF weights, etc.
+  visual_index_->Prepare();
 }
 
 void VocabTreePairGenerator::Query(const image_t image_id) {
   Retrieval retrieval;
   retrieval.image_id = image_id;
+
+  if (visual_index_ == nullptr) {
+    LOG(WARNING) << "Visual index is not initialized; skipping query for image "
+                 << image_id;
+    THROW_CHECK(queue_.Push(std::move(retrieval)));
+    return;
+  }
 
   // Each query must push exactly one result, because the consuming Next() pops
   // exactly one result per query. If a query fails (e.g., due to corrupt
@@ -382,29 +393,30 @@ void VocabTreePairGenerator::Query(const image_t image_id) {
   // push an empty result and skip retrieval for this image. Otherwise, the
   // consumer would block indefinitely waiting for a result that never arrives.
   try {
-    if (visual_index_ != nullptr) {
-      auto keypoints = *cache_->GetKeypoints(image_id);
-      auto descriptors = *cache_->GetDescriptors(image_id);
-      if (descriptors.data.rows() > 0) {
-        if (options_.max_num_features > 0 &&
-            descriptors.data.rows() > options_.max_num_features) {
-          ExtractTopScaleFeatures(
-              &keypoints, &descriptors, options_.max_num_features);
-        }
-
-        auto query_options = query_options_;
-        if (image_pair_filter_) {
-          query_options.image_id_filter = [this,
-                                           image_id](const int candidate_id) {
-            return image_pair_filter_(image_id, candidate_id);
-          };
-        }
-        visual_index_->Query(query_options,
-                             keypoints,
-                             descriptors.ToFloat(),
-                             &retrieval.image_scores);
-      }
+    auto keypoints = *cache_->GetKeypoints(image_id);
+    auto descriptors = *cache_->GetDescriptors(image_id);
+    if (descriptors.data.rows() == 0) {
+      LOG(WARNING) << "No descriptors found for image " << image_id
+                   << "; skipping query.";
+      THROW_CHECK(queue_.Push(std::move(retrieval)));
+      return;
     }
+    if (options_.max_num_features > 0 &&
+        descriptors.data.rows() > options_.max_num_features) {
+      ExtractTopScaleFeatures(
+          &keypoints, &descriptors, options_.max_num_features);
+    }
+
+    auto query_options = query_options_;
+    if (image_pair_filter_) {
+      query_options.image_id_filter = [this, image_id](const int candidate_id) {
+        return image_pair_filter_(image_id, candidate_id);
+      };
+    }
+    visual_index_->Query(query_options,
+                         keypoints,
+                         descriptors.ToFloat(),
+                         &retrieval.image_scores);
   } catch (const std::exception& error) {
     LOG(ERROR) << "Failed to query image " << image_id
                << " against vocabulary tree, skipping: " << error.what();
