@@ -12,6 +12,9 @@
 
 namespace colmap {
 
+enum class BundleAdjustmentBackend;
+struct AraelBundleAdjustmentOptions;
+
 class OptionsWidget : public QWidget {
  public:
   explicit OptionsWidget(QWidget* parent);
@@ -66,6 +69,43 @@ class OptionsWidget : public QWidget {
         });
     return combo;
   }
+  // Adds a combo box for some of an enum's values. An option set to a value
+  // that is not among them is left as it is unless the user picks one.
+  template <typename EnumType>
+  QComboBox* AddOptionEnum(EnumType* option,
+                           const std::string& label_text,
+                           const std::vector<EnumType>& values,
+                           std::string_view (*to_string)(EnumType)) {
+    QComboBox* combo = new QComboBox(this);
+    for (const EnumType value : values) {
+      const std::string_view name = to_string(value);
+      combo->addItem(QString::fromUtf8(name.data(), name.size()),
+                     static_cast<int>(value));
+    }
+    const auto read = [combo, option]() {
+      combo->setCurrentIndex(combo->findData(static_cast<int>(*option)));
+    };
+    read();
+    AddOptionRow(label_text, combo, option);
+    options_enum_.emplace_back(read, [combo, option]() {
+      if (combo->currentIndex() >= 0) {
+        *option = static_cast<EnumType>(combo->currentData().toInt());
+      }
+    });
+    return combo;
+  }
+  // Adds a combo box for the bundle adjustment backends of this build, or
+  // returns nullptr if Ceres is the only one.
+  QComboBox* AddOptionBundleAdjustmentBackend(BundleAdjustmentBackend* option,
+                                              const std::string& label_text);
+  // Adds the GPU options of the arael backend: the runtime, among those with
+  // a GPU in this machine, and the index.
+  void AddOptionAraelGpu(AraelBundleAdjustmentOptions* options);
+  // Shows the rows of `options` only while one of the combo boxes, which
+  // AddOptionBundleAdjustmentBackend added, has `backend` selected.
+  void ShowOptionsWithBackend(BundleAdjustmentBackend backend,
+                              const std::vector<QComboBox*>& backend_combos,
+                              const std::vector<void*>& options);
   QLineEdit* AddOptionText(std::string* option, const std::string& label_text);
   QLineEdit* AddOptionFilePath(std::filesystem::path* option,
                                const std::string& label_text);

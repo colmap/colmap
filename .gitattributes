@@ -1,0 +1,3 @@
+# Written by cargo-arael, see src/colmap/estimators/arael/README.md.
+src/colmap/estimators/arael/capi/src/** linguist-generated
+src/colmap/estimators/arael/cxx/** linguist-generated

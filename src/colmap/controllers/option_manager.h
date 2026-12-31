@@ -76,6 +76,9 @@ class OptionManager : public BaseOptionManager {
   void AddTransitivePairingOptions();
   void AddImportedPairingOptions();
   void AddBundleAdjustmentOptions();
+  // The arael backend's options, also part of the bundle adjustment and mapper
+  // groups, which all read the same values.
+  void AddBundleAdjustmentAraelOptions();
   void AddMapperOptions();
   void AddGlobalMapperOptions();
   void AddHierarchicalMapperOptions();
@@ -142,6 +145,9 @@ class OptionManager : public BaseOptionManager {
   void SetDefaultFlexGlueImagePath();
 
   void ApplyLegacyImageReaderOptions();
+
+  // Makes the mappers use bundle_adjustment's arael options.
+  void ShareAraelOptions();
 
   std::filesystem::path mapper_image_list_path_;
   std::filesystem::path mapper_constant_rig_list_path_;

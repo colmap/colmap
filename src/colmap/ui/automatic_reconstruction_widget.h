@@ -26,9 +26,6 @@ class AutomaticReconstructionWidget : public OptionsWidget {
   QComboBox* quality_cb_;
   QComboBox* camera_mode_cb_;
   QComboBox* mesher_cb_;
-#ifdef CASPAR_ENABLED
-  QComboBox* ba_backend_cb_;
-#endif
   QAction* render_result_;
 };
 

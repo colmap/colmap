@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [".", "capi"]
+
+[workspace.dependencies]
+# threads: BundleAdjustmentArael.num_threads runs solves on several
+# threads
+arael = { version = "0.11.1", features = ["threads"] }
+
+[profile.release]
+codegen-units = 1
+
+[package]
+name = "colmap-arael"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+
+# cargo arael export: the C++ interface only (cxx/ and the capi/ crate
+# it builds on).
+[package.metadata.arael]
+interfaces = ["cxx"]
+
+# Roots built only with a feature: the export gates their part of capi/ on
+# the capi crate's feature of the same name, and the CMake build takes the
+# features in ARAEL_FEATURES (COLMAP's ARAEL_F32 sets it).
+[package.metadata.arael.root-features]
+BaProblemF32 = "f32"
+
+[dependencies]
+arael = { workspace = true }
+
+[features]
+# The single-precision model, BaProblemF32
+# (BundleAdjustmentArael.precision F32).
+f32 = []
+
+# Model code generation runs inside the arael proc-macros at compile
+# time, and cargo builds proc-macros unoptimized in every profile. These
+# build the macro crates optimized, which makes the build of a large model
+# much faster.
+[profile.dev.package.arael-macros]
+opt-level = 3
+[profile.dev.package.arael-sym]
+opt-level = 3
+[profile.release.package.arael-macros]
+opt-level = 3
+[profile.release.package.arael-sym]
+opt-level = 3

@@ -2,6 +2,7 @@
 
 #include "colmap/controllers/automatic_reconstruction.h"
 
+#include "colmap/estimators/bundle_adjustment_arael.h"
 #include "colmap/scene/database.h"
 #include "colmap/scene/reconstruction_manager.h"
 #include "colmap/scene/reconstruction_matchers.h"
@@ -10,6 +11,7 @@
 #include "colmap/util/testing.h"
 
 #include <map>
+#include <tuple>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -76,9 +78,15 @@ INSTANTIATE_TEST_SUITE_P(
 
 class ParameterizedAutomaticReconstructionIntrinsicsTests
     : public ::testing::TestWithParam<
-          AutomaticReconstructionController::Mapper> {};
+          std::tuple<AutomaticReconstructionController::Mapper,
+                     BundleAdjustmentBackend>> {};
 
 TEST_P(ParameterizedAutomaticReconstructionIntrinsicsTests, FixedIntrinsics) {
+  const auto [mapper, ba_backend] = GetParam();
+  if (ba_backend == BundleAdjustmentBackend::ARAEL && !IsAraelAvailable()) {
+    GTEST_SKIP() << "COLMAP is built without the arael backend";
+  }
+
   const auto test_dir = CreateTestDir();
   const auto workspace_path = test_dir / "workspace";
   const auto image_path = test_dir / "images";
@@ -122,7 +130,8 @@ TEST_P(ParameterizedAutomaticReconstructionIntrinsicsTests, FixedIntrinsics) {
   options.dense = false;
   options.use_gpu = false;
   options.random_seed = 1;
-  options.mapper = GetParam();
+  options.mapper = mapper;
+  options.ba_backend = ba_backend;
 
   auto reconstruction_manager = std::make_shared<ReconstructionManager>();
   AutomaticReconstructionController controller(options, reconstruction_manager);
@@ -150,9 +159,13 @@ TEST_P(ParameterizedAutomaticReconstructionIntrinsicsTests, FixedIntrinsics) {
 INSTANTIATE_TEST_SUITE_P(
     AutomaticReconstructionTests,
     ParameterizedAutomaticReconstructionIntrinsicsTests,
-    ::testing::Values(AutomaticReconstructionController::Mapper::INCREMENTAL,
-                      AutomaticReconstructionController::Mapper::HIERARCHICAL,
-                      AutomaticReconstructionController::Mapper::GLOBAL));
+    ::testing::Combine(
+        ::testing::Values(
+            AutomaticReconstructionController::Mapper::INCREMENTAL,
+            AutomaticReconstructionController::Mapper::HIERARCHICAL,
+            AutomaticReconstructionController::Mapper::GLOBAL),
+        ::testing::Values(BundleAdjustmentBackend::CERES,
+                          BundleAdjustmentBackend::ARAEL)));
 
 }  // namespace
 }  // namespace colmap

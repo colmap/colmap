@@ -3,11 +3,13 @@
 #include "colmap/controllers/incremental_pipeline.h"
 
 #include "colmap/estimators/alignment.h"
+#include "colmap/estimators/bundle_adjustment_arael.h"
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 #include "colmap/scene/database.h"
 #include "colmap/util/file.h"
 #include "colmap/util/hash_containers.h"
+#include "colmap/util/misc.h"
 #include "colmap/util/timer.h"
 
 namespace colmap {
@@ -15,8 +17,9 @@ namespace {
 
 // Default maximum number of bundle adjustment iterations for the Ceres
 // backend, used when ba_{local,global}_max_num_iterations is -1. The Caspar
-// backend has different convergence behavior and instead falls back to its
-// own tuned default in CasparBundleAdjustmentOptions::solver_iter_max.
+// and arael backends have different convergence behavior and instead fall back
+// to their own tuned defaults in CasparBundleAdjustmentOptions::solver_iter_max
+// and AraelBundleAdjustmentOptions::max_num_iterations.
 constexpr int kDefaultCeresLocalMaxNumIterations = 25;
 constexpr int kDefaultCeresGlobalMaxNumIterations = 50;
 
@@ -127,6 +130,21 @@ void AlignReconstructionToOrigRigScalesUnlessMetric(
 
 }  // namespace
 
+IncrementalPipelineBackendOptions::IncrementalPipelineBackendOptions()
+    : ba_arael(std::make_shared<AraelBundleAdjustmentOptions>()) {}
+
+IncrementalPipelineBackendOptions::IncrementalPipelineBackendOptions(
+    const IncrementalPipelineBackendOptions& other)
+    : ba_arael(CloneSharedPtr(other.ba_arael)) {}
+
+IncrementalPipelineBackendOptions& IncrementalPipelineBackendOptions::operator=(
+    const IncrementalPipelineBackendOptions& other) {
+  if (this != &other) {
+    ba_arael = CloneSharedPtr(other.ba_arael);
+  }
+  return *this;
+}
+
 IncrementalMapper::Options IncrementalPipelineOptions::Mapper() const {
   IncrementalMapper::Options options = mapper;
   options.abs_pose_refine_focal_length = ba_refine_focal_length;
@@ -203,6 +221,16 @@ BundleAdjustmentOptions IncrementalPipelineOptions::LocalBundleAdjustment()
     }
     options.caspar->gpu_index = ba_gpu_index;
   }
+  if (ba_local_backend == BundleAdjustmentBackend::ARAEL) {
+    *options.arael = *THROW_CHECK_NOTNULL(ba_arael);
+    if (!AraelGpuCanAssemble(*ba_arael)) {
+      options.arael->gpu = AraelGpu::NONE;
+    }
+    if (ba_local_max_num_iterations >= 0) {
+      options.arael->max_num_iterations = ba_local_max_num_iterations;
+    }
+    options.arael->num_threads = num_threads;
+  }
   return options;
 }
 
@@ -270,6 +298,13 @@ BundleAdjustmentOptions IncrementalPipelineOptions::GlobalBundleAdjustment()
     }
     options.caspar->gpu_index = ba_gpu_index;
   }
+  if (ba_global_backend == BundleAdjustmentBackend::ARAEL) {
+    *options.arael = *THROW_CHECK_NOTNULL(ba_arael);
+    if (ba_global_max_num_iterations >= 0) {
+      options.arael->max_num_iterations = ba_global_max_num_iterations;
+    }
+    options.arael->num_threads = num_threads;
+  }
   return options;
 }
 
@@ -280,6 +315,9 @@ int IncrementalPipelineOptions::EffBaLocalMaxNumIterations() const {
   if (ba_local_backend == BundleAdjustmentBackend::CASPAR) {
     return CasparBundleAdjustmentOptions().solver_iter_max;
   }
+  if (ba_local_backend == BundleAdjustmentBackend::ARAEL) {
+    return THROW_CHECK_NOTNULL(ba_arael)->max_num_iterations;
+  }
   return kDefaultCeresLocalMaxNumIterations;
 }
 
@@ -289,6 +327,9 @@ int IncrementalPipelineOptions::EffBaGlobalMaxNumIterations() const {
   }
   if (ba_global_backend == BundleAdjustmentBackend::CASPAR) {
     return CasparBundleAdjustmentOptions().solver_iter_max;
+  }
+  if (ba_global_backend == BundleAdjustmentBackend::ARAEL) {
+    return THROW_CHECK_NOTNULL(ba_arael)->max_num_iterations;
   }
   return kDefaultCeresGlobalMaxNumIterations;
 }
@@ -333,6 +374,10 @@ bool IncrementalPipelineOptions::Check() const {
   CHECK_OPTION(ba_local_backend != BundleAdjustmentBackend::CASPAR);
   CHECK_OPTION(ba_global_backend != BundleAdjustmentBackend::CASPAR);
 #endif
+  CHECK_OPTION(ba_local_backend != BundleAdjustmentBackend::ARAEL ||
+               IsAraelAvailable());
+  CHECK_OPTION(ba_global_backend != BundleAdjustmentBackend::ARAEL ||
+               IsAraelAvailable());
   CHECK_OPTION(Mapper().Check());
   CHECK_OPTION(Triangulation().Check());
   CHECK_OPTION(LocalBundleAdjustment().Check());

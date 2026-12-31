@@ -29,6 +29,7 @@ def test_bundle_adjustment_backend_enum() -> None:
     } == {
         "CERES": 0,
         "CASPAR": 1,
+        "ARAEL": 2,
     }
     assert (
         pycolmap.BundleAdjustmentBackend("CASPAR")
@@ -189,6 +190,8 @@ def test_ba_options_backend_readwrite() -> None:
     assert options.backend == pycolmap.BundleAdjustmentBackend.CERES
     options.backend = pycolmap.BundleAdjustmentBackend.CASPAR
     assert options.backend == pycolmap.BundleAdjustmentBackend.CASPAR
+    options.backend = pycolmap.BundleAdjustmentBackend.ARAEL
+    assert options.backend == pycolmap.BundleAdjustmentBackend.ARAEL
 
 
 def test_ba_options_ceres_property() -> None:
@@ -201,6 +204,75 @@ def test_ba_options_caspar_property() -> None:
     options = pycolmap.BundleAdjustmentOptions()
     caspar = options.caspar
     assert isinstance(caspar, pycolmap.CasparBundleAdjustmentOptions)
+
+
+def test_ba_options_arael_property() -> None:
+    options = pycolmap.BundleAdjustmentOptions()
+    assert isinstance(options.arael, pycolmap.AraelBundleAdjustmentOptions)
+
+
+def test_arael_ba_options_readwrite() -> None:
+    options = pycolmap.AraelBundleAdjustmentOptions()
+    assert options.check()
+    options.max_num_iterations = 25
+    assert options.max_num_iterations == 25
+    options.gpu = pycolmap.AraelGpu("AUTO")
+    assert options.gpu == pycolmap.AraelGpu.AUTO
+    options.precision = pycolmap.AraelPrecision("F64")
+    assert options.precision == pycolmap.AraelPrecision.F64
+    for name, value in {
+        "preset": pycolmap.AraelBundleAdjustmentPreset("CONSERVATIVE"),
+        "driver": pycolmap.AraelDriver("PRESET"),
+        "initial_lambda": 1e-3,
+        "lambda_floor": 1e-7,
+        "min_diagonal": 1e-5,
+        "rel_precision": 1e-4,
+        "patience": 2,
+        "schur_policy": pycolmap.AraelSchurPolicy("AUTO"),
+        "schur_grouping": pycolmap.AraelSchurGrouping("OFF"),
+        "schur_solve": pycolmap.AraelSchurSolve("ITERATIVE_IMPLICIT"),
+        "min_num_images_iterative_cpu": 10,
+        "min_num_images_iterative_gpu": 20,
+        "cg_tol": 1e-2,
+        "max_cg_iterations": 30,
+        "ordering": pycolmap.AraelOrdering("NESTED_DISSECTION"),
+        "mixed_precision": True,
+    }.items():
+        assert getattr(options, name) != value
+        setattr(options, name, value)
+        assert getattr(options, name) == value
+    assert options.check()
+    assert options.gpu_index == -1
+    options.gpu_index = -2
+    assert not options.check()
+
+
+def test_is_arael_available() -> None:
+    assert isinstance(pycolmap.is_arael_available(), bool)
+    assert isinstance(pycolmap.is_arael_f32_available(), bool)
+
+
+def test_arael_bundle_adjuster(
+    synthetic_reconstruction: pycolmap.Reconstruction,
+) -> None:
+    options = pycolmap.BundleAdjustmentOptions()
+    options.backend = pycolmap.BundleAdjustmentBackend.ARAEL
+    options.print_summary = False
+    config = pycolmap.BundleAdjustmentConfig()
+    for image_id in synthetic_reconstruction.reg_image_ids():
+        config.add_image(image_id)
+    if not pycolmap.is_arael_available():
+        with pytest.raises(ValueError, match="ARAEL_ENABLED"):
+            pycolmap.create_default_bundle_adjuster(
+                options, config, synthetic_reconstruction
+            )
+        return
+    summary = pycolmap.create_default_bundle_adjuster(
+        options, config, synthetic_reconstruction
+    ).solve()
+    assert isinstance(summary, pycolmap.AraelBundleAdjustmentSummary)
+    assert summary.is_solution_usable()
+    assert summary.num_residuals > 0
 
 
 def test_ba_options_check() -> None:

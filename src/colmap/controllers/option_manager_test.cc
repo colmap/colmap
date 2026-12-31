@@ -2,8 +2,10 @@
 
 #include "colmap/controllers/option_manager.h"
 
+#include "colmap/controllers/global_pipeline.h"
 #include "colmap/controllers/image_reader.h"
 #include "colmap/controllers/incremental_pipeline.h"
+#include "colmap/estimators/bundle_adjustment_arael.h"
 #include "colmap/feature/flexglue.h"
 #include "colmap/feature/sift.h"
 #include "colmap/mvs/patch_match_options.h"
@@ -589,6 +591,147 @@ TEST(OptionManager, ImageReaderCameraModeAndLegacyAliases) {
                             "--ImageReader.single_camera",
                             "0"}));
     EXPECT_EQ(options.image_reader->camera_mode, CameraMode::AUTO);
+  }
+}
+
+// Every option of the arael solver is on the command line.
+TEST(OptionManager, AraelSolverOptions) {
+  if (!IsAraelAvailable()) {
+    GTEST_SKIP() << "COLMAP is built without the arael backend";
+  }
+  OptionManager options;
+  options.AddBundleAdjustmentOptions();
+  const std::vector<std::pair<std::string, std::string>> values = {
+      {"preset", "CONSERVATIVE"},
+      {"driver", "PRESET"},
+      {"initial_lambda", "1e-3"},
+      {"lambda_floor", "1e-7"},
+      {"min_diagonal", "1e-5"},
+      {"max_num_iterations", "7"},
+      {"rel_precision", "1e-4"},
+      {"patience", "2"},
+      {"num_threads", "3"},
+      {"schur_policy", "AUTO"},
+      {"schur_grouping", "OFF"},
+      {"schur_solve", "AUTO"},
+      {"min_num_images_iterative_cpu", "11"},
+      {"min_num_images_iterative_gpu", "12"},
+      {"cg_tol", "1e-2"},
+      {"max_cg_iterations", "13"},
+      {"ordering", "AMD"},
+      {"precision", "F64"},
+      {"mixed_precision", "1"},
+      {"gpu", "CUDA"},
+      {"gpu_index", "1"},
+      {"gpu_assembly", "0"}};
+  std::vector<std::string> args = {"colmap"};
+  for (const auto& [name, value] : values) {
+    args.push_back("--BundleAdjustmentArael." + name);
+    args.push_back(value);
+  }
+  std::vector<char*> argv;
+  for (auto& arg : args) {
+    argv.push_back(arg.data());
+  }
+  ASSERT_TRUE(options.Parse(argv.size(), argv.data()));
+  const AraelBundleAdjustmentOptions& arael = *options.bundle_adjustment->arael;
+  EXPECT_EQ(arael.preset, AraelBundleAdjustmentPreset::CONSERVATIVE);
+  EXPECT_EQ(arael.driver, AraelDriver::PRESET);
+  EXPECT_EQ(arael.initial_lambda, 1e-3);
+  EXPECT_EQ(arael.lambda_floor, 1e-7);
+  EXPECT_EQ(arael.min_diagonal, 1e-5);
+  EXPECT_EQ(arael.max_num_iterations, 7);
+  EXPECT_EQ(arael.rel_precision, 1e-4);
+  EXPECT_EQ(arael.patience, 2);
+  EXPECT_EQ(arael.num_threads, 3);
+  EXPECT_EQ(arael.schur_policy, AraelSchurPolicy::AUTO);
+  EXPECT_EQ(arael.schur_grouping, AraelSchurGrouping::OFF);
+  EXPECT_EQ(arael.schur_solve, AraelSchurSolve::AUTO);
+  EXPECT_EQ(arael.min_num_images_iterative_cpu, 11);
+  EXPECT_EQ(arael.min_num_images_iterative_gpu, 12);
+  EXPECT_EQ(arael.cg_tol, 1e-2);
+  EXPECT_EQ(arael.max_cg_iterations, 13);
+  EXPECT_EQ(arael.ordering, AraelOrdering::AMD);
+  EXPECT_EQ(arael.precision, AraelPrecision::F64);
+  EXPECT_TRUE(arael.mixed_precision);
+  EXPECT_EQ(arael.gpu, AraelGpu::CUDA);
+  EXPECT_EQ(arael.gpu_index, 1);
+  EXPECT_FALSE(arael.gpu_assembly);
+}
+
+// The arael options are part of every group with bundle adjustment, and one
+// set of values reaches the bundle adjuster and both mappers, also after a
+// reset.
+TEST(OptionManager, AraelOptionsAreShared) {
+  if (!IsAraelAvailable()) {
+    GTEST_SKIP() << "COLMAP is built without the arael backend";
+  }
+  for (void (OptionManager::*add_options)() :
+       {&OptionManager::AddBundleAdjustmentOptions,
+        &OptionManager::AddMapperOptions,
+        &OptionManager::AddGlobalMapperOptions}) {
+    OptionManager options;
+    (options.*add_options)();
+    std::vector<std::string> args = {
+        "colmap", "--BundleAdjustmentArael.gpu", "CUDA"};
+    std::vector<char*> argv;
+    for (auto& arg : args) {
+      argv.push_back(arg.data());
+    }
+    ASSERT_TRUE(options.Parse(argv.size(), argv.data()));
+
+    AraelBundleAdjustmentOptions& arael = *options.bundle_adjustment->arael;
+    const auto expect_gpu = [&options](const AraelGpu gpu) {
+      EXPECT_EQ(options.bundle_adjustment->arael->gpu, gpu);
+      EXPECT_EQ(options.mapper->ba_arael->gpu, gpu);
+      EXPECT_EQ(options.global_mapper->mapper.bundle_adjustment.arael->gpu,
+                gpu);
+    };
+    expect_gpu(AraelGpu::CUDA);
+    options.ResetOptions(/*reset_paths=*/false);
+    expect_gpu(AraelGpu::NONE);
+    arael.gpu = AraelGpu::HIP;
+    expect_gpu(AraelGpu::HIP);
+  }
+}
+
+TEST(OptionManager, CreatesMissingAraelOptions) {
+  const auto expect_shared = [](const OptionManager& options) {
+    ASSERT_NE(options.bundle_adjustment->arael, nullptr);
+    EXPECT_EQ(options.mapper->ba_arael, options.bundle_adjustment->arael);
+    EXPECT_EQ(options.global_mapper->mapper.bundle_adjustment.arael,
+              options.bundle_adjustment->arael);
+  };
+  OptionManager options;
+  options.bundle_adjustment->arael.reset();
+  options.ResetOptions(/*reset_paths=*/false);
+  expect_shared(options);
+
+  if (!IsAraelAvailable()) {
+    return;
+  }
+  for (void (OptionManager::*add_options)() :
+       {&OptionManager::AddBundleAdjustmentOptions,
+        &OptionManager::AddMapperOptions,
+        &OptionManager::AddGlobalMapperOptions}) {
+    // The options that the mappers still share are kept.
+    OptionManager kept;
+    const std::shared_ptr<AraelBundleAdjustmentOptions> arael =
+        kept.bundle_adjustment->arael;
+    arael->max_num_iterations = 37;
+    kept.bundle_adjustment->arael.reset();
+    (kept.*add_options)();
+    expect_shared(kept);
+    EXPECT_EQ(kept.bundle_adjustment->arael, arael);
+    EXPECT_EQ(arael->max_num_iterations, 37);
+
+    // Without any they are created.
+    OptionManager created;
+    created.bundle_adjustment->arael.reset();
+    created.mapper->ba_arael.reset();
+    created.global_mapper->mapper.bundle_adjustment.arael.reset();
+    (created.*add_options)();
+    expect_shared(created);
   }
 }
 

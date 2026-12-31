@@ -119,7 +119,8 @@ int RunAutomaticReconstructor(int argc, char** argv) {
   options.AddDefaultOption("random_seed", &reconstruction_options.random_seed);
   options.AddDefaultOption("use_gpu", &reconstruction_options.use_gpu);
   options.AddDefaultOption("gpu_index", &reconstruction_options.gpu_index);
-  options.AddDefaultOption("Mapper.ba_backend", &ba_backend, "{ceres, caspar}");
+  options.AddDefaultOption(
+      "Mapper.ba_backend", &ba_backend, "{ceres, caspar, arael}");
   if (!options.Parse(argc, argv)) {
     return EXIT_FAILURE;
   }
@@ -223,7 +224,17 @@ int RunBundleAdjuster(int argc, char** argv) {
   reconstruction->Read(input_path);
 
   BundleAdjustmentController ba_controller(options, reconstruction);
-  ba_controller.Run();
+  try {
+    ba_controller.Run();
+  } catch (const std::invalid_argument& error) {
+    // What arael does not support, such as camera parameter bounds, shows only
+    // with the reconstruction.
+    if (options.bundle_adjustment->backend != BundleAdjustmentBackend::ARAEL) {
+      throw;
+    }
+    LOG(ERROR) << error.what();
+    return EXIT_FAILURE;
+  }
 
   reconstruction->Write(output_path);
 

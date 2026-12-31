@@ -155,6 +155,16 @@ ROCm installed in a different location must pass ``-DROCM_PATH=...``
 explicitly; the ``ROCM_PATH`` environment variable is not consulted once
 that cache entry exists.
 
+.. _arael-backend:
+
+To compile with the experimental **arael bundle adjustment backend**, install a
+Rust toolchain (``cargo``, e.g., from https://rustup.rs) and configure with
+``-DARAEL_ENABLED=ON``. The build downloads arael from crates.io. It includes
+arael's CUDA and HIP support by default, or Metal on macOS, which needs neither
+CUDA nor ROCm at build time: the GPU's driver and run-time compiler (NVRTC or
+hipRTC) are loaded at run time. ``-DARAEL_GPU=none`` builds without GPU support,
+and ``-DARAEL_F32=OFF`` without the single-precision model.
+
 Configure and compile COLMAP::
 
     git clone https://github.com/colmap/colmap.git

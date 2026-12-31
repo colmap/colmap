@@ -2,6 +2,10 @@
 
 #include "colmap/ui/options_widget.h"
 
+#include "colmap/estimators/bundle_adjustment.h"
+#include "colmap/estimators/bundle_adjustment_arael.h"
+
+#include <algorithm>
 #include <limits>
 
 namespace colmap {
@@ -208,6 +212,57 @@ QLineEdit* OptionsWidget::AddOptionFilePath(std::filesystem::path* option,
 QLineEdit* OptionsWidget::AddOptionDirPath(std::filesystem::path* option,
                                            const std::string& label_text) {
   return AddOptionPath(option, label_text, /*directory=*/true);
+}
+
+QComboBox* OptionsWidget::AddOptionBundleAdjustmentBackend(
+    BundleAdjustmentBackend* option, const std::string& label_text) {
+  std::vector<BundleAdjustmentBackend> backends = {
+      BundleAdjustmentBackend::CERES};
+#ifdef CASPAR_ENABLED
+  backends.push_back(BundleAdjustmentBackend::CASPAR);
+#endif
+  if (IsAraelAvailable()) {
+    backends.push_back(BundleAdjustmentBackend::ARAEL);
+  }
+  if (backends.size() == 1) {
+    return nullptr;
+  }
+  return AddOptionEnum(
+      option, label_text, backends, BundleAdjustmentBackendToString);
+}
+
+void OptionsWidget::AddOptionAraelGpu(AraelBundleAdjustmentOptions* options) {
+  std::vector<AraelGpu> gpus = {AraelGpu::NONE, AraelGpu::AUTO};
+  gpus.insert(
+      gpus.end(), AraelAvailableGpus().begin(), AraelAvailableGpus().end());
+  AddOptionEnum(&options->gpu, "arael_gpu", gpus, AraelGpuToString);
+  AddOptionInt(&options->gpu_index, "arael_gpu_index (-1 = auto)", -1);
+}
+
+void OptionsWidget::ShowOptionsWithBackend(
+    const BundleAdjustmentBackend backend,
+    const std::vector<QComboBox*>& backend_combos,
+    const std::vector<void*>& options) {
+  const auto update = [this, backend, backend_combos, options]() {
+    // The index is not the enum's value: a build may lack a backend.
+    const bool selected = std::any_of(backend_combos.begin(),
+                                      backend_combos.end(),
+                                      [backend](const QComboBox* combo) {
+                                        return combo->currentData().toInt() ==
+                                               static_cast<int>(backend);
+                                      });
+    for (void* option : options) {
+      SetRowVisible(option_rows_, option, selected);
+    }
+  };
+  // ReadOptions changes the index as well, when a project is loaded.
+  for (QComboBox* combo : backend_combos) {
+    connect(combo,
+            QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this,
+            update);
+  }
+  update();
 }
 
 void OptionsWidget::AddSpacer() {

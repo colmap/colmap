@@ -55,11 +55,12 @@ void BundleAdjustmentController::Run() {
   // Run bundle adjustment.
   std::unique_ptr<BundleAdjuster> bundle_adjuster = CreateDefaultBundleAdjuster(
       ba_options, ba_config, *reconstruction_, priors);
+  const auto* ceres_bundle_adjuster =
+      dynamic_cast<const CeresBundleAdjuster*>(bundle_adjuster.get());
   LOG_IF(WARNING,
          ba_options.pose_prior.use_position &&
-             !dynamic_cast<const CeresBundleAdjuster&>(*bundle_adjuster)
-                  .NormalizedFromMetric()
-                  .has_value())
+             ceres_bundle_adjuster != nullptr &&
+             !ceres_bundle_adjuster->NormalizedFromMetric().has_value())
       << "Position priors were enabled, but insufficient valid priors were "
          "usable; running bundle adjustment without position priors.";
   bundle_adjuster->Solve();
