@@ -209,6 +209,34 @@ int RunExhaustiveMatcher(int argc, char** argv) {
   return EXIT_SUCCESS;
 }
 
+int RunPreemptiveMatcher(int argc, char** argv) {
+  OptionManager options;
+  options.AddDatabaseOptions();
+  options.AddPreemptivePairingOptions();
+  if (!options.Parse(argc, argv)) {
+    return EXIT_FAILURE;
+  }
+
+  std::unique_ptr<QApplication> app;
+  if (options.feature_matching->RequiresOpenGL()) {
+    app = std::make_unique<QApplication>(argc, argv);
+  }
+
+  auto matcher = CreatePreemptiveFeatureMatcher(*options.preemptive_pairing,
+                                                *options.feature_matching,
+                                                *options.two_view_geometry,
+                                                *options.database_path);
+
+  if (app != nullptr) {
+    RunThreadWithOpenGLContext(matcher.get());
+  } else {
+    matcher->Start();
+    matcher->Wait();
+  }
+
+  return EXIT_SUCCESS;
+}
+
 int RunMatchesImporter(int argc, char** argv) {
   std::filesystem::path match_list_path;
   std::string match_type = "pairs";

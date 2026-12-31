@@ -67,6 +67,37 @@ TEST(CreateExhaustiveFeatureMatcher, Nominal) {
   EXPECT_EQ(database->ReadTwoViewGeometries().size(), 6);
 }
 
+TEST(CreatePreemptiveFeatureMatcher, Nominal) {
+  const auto test_dir = CreateTestDir();
+  const auto database_path = test_dir / "database.db";
+  auto database = Database::Open(database_path);
+  CreateTestDatabase(/*num_images=*/6, *database);
+  database->ClearMatches();
+  database->ClearTwoViewGeometries();
+
+  PreemptivePairingOptions pairing_options;
+  pairing_options.num_coarse_features = 64;
+  pairing_options.max_num_neighbors = 2;
+  pairing_options.min_num_matches = 2;
+  pairing_options.min_num_neighbors = 1;
+  FeatureMatchingOptions matching_options;
+  matching_options.use_gpu = false;
+  matching_options.num_threads = 1;
+  TwoViewGeometryOptions geometry_options;
+
+  auto matcher = CreatePreemptiveFeatureMatcher(
+      pairing_options, matching_options, geometry_options, database_path);
+  ASSERT_NE(matcher, nullptr);
+  matcher->Start();
+  matcher->Wait();
+
+  const size_t num_matched_pairs = database->ReadAllMatches().size();
+  EXPECT_GT(num_matched_pairs, 0);
+  EXPECT_LT(num_matched_pairs,
+            15);  // Strictly pruned vs 6*5/2 = 15 exhaustive.
+  EXPECT_EQ(database->ReadTwoViewGeometries().size(), num_matched_pairs);
+}
+
 TEST(CreateVocabTreeFeatureMatcher, Nominal) {
   const auto test_dir = CreateTestDir();
   const auto database_path = test_dir / "database.db";

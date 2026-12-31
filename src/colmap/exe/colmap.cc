@@ -173,6 +173,9 @@ int main(int argc, char** argv) {
   commands.emplace_back("single_view_calibrator",
                         &colmap::RunSingleViewCalibrator,
                         kSupportsGracefulShutdown);
+  commands.emplace_back("preemptive_matcher",
+                        &colmap::RunPreemptiveMatcher,
+                        kSupportsGracefulShutdown);
   commands.emplace_back(
       "spatial_matcher", &colmap::RunSpatialMatcher, kSupportsGracefulShutdown);
 #if defined(COLMAP_MVS_ENABLED)

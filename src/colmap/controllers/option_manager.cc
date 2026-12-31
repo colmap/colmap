@@ -75,6 +75,7 @@ OptionManager::OptionManager(bool add_project_options)
   feature_matching = std::make_shared<FeatureMatchingOptions>();
   two_view_geometry = std::make_shared<TwoViewGeometryOptions>();
   exhaustive_pairing = std::make_shared<ExhaustivePairingOptions>();
+  preemptive_pairing = std::make_shared<PreemptivePairingOptions>();
   sequential_pairing = std::make_shared<SequentialPairingOptions>();
   vocab_tree_pairing = std::make_shared<VocabTreePairingOptions>();
   spatial_pairing = std::make_shared<SpatialPairingOptions>();
@@ -220,6 +221,7 @@ void OptionManager::AddAllOptions() {
   AddFeatureMatchingOptions();
   AddTwoViewGeometryOptions();
   AddExhaustivePairingOptions();
+  AddPreemptivePairingOptions();
   AddSequentialPairingOptions();
   AddVocabTreePairingOptions();
   AddSpatialPairingOptions();
@@ -600,6 +602,34 @@ void OptionManager::AddVocabTreePairingOptions() {
                    &vocab_tree_pairing->match_list_path);
   AddDefaultOption("VocabTreeMatching.num_threads",
                    &vocab_tree_pairing->num_threads);
+}
+
+void OptionManager::AddPreemptivePairingOptions() {
+  if (!RegisterOptionGroupOnce("preemptive_pairing")) {
+    return;
+  }
+
+  AddFeatureMatchingOptions();
+  AddTwoViewGeometryOptions();
+
+  AddDefaultOption("PreemptiveMatching.num_coarse_features",
+                   &preemptive_pairing->num_coarse_features);
+  AddDefaultOption("PreemptiveMatching.max_num_neighbors",
+                   &preemptive_pairing->max_num_neighbors);
+  AddDefaultOption("PreemptiveMatching.min_num_matches",
+                   &preemptive_pairing->min_num_matches);
+  AddDefaultOption("PreemptiveMatching.min_num_neighbors",
+                   &preemptive_pairing->min_num_neighbors);
+  AddDefaultOption("PreemptiveMatching.max_ratio",
+                   &preemptive_pairing->max_ratio);
+  AddDefaultOption("PreemptiveMatching.max_distance",
+                   &preemptive_pairing->max_distance);
+  AddDefaultOption("PreemptiveMatching.batch_size",
+                   &preemptive_pairing->batch_size);
+  AddDefaultOption("PreemptiveMatching.block_size",
+                   &preemptive_pairing->block_size);
+  AddDefaultOption("PreemptiveMatching.num_threads",
+                   &preemptive_pairing->num_threads);
 }
 
 void OptionManager::AddSpatialPairingOptions() {
@@ -1407,6 +1437,7 @@ void OptionManager::ResetOptions(const bool reset_paths) {
   *feature_extraction = FeatureExtractionOptions();
   *feature_matching = FeatureMatchingOptions();
   *exhaustive_pairing = ExhaustivePairingOptions();
+  *preemptive_pairing = PreemptivePairingOptions();
   *sequential_pairing = SequentialPairingOptions();
   *vocab_tree_pairing = VocabTreePairingOptions();
   *spatial_pairing = SpatialPairingOptions();
@@ -1446,6 +1477,7 @@ bool OptionManager::Check() {
   if (feature_matching) success = success && feature_matching->Check();
   if (two_view_geometry) success = success && two_view_geometry->Check();
   if (exhaustive_pairing) success = success && exhaustive_pairing->Check();
+  if (preemptive_pairing) success = success && preemptive_pairing->Check();
   if (sequential_pairing) success = success && sequential_pairing->Check();
   if (vocab_tree_pairing) success = success && vocab_tree_pairing->Check();
   if (spatial_pairing) success = success && spatial_pairing->Check();

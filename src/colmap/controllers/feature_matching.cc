@@ -137,6 +137,9 @@ void RigVerification(const std::shared_ptr<Database>& database,
 
 class FeatureMatcherThread : public Thread {
  public:
+  using PairGeneratorFactory =
+      std::function<std::unique_ptr<PairGenerator>(std::function<bool()>)>;
+
   template <typename PairGeneratorType>
   static std::unique_ptr<Thread> Create(
       const typename PairGeneratorType::PairingOptions& pairing_options,
@@ -151,12 +154,10 @@ class FeatureMatcherThread : public Thread {
         geometry_options,
         database,
         cache,
-        [pairing_options, cache]() {
+        [pairing_options, cache](std::function<bool()> /*is_stopped*/) {
           return std::make_unique<PairGeneratorType>(pairing_options, cache);
         });
   }
-
-  using PairGeneratorFactory = std::function<std::unique_ptr<PairGenerator>()>;
 
   FeatureMatcherThread(const FeatureMatchingOptions& matching_options,
                        const TwoViewGeometryOptions& geometry_options,
@@ -184,8 +185,13 @@ class FeatureMatcherThread : public Thread {
       return;
     }
 
-    std::unique_ptr<PairGenerator> pair_generator =
-        THROW_CHECK_NOTNULL(pair_generator_factory_());
+    if (IsStopped()) {
+      run_timer.PrintMinutes();
+      return;
+    }
+
+    std::unique_ptr<PairGenerator> pair_generator = THROW_CHECK_NOTNULL(
+        pair_generator_factory_([this]() { return IsStopped(); }));
 
     while (!pair_generator->HasFinished()) {
       if (IsStopped()) {
@@ -320,6 +326,37 @@ std::unique_ptr<Thread> CreateExhaustiveFeatureMatcher(
     const std::filesystem::path& database_path) {
   return FeatureMatcherThread::Create<ExhaustivePairGenerator>(
       pairing_options, matching_options, geometry_options, database_path);
+}
+
+std::unique_ptr<Thread> CreatePreemptiveFeatureMatcher(
+    const PreemptivePairingOptions& pairing_options,
+    const FeatureMatchingOptions& matching_options,
+    const TwoViewGeometryOptions& geometry_options,
+    const std::filesystem::path& database_path) {
+  auto database = Database::Open(database_path);
+  auto cache = std::make_shared<FeatureMatcherCache>(
+      pairing_options.CacheSize(), database);
+  return std::make_unique<FeatureMatcherThread>(
+      matching_options,
+      geometry_options,
+      database,
+      cache,
+      [pairing_options,
+       skip_same_frame = matching_options.skip_image_pairs_in_same_frame,
+       cache](std::function<bool()> is_stopped) {
+        std::function<bool(image_t, image_t)> pair_filter;
+        if (skip_same_frame) {
+          pair_filter = [cache](const image_t image_id1,
+                                const image_t image_id2) {
+            const Image& image1 = cache->GetImage(image_id1);
+            const Image& image2 = cache->GetImage(image_id2);
+            return !image1.HasFrameId() || !image2.HasFrameId() ||
+                   image1.FrameId() != image2.FrameId();
+          };
+        }
+        return std::make_unique<PreemptivePairGenerator>(
+            pairing_options, cache, std::move(pair_filter), is_stopped);
+      });
 }
 
 std::unique_ptr<Thread> CreateVocabTreeFeatureMatcher(

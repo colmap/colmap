@@ -40,6 +40,14 @@ std::unique_ptr<Thread> CreateExhaustiveFeatureMatcher(
     const TwoViewGeometryOptions& geometry_options,
     const std::filesystem::path& database_path);
 
+// Select candidate image pairs via preemptive coarse-feature voting and match
+// only those pairs at full feature resolution.
+std::unique_ptr<Thread> CreatePreemptiveFeatureMatcher(
+    const PreemptivePairingOptions& pairing_options,
+    const FeatureMatchingOptions& matching_options,
+    const TwoViewGeometryOptions& geometry_options,
+    const std::filesystem::path& database_path);
+
 // Match each image against its nearest neighbors using a vocabulary tree.
 std::unique_ptr<Thread> CreateVocabTreeFeatureMatcher(
     const VocabTreePairingOptions& pairing_options,

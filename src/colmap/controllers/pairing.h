@@ -25,6 +25,45 @@ struct ExhaustivePairingOptions {
   inline size_t CacheSize() const { return 2 * block_size; }
 };
 
+struct PreemptivePairingOptions {
+  // Maximum number of largest-scale (coarsest) features per image used for
+  // preemptive coarse matching.
+  int num_coarse_features = 256;
+
+  // Maximum number of top-ranked neighbor images selected per image.
+  int max_num_neighbors = 24;
+
+  // Minimum number of coarse mutual matches required to select a pair.
+  int min_num_matches = 4;
+
+  // Always retain up to this many highest-scoring neighbors per image (with at
+  // least 1 coarse match) even if below min_num_matches, to preserve graph
+  // connectivity on weakly textured views.
+  int min_num_neighbors = 4;
+
+  // Maximum Lowe's ratio between best and second-best L2 descriptor distance
+  // during coarse matching.
+  double max_ratio = 0.8;
+
+  // Maximum L2 distance between L2-normalized coarse descriptors.
+  double max_distance = 0.7;
+
+  // Number of selected image pairs emitted per Next() batch.
+  int batch_size = 500;
+
+  // Number of images per GEMM tile during all-pairs coarse similarity voting.
+  int block_size = 8;
+
+  // Number of threads for coarse similarity voting (-1 for all available).
+  int num_threads = -1;
+
+  bool Check() const;
+
+  inline size_t CacheSize() const {
+    return std::max<size_t>(5 * static_cast<size_t>(max_num_neighbors), 100);
+  }
+};
+
 struct VocabTreePairingOptions {
   // Number of images to retrieve for each query image.
   int num_images = 100;
@@ -246,6 +285,39 @@ class ExhaustivePairGenerator : public PairGenerator {
   size_t start_idx1_ = 0;
   size_t start_idx2_ = 0;
   std::vector<std::pair<image_t, image_t>> image_pairs_;
+};
+
+// Selects candidate image pairs by matching only the coarsest (largest-scale)
+// features across all image pairs using tiled matrix multiplication, mutual
+// cross-checking, and Lowe's ratio test, then keeping each image's top-ranked
+// neighbors (symmetrized). Requires stored descriptors in the database (works
+// with any descriptor type without an external vocabulary tree).
+class PreemptivePairGenerator : public PairGenerator {
+ public:
+  using PairingOptions = PreemptivePairingOptions;
+
+  PreemptivePairGenerator(
+      const PreemptivePairingOptions& options,
+      const std::shared_ptr<FeatureMatcherCache>& cache,
+      std::function<bool(image_t, image_t)> image_pair_filter = {},
+      std::function<bool()> is_stopped = {});
+
+  PreemptivePairGenerator(
+      const PreemptivePairingOptions& options,
+      const std::shared_ptr<Database>& database,
+      std::function<bool(image_t, image_t)> image_pair_filter = {},
+      std::function<bool()> is_stopped = {});
+
+  void Reset() override;
+
+  bool HasFinished() const override;
+
+  std::vector<std::pair<image_t, image_t>> Next() override;
+
+ private:
+  const PreemptivePairingOptions options_;
+  std::vector<std::pair<image_t, image_t>> image_pairs_;
+  size_t current_idx_ = 0;
 };
 
 class VocabTreePairGenerator : public PairGenerator {

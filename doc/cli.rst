@@ -367,8 +367,9 @@ available as ``colmap [command]``:
 - ``feature_extractor``, ``feature_importer``: Perform feature extraction or
   import features for a set of images.
 
-- ``exhaustive_matcher``, ``vocab_tree_matcher``, ``sequential_matcher``,
-  ``spatial_matcher``, ``transitive_matcher``, ``matches_importer``:
+- ``exhaustive_matcher``, ``preemptive_matcher``, ``vocab_tree_matcher``,
+  ``sequential_matcher``, ``spatial_matcher``, ``transitive_matcher``,
+  ``matches_importer``:
   Perform feature matching after performing feature extraction.
 
 - ``geometric_verifier``: Run standalone geometric verification on existing

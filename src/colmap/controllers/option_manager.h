@@ -16,6 +16,7 @@ struct FeatureMatchingOptions;
 struct SiftMatchingOptions;
 struct TwoViewGeometryOptions;
 struct ExhaustivePairingOptions;
+struct PreemptivePairingOptions;
 struct SequentialPairingOptions;
 struct VocabTreePairingOptions;
 struct SpatialPairingOptions;
@@ -70,6 +71,7 @@ class OptionManager : public BaseOptionManager {
   void AddFeatureMatchingOptions();
   void AddTwoViewGeometryOptions();
   void AddExhaustivePairingOptions();
+  void AddPreemptivePairingOptions();
   void AddSequentialPairingOptions();
   void AddVocabTreePairingOptions();
   void AddSpatialPairingOptions();
@@ -104,6 +106,7 @@ class OptionManager : public BaseOptionManager {
   std::shared_ptr<FeatureMatchingOptions> feature_matching;
   std::shared_ptr<TwoViewGeometryOptions> two_view_geometry;
   std::shared_ptr<ExhaustivePairingOptions> exhaustive_pairing;
+  std::shared_ptr<PreemptivePairingOptions> preemptive_pairing;
   std::shared_ptr<SequentialPairingOptions> sequential_pairing;
   std::shared_ptr<VocabTreePairingOptions> vocab_tree_pairing;
   std::shared_ptr<SpatialPairingOptions> spatial_pairing;

@@ -969,5 +969,257 @@ TEST(ExistingMatchedPairGenerator, Nominal) {
   EXPECT_TRUE(generator.HasFinished());
 }
 
+TEST(PreemptivePairGenerator, SelectsOverlappingClustersAndBatching) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const Camera camera = Camera::CreateFromModelId(
+      1, SimplePinholeCameraModel::model_id, 1000, 1000, 1000);
+  const camera_t camera_id = database->WriteCamera(camera);
+
+  // Create two disjoint clusters of 4 images each + 1 empty image (9 images),
+  // using block_size=3 so diagonal and off-diagonal tiles are both exercised.
+  std::vector<image_t> image_ids;
+  for (int i = 0; i < 9; ++i) {
+    Image image;
+    image.SetName("img_" + std::to_string(i) + ".jpg");
+    image.SetCameraId(camera_id);
+    image_ids.push_back(database->WriteImage(image));
+  }
+
+  // Generate orthogonal-ish unit descriptors for cluster A (0..3) and B (4..7).
+  // Put true shared features at large scale (10.0) and noisy distractors at
+  // small scale (1.0) so top-scale selection must pick the shared features.
+  auto make_cluster_desc = [](int cluster_id, int feat_idx) {
+    Eigen::RowVectorXf v = Eigen::RowVectorXf::Zero(128);
+    const int base = (cluster_id * 64 + feat_idx * 4) % 128;
+    v(base) = 1.0f;
+    v((base + 1) % 128) = 0.5f;
+    v((base + 2) % 128) = 0.25f;
+    v.normalize();
+    return v;
+  };
+
+  for (int i = 0; i < 8; ++i) {
+    const int cluster = i / 4;
+    const int kShared = 12;
+    const int kDistractors = 30;
+    FeatureKeypoints kps;
+    FeatureDescriptors desc(
+        FeatureExtractorType::SIFT,
+        FeatureDescriptorsData::Zero(kShared + kDistractors + 1, 128));
+    // 1 zero-norm row at high scale (must be dropped cleanly).
+    kps.emplace_back(10.0f, 10.0f, 20.0f, 0.0f);
+    // Fine-scale distractors.
+    for (int d = 0; d < kDistractors; ++d) {
+      kps.emplace_back(20.0f + d, 20.0f, 1.0f, 0.0f);
+      desc.data(1 + d, (i * 13 + d * 7) % 128) = 200;
+    }
+    // Coarse-scale shared descriptors for this cluster.
+    for (int s = 0; s < kShared; ++s) {
+      kps.emplace_back(50.0f + s, 50.0f, 10.0f + 0.1f * s, 0.0f);
+      const Eigen::RowVectorXf v = make_cluster_desc(cluster, s);
+      for (int c = 0; c < 128; ++c) {
+        desc.data(1 + kDistractors + s, c) =
+            static_cast<uint8_t>(std::round(255.0f * v(c)));
+      }
+    }
+    database->WriteKeypoints(image_ids[i], kps);
+    database->WriteDescriptors(image_ids[i], desc);
+  }
+  // Image 8 has zero features.
+  database->WriteKeypoints(image_ids[8], FeatureKeypoints());
+  database->WriteDescriptors(
+      image_ids[8],
+      FeatureDescriptors(FeatureExtractorType::SIFT,
+                         FeatureDescriptorsData(0, 128)));
+
+  PreemptivePairingOptions options;
+  options.num_coarse_features = 16;
+  options.max_num_neighbors = 10;
+  options.min_num_matches = 6;
+  options.min_num_neighbors = 0;
+  options.block_size = 3;
+  options.batch_size = 5;
+  options.num_threads = 4;
+
+  PreemptivePairGenerator gen_mt(options, database);
+  std::vector<std::pair<image_t, image_t>> pairs_mt;
+  int num_batches = 0;
+  while (!gen_mt.HasFinished()) {
+    const auto batch = gen_mt.Next();
+    EXPECT_LE(batch.size(), static_cast<size_t>(options.batch_size));
+    pairs_mt.insert(pairs_mt.end(), batch.begin(), batch.end());
+    ++num_batches;
+  }
+  EXPECT_EQ(num_batches, 3);       // 12 pairs / batch_size 5 -> 5, 5, 2.
+  EXPECT_EQ(pairs_mt.size(), 12);  // C(4,2) + C(4,2) = 12 within-cluster pairs.
+
+  for (const auto& [id1, id2] : pairs_mt) {
+    EXPECT_LT(id1, id2);
+    // Cluster A is ids 1..4, cluster B is ids 5..8, empty is id 9.
+    EXPECT_NE(id1, image_ids[8]);
+    EXPECT_NE(id2, image_ids[8]);
+    EXPECT_EQ((id1 - 1) / 4, (id2 - 1) / 4);
+  }
+
+  // Reset reproduces exact same sequence, and 1-thread output matches 4-thread.
+  gen_mt.Reset();
+  EXPECT_EQ(gen_mt.AllPairs(), pairs_mt);
+
+  options.num_threads = 1;
+  PreemptivePairGenerator gen_st(options, database);
+  EXPECT_EQ(gen_st.AllPairs(), pairs_mt);
+}
+
+TEST(PreemptivePairGenerator, FloatNeuralDescriptorsAndOptionsCheck) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const Camera camera = Camera::CreateFromModelId(
+      1, SimplePinholeCameraModel::model_id, 1000, 1000, 1000);
+  const camera_t camera_id = database->WriteCamera(camera);
+
+  std::vector<image_t> image_ids;
+  for (int i = 0; i < 4; ++i) {
+    Image image;
+    image.SetName("aliked_" + std::to_string(i) + ".jpg");
+    image.SetCameraId(camera_id);
+    image_ids.push_back(database->WriteImage(image));
+  }
+
+  // Pairs (0,1) share first 10 float ALIKED descriptors (all scale=1.0),
+  // pairs (2,3) share a disjoint set of 10 descriptors.
+  for (int i = 0; i < 4; ++i) {
+    const int cluster = i / 2;
+    FeatureKeypoints kps(20);
+    FeatureDescriptorsFloatData fdata =
+        FeatureDescriptorsFloatData::Zero(20, 128);
+    for (int f = 0; f < 10; ++f) {
+      kps[f] = FeatureKeypoint(10.0f + f, 10.0f, 1.0f, 0.0f);
+      fdata(f, cluster * 64 + f * 3) = 1.0f;
+      fdata(f, cluster * 64 + f * 3 + 1) = 0.4f;
+    }
+    for (int f = 10; f < 20; ++f) {
+      kps[f] = FeatureKeypoint(50.0f + f, 50.0f, 1.0f, 0.0f);
+      fdata(f, (i * 19 + f * 5) % 128) = 1.0f;
+    }
+    database->WriteKeypoints(image_ids[i], kps);
+    database->WriteDescriptors(
+        image_ids[i],
+        FeatureDescriptorsFloat(FeatureExtractorType::ALIKED_N32, fdata)
+            .ToBytes());
+  }
+
+  PreemptivePairingOptions options;
+  options.num_coarse_features = 10;  // Tie-break by index keeps first 10!
+  options.max_num_neighbors = 2;
+  options.min_num_matches = 5;
+  options.min_num_neighbors = 0;
+  PreemptivePairGenerator generator(options, database);
+  EXPECT_THAT(generator.AllPairs(),
+              testing::ElementsAre(std::make_pair(image_ids[0], image_ids[1]),
+                                   std::make_pair(image_ids[2], image_ids[3])));
+
+  PreemptivePairingOptions bad_options;
+  bad_options.min_num_neighbors = bad_options.max_num_neighbors + 1;
+  EXPECT_FALSE(bad_options.Check());
+}
+
+TEST(PreemptivePairGenerator, EdgeCasesRankingFilterAndCancellation) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const Camera camera = Camera::CreateFromModelId(
+      1, SimplePinholeCameraModel::model_id, 1000, 1000, 1000);
+  const camera_t camera_id = database->WriteCamera(camera);
+
+  std::vector<image_t> ids;
+  for (int i = 0; i < 6; ++i) {
+    Image image;
+    image.SetName("edge_" + std::to_string(i) + ".jpg");
+    image.SetCameraId(camera_id);
+    ids.push_back(database->WriteImage(image));
+  }
+
+  auto write_float_desc = [&](image_t id,
+                              const std::vector<Eigen::RowVectorXf>& rows) {
+    FeatureKeypoints kps(rows.size());
+    FeatureDescriptorsFloatData fdata(rows.size(), 16);
+    for (size_t r = 0; r < rows.size(); ++r) {
+      kps[r] = FeatureKeypoint(1.0f + r, 1.0f, 1.0f, 0.0f);
+      fdata.row(r) = rows[r];
+    }
+    database->WriteKeypoints(id, kps);
+    database->WriteDescriptors(
+        id,
+        FeatureDescriptorsFloat(FeatureExtractorType::ALIKED_N32, fdata)
+            .ToBytes());
+  };
+
+  auto basis = [](int idx, float sign = 1.0f) {
+    Eigen::RowVectorXf v = Eigen::RowVectorXf::Zero(16);
+    v(idx) = sign;
+    return v;
+  };
+
+  // Image 0 has 6 basis features (0..5).
+  // Image 1 shares 5 of them (0..4) -> 5 votes with image 0.
+  // Image 2 shares 2 of them (0..1) -> 2 votes with image 0 (and 2 with 1).
+  // Image 3 has exact DUPLICATE copies of basis(0) -> 0 votes (ratio rejects!).
+  // Image 4 has single antipodal feature -basis(15), Image 5 has +basis(15):
+  //   at max_distance == 2.0 (inclusive), singleton (4, 5) must match (1 vote)!
+  write_float_desc(
+      ids[0], {basis(0), basis(1), basis(2), basis(3), basis(4), basis(5)});
+  write_float_desc(ids[1], {basis(0), basis(1), basis(2), basis(3), basis(4)});
+  write_float_desc(ids[2], {basis(0), basis(1), basis(10)});
+  write_float_desc(ids[3], {basis(0), basis(0)});
+  write_float_desc(ids[4], {basis(15, -1.0f)});
+  write_float_desc(ids[5], {basis(15, 1.0f)});
+
+  // Verify duplicate rejection, top-1 selection, weak-neighbor fallback, and
+  // antipodal distance == 2.0 boundary.
+  {
+    PreemptivePairingOptions opts;
+    opts.num_coarse_features = 16;
+    opts.max_num_neighbors = 1;
+    opts.min_num_matches = 4;
+    opts.min_num_neighbors = 1;
+    opts.max_distance = 2.0;
+    opts.num_threads = 1;
+    PreemptivePairGenerator gen(opts, database);
+    // Image 0 picks 1 (5 votes); Image 1 picks 0 (5 votes);
+    // Image 2 picks 0 (2 votes via tie-break over 1, kept by
+    // min_num_neighbors); Image 3 has 0 votes (duplicates rejected!); Image 4 &
+    // 5 pick each other (1 vote at distance 2.0).
+    EXPECT_THAT(gen.AllPairs(),
+                testing::ElementsAre(std::make_pair(ids[0], ids[1]),
+                                     std::make_pair(ids[0], ids[2]),
+                                     std::make_pair(ids[4], ids[5])));
+  }
+
+  // Verify image_pair_filter excludes (ids[0], ids[1]) BEFORE consuming
+  // image 0's max_num_neighbors = 1 budget, so image 0 selects ids[2] instead.
+  {
+    PreemptivePairingOptions opts;
+    opts.num_coarse_features = 16;
+    opts.max_num_neighbors = 1;
+    opts.min_num_matches = 1;
+    opts.min_num_neighbors = 0;
+    opts.max_distance = 0.7;
+    auto filter = [&](image_t a, image_t b) {
+      return !((a == ids[0] && b == ids[1]) || (a == ids[1] && b == ids[0]));
+    };
+    PreemptivePairGenerator gen(opts, database, filter);
+    EXPECT_THAT(gen.AllPairs(),
+                testing::ElementsAre(std::make_pair(ids[0], ids[2]),
+                                     std::make_pair(ids[1], ids[2])));
+  }
+
+  // Verify cancellation callback stops generation and produces no pairs.
+  {
+    PreemptivePairingOptions opts;
+    opts.num_threads = 2;
+    PreemptivePairGenerator gen(
+        opts, database, /*image_pair_filter=*/{}, []() { return true; });
+    EXPECT_TRUE(gen.HasFinished());
+    EXPECT_TRUE(gen.Next().empty());
+  }
+}
+
 }  // namespace
 }  // namespace colmap
