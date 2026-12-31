@@ -171,12 +171,6 @@ Camera ImageReader::CreateCameraFromMetadata(
       exif_focal_length.has_value() ? CameraSource::EXIF : CameraSource::GUESS);
 }
 
-const ImageReaderOptions& ImageReader::Options() const { return options_; }
-
-const std::vector<std::string>& ImageReader::ImageNames() const {
-  return options_.image_names;
-}
-
 bool ImageReader::NeedsBitmapForGroupKey() const {
   return !HasExistingCamera() &&
          (options_.camera_mode == CameraMode::AUTO ||
@@ -184,146 +178,127 @@ bool ImageReader::NeedsBitmapForGroupKey() const {
           options_.camera_mode == CameraMode::PER_FOLDER_AND_RESOLUTION);
 }
 
-ImageReader::DecodeMode ImageReader::PlanDecode(
-    const std::string& image_name) const {
+bool ImageReader::HasExistingFeatures(const std::string& image_name) const {
   DatabaseTransaction database_transaction(database_);
   const std::optional<Image> existing =
       database_->ReadImageWithName(image_name);
-  if (existing.has_value() && database_->ExistsKeypoints(existing->ImageId()) &&
-      database_->ExistsDescriptors(existing->ImageId())) {
-    return NeedsBitmapForGroupKey() ? DecodeMode::kMetadataOnly
-                                    : DecodeMode::kSkip;
-  }
-  return DecodeMode::kFull;
+  return existing.has_value() &&
+         database_->ExistsKeypoints(existing->ImageId()) &&
+         database_->ExistsDescriptors(existing->ImageId());
 }
 
-ImageReader::DecodedImage ImageReader::DecodeImage(
-    const ImageReaderOptions& options,
-    const std::string& image_name,
-    const DecodeMode mode,
-    const int max_image_size,
-    const bool read_mask) {
-  DecodedImage decoded;
-  decoded.image_name = image_name;
-  decoded.mode = mode;
-  decoded.max_image_size = max_image_size;
+ImageReader::RawImage ImageReader::ReadFullImage(const size_t image_index,
+                                                 const int max_image_size,
+                                                 const bool read_mask) const {
+  RawImage raw;
+  raw.image_index = image_index;
+  raw.max_image_size = max_image_size;
+  raw.skip_pixels = false;
 
-  if (mode == DecodeMode::kSkip) {
-    return decoded;
-  }
-
-  const std::filesystem::path image_path = options.image_path / image_name;
-
-  if (mode == DecodeMode::kMetadataOnly) {
-    Bitmap header_bitmap;
-    if (header_bitmap.ReadMetaData(image_path)) {
-      decoded.bitmap_ok = true;
-      decoded.orig_width = header_bitmap.Width();
-      decoded.orig_height = header_bitmap.Height();
-      decoded.exif_camera_info = header_bitmap.GetExifCameraInfo();
-    }
-    return decoded;
-  }
+  const std::string& image_name = options_.image_names.at(image_index);
+  const std::filesystem::path image_path = options_.image_path / image_name;
 
   auto bitmap = std::make_unique<Bitmap>();
-  if (!bitmap->Read(image_path, /*as_rgb=*/options.as_rgb)) {
-    return decoded;
+  if (!bitmap->Read(image_path, /*as_rgb=*/options_.as_rgb)) {
+    return raw;
   }
 
-  decoded.bitmap_ok = true;
-  decoded.orig_width = bitmap->Width();
-  decoded.orig_height = bitmap->Height();
-  decoded.exif_camera_info = bitmap->GetExifCameraInfo();
-  decoded.exif_focal_length = bitmap->ExifFocalLength();
-  decoded.exif_latitude = bitmap->ExifLatitude();
-  decoded.exif_longitude = bitmap->ExifLongitude();
-  decoded.exif_altitude = bitmap->ExifAltitude();
-  decoded.exif_orientation = bitmap->ExifOrientation();
+  raw.bitmap_ok = true;
+  raw.orig_width = bitmap->Width();
+  raw.orig_height = bitmap->Height();
+  raw.exif_camera_info = bitmap->GetExifCameraInfo();
+  raw.exif_focal_length = bitmap->ExifFocalLength();
+  raw.exif_latitude = bitmap->ExifLatitude();
+  raw.exif_longitude = bitmap->ExifLongitude();
+  raw.exif_altitude = bitmap->ExifAltitude();
+  raw.exif_orientation = bitmap->ExifOrientation();
 
   if (max_image_size > 0) {
     bitmap->Thumbnail(max_image_size);
   }
-  decoded.bitmap = std::move(bitmap);
+  raw.bitmap = std::move(bitmap);
 
-  if (read_mask && !options.mask_path.empty()) {
-    auto mask_path = options.mask_path / (image_name + ".png");
+  if (read_mask && !options_.mask_path.empty()) {
+    auto mask_path = options_.mask_path / (image_name + ".png");
     if (!ExistsFile(mask_path)) {
       bool exists_mask = false;
       // Try replacing extension with .png
       const size_t last_dot = image_name.find_last_of('.');
       if (last_dot != std::string::npos) {
         auto alt_mask_path =
-            options.mask_path / (image_name.substr(0, last_dot) + ".png");
+            options_.mask_path / (image_name.substr(0, last_dot) + ".png");
         if (ExistsFile(alt_mask_path)) {
           mask_path = std::move(alt_mask_path);
           exists_mask = true;
         }
       }
       if (!exists_mask) {
-        decoded.mask_ok = false;
-        decoded.mask_error =
-            "Mask at " + mask_path.string() + " does not exist.";
-        return decoded;
+        raw.mask_ok = false;
+        raw.mask_error = "Mask at " + mask_path.string() + " does not exist.";
+        return raw;
       }
     }
     auto mask = std::make_unique<Bitmap>();
     if (!mask->Read(mask_path, /*as_rgb=*/false)) {
-      decoded.mask_ok = false;
-      decoded.mask_error =
+      raw.mask_ok = false;
+      raw.mask_error =
           "Failed to read invalid mask file at: " + mask_path.string();
-      return decoded;
+      return raw;
     }
-    decoded.mask = std::move(mask);
+    raw.mask = std::move(mask);
   }
 
-  return decoded;
+  return raw;
 }
 
-ImageReader::Status ImageReader::Next(Rig* rig,
+ImageReader::RawImage ImageReader::Read(const size_t image_index,
+                                        const int max_image_size,
+                                        const bool read_mask) const {
+  THROW_CHECK_LT(image_index, options_.image_names.size());
+  const std::string& image_name = options_.image_names.at(image_index);
+
+  if (HasExistingFeatures(image_name)) {
+    RawImage raw;
+    raw.image_index = image_index;
+    raw.max_image_size = max_image_size;
+    raw.skip_pixels = true;
+    if (NeedsBitmapForGroupKey()) {
+      Bitmap header_bitmap;
+      if (header_bitmap.ReadMetaData(options_.image_path / image_name)) {
+        raw.bitmap_ok = true;
+        raw.orig_width = header_bitmap.Width();
+        raw.orig_height = header_bitmap.Height();
+        raw.exif_camera_info = header_bitmap.GetExifCameraInfo();
+      }
+    }
+    return raw;
+  }
+
+  return ReadFullImage(image_index, max_image_size, read_mask);
+}
+
+ImageReader::Status ImageReader::Next(RawImage raw_image,
+                                      Rig* rig,
                                       Camera* camera,
                                       Image* image,
                                       PosePrior* pose_prior,
                                       Bitmap* bitmap,
                                       Bitmap* mask) {
-  THROW_CHECK_LT(image_index_, options_.image_names.size());
-  const std::string& image_name = options_.image_names.at(image_index_);
-  const DecodeMode mode = PlanDecode(image_name);
-  DecodedImage decoded = DecodeImage(options_,
-                                     image_name,
-                                     mode,
-                                     /*max_image_size=*/-1,
-                                     /*read_mask=*/mask != nullptr);
-  return NextFromDecoded(
-      std::move(decoded), rig, camera, image, pose_prior, bitmap, mask);
-}
-
-ImageReader::Status ImageReader::NextFromDecoded(DecodedImage decoded,
-                                                 Rig* rig,
-                                                 Camera* camera,
-                                                 Image* image,
-                                                 PosePrior* pose_prior,
-                                                 Bitmap* bitmap,
-                                                 Bitmap* mask) {
   THROW_CHECK_NOTNULL(rig);
   THROW_CHECK_NOTNULL(camera);
   THROW_CHECK_NOTNULL(image);
   THROW_CHECK_NOTNULL(pose_prior);
   THROW_CHECK_NOTNULL(bitmap);
   THROW_CHECK_LT(image_index_, options_.image_names.size());
+  THROW_CHECK_EQ(raw_image.image_index, image_index_);
 
   const std::string& image_name = options_.image_names.at(image_index_);
-  THROW_CHECK_EQ(decoded.image_name, image_name);
 
-  // If pre-decoding skipped pixels expecting an existing DB entry, check
-  // whether a full decode is still needed before advancing image_index_ or
-  // opening the assignment transaction.
-  if (decoded.mode != DecodeMode::kFull &&
-      PlanDecode(image_name) == DecodeMode::kFull) {
-    decoded = DecodeImage(options_,
-                          image_name,
-                          DecodeMode::kFull,
-                          decoded.max_image_size,
-                          /*read_mask=*/mask != nullptr);
+  // If Read() skipped pixel decoding expecting an existing DB entry that has
+  // since been removed, fall back to a full read outside the DB transaction.
+  if (raw_image.skip_pixels && !HasExistingFeatures(image_name)) {
+    raw_image = ReadFullImage(
+        image_index_, raw_image.max_image_size, /*read_mask=*/mask != nullptr);
   }
 
   image_index_ += 1;
@@ -357,11 +332,11 @@ ImageReader::Status ImageReader::NextFromDecoded(DecodedImage decoded,
     if (exists_keypoints && exists_descriptors) {
       std::optional<internal::CameraGroupKey> group_key;
       if (needs_bitmap_for_group_key) {
-        if (decoded.bitmap_ok) {
+        if (raw_image.bitmap_ok) {
           group_key = ComputeCameraGroupKey(image_folder,
-                                            decoded.orig_width,
-                                            decoded.orig_height,
-                                            &decoded.exif_camera_info);
+                                            raw_image.orig_width,
+                                            raw_image.orig_height,
+                                            &raw_image.exif_camera_info);
         }
       } else {
         group_key = ComputeCameraGroupKey(
@@ -375,17 +350,17 @@ ImageReader::Status ImageReader::NextFromDecoded(DecodedImage decoded,
   }
 
   //////////////////////////////////////////////////////////////////////////////
-  // Validate decoded image and mask.
+  // Validate read image and mask.
   //////////////////////////////////////////////////////////////////////////////
 
-  if (!decoded.bitmap_ok || decoded.bitmap == nullptr) {
+  if (!raw_image.bitmap_ok || raw_image.bitmap == nullptr) {
     return Status::BITMAP_ERROR;
   }
 
   if (mask && !options_.mask_path.empty()) {
-    if (!decoded.mask_ok || decoded.mask == nullptr) {
-      if (!decoded.mask_error.empty()) {
-        LOG(ERROR) << decoded.mask_error;
+    if (!raw_image.mask_ok || raw_image.mask == nullptr) {
+      if (!raw_image.mask_error.empty()) {
+        LOG(ERROR) << raw_image.mask_error;
       }
       return Status::MASK_ERROR;
     }
@@ -395,8 +370,8 @@ ImageReader::Status ImageReader::NextFromDecoded(DecodedImage decoded,
   // Check for well-formed data and assign camera/rig.
   //////////////////////////////////////////////////////////////////////////////
 
-  const size_t orig_width = static_cast<size_t>(decoded.orig_width);
-  const size_t orig_height = static_cast<size_t>(decoded.orig_height);
+  const size_t orig_width = static_cast<size_t>(raw_image.orig_width);
+  const size_t orig_height = static_cast<size_t>(raw_image.orig_height);
 
   if (exists_image) {
     Camera current_camera = database_->ReadCamera(image->CameraId());
@@ -408,9 +383,9 @@ ImageReader::Status ImageReader::NextFromDecoded(DecodedImage decoded,
 
     if (const std::optional<internal::CameraGroupKey> group_key =
             ComputeCameraGroupKey(image_folder,
-                                  decoded.orig_width,
-                                  decoded.orig_height,
-                                  &decoded.exif_camera_info);
+                                  raw_image.orig_width,
+                                  raw_image.orig_height,
+                                  &raw_image.exif_camera_info);
         group_key.has_value()) {
       const auto [it, inserted] =
           camera_group_to_id_.try_emplace(*group_key, current_camera.camera_id);
@@ -426,9 +401,9 @@ ImageReader::Status ImageReader::NextFromDecoded(DecodedImage decoded,
       }
     }
 
-    *bitmap = std::move(*decoded.bitmap);
-    if (mask && decoded.mask != nullptr) {
-      *mask = std::move(*decoded.mask);
+    *bitmap = std::move(*raw_image.bitmap);
+    if (mask && raw_image.mask != nullptr) {
+      *mask = std::move(*raw_image.mask);
     }
     *camera = std::move(current_camera);
     *rig = ReadOrCreateRigForCamera(database_, *camera);
@@ -440,9 +415,9 @@ ImageReader::Status ImageReader::NextFromDecoded(DecodedImage decoded,
 
   const std::optional<internal::CameraGroupKey> group_key =
       ComputeCameraGroupKey(image_folder,
-                            decoded.orig_width,
-                            decoded.orig_height,
-                            &decoded.exif_camera_info);
+                            raw_image.orig_width,
+                            raw_image.orig_height,
+                            &raw_image.exif_camera_info);
   const auto it = group_key.has_value() ? camera_group_to_id_.find(*group_key)
                                         : camera_group_to_id_.end();
   if (it != camera_group_to_id_.end()) {
@@ -454,8 +429,9 @@ ImageReader::Status ImageReader::NextFromDecoded(DecodedImage decoded,
     }
     assigned_rig = ReadOrCreateRigForCamera(database_, assigned_camera);
   } else {
-    assigned_camera = CreateCameraFromMetadata(
-        decoded.orig_width, decoded.orig_height, decoded.exif_focal_length);
+    assigned_camera = CreateCameraFromMetadata(raw_image.orig_width,
+                                               raw_image.orig_height,
+                                               raw_image.exif_focal_length);
     if (!assigned_camera.VerifyParams()) {
       return Status::CAMERA_PARAM_ERROR;
     }
@@ -472,11 +448,12 @@ ImageReader::Status ImageReader::NextFromDecoded(DecodedImage decoded,
   // Extract GPS data.
   //////////////////////////////////////////////////////////////////////////////
 
-  if (decoded.exif_latitude.has_value() && decoded.exif_longitude.has_value() &&
-      decoded.exif_altitude.has_value()) {
-    pose_prior->position = Eigen::Vector3d(*decoded.exif_latitude,
-                                           *decoded.exif_longitude,
-                                           *decoded.exif_altitude);
+  if (raw_image.exif_latitude.has_value() &&
+      raw_image.exif_longitude.has_value() &&
+      raw_image.exif_altitude.has_value()) {
+    pose_prior->position = Eigen::Vector3d(*raw_image.exif_latitude,
+                                           *raw_image.exif_longitude,
+                                           *raw_image.exif_altitude);
     pose_prior->coordinate_system = PosePrior::CoordinateSystem::WGS84;
   }
 
@@ -484,16 +461,17 @@ ImageReader::Status ImageReader::NextFromDecoded(DecodedImage decoded,
   // Extract Gravity from Orientation.
   //////////////////////////////////////////////////////////////////////////////
 
-  if (decoded.exif_orientation.has_value()) {
-    const auto gravity = GravityFromExifOrientation(*decoded.exif_orientation);
+  if (raw_image.exif_orientation.has_value()) {
+    const auto gravity =
+        GravityFromExifOrientation(*raw_image.exif_orientation);
     if (gravity.has_value()) {
       pose_prior->gravity = gravity.value();
     }
   }
 
-  *bitmap = std::move(*decoded.bitmap);
-  if (mask && decoded.mask != nullptr) {
-    *mask = std::move(*decoded.mask);
+  *bitmap = std::move(*raw_image.bitmap);
+  if (mask && raw_image.mask != nullptr) {
+    *mask = std::move(*raw_image.mask);
   }
   *camera = std::move(assigned_camera);
   *rig = std::move(assigned_rig);

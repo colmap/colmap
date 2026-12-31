@@ -73,24 +73,13 @@ struct ImageData {
   FeatureDescriptors descriptors;
 };
 
-struct DecodeRequest {
-  size_t index = 0;
-  std::string image_name;
-  ImageReader::DecodeMode mode = ImageReader::DecodeMode::kFull;
-};
-
-struct DecodeResult {
-  size_t index = 0;
-  ImageReader::DecodedImage decoded;
-};
-
-class ImageDecoderThread : public Thread {
+class ImageReaderThread : public Thread {
  public:
-  ImageDecoderThread(const ImageReaderOptions& reader_options,
-                     int max_image_size,
-                     JobQueue<DecodeRequest>* input_queue,
-                     JobQueue<DecodeResult>* output_queue)
-      : reader_options_(reader_options),
+  ImageReaderThread(const ImageReader* image_reader,
+                    int max_image_size,
+                    JobQueue<size_t>* input_queue,
+                    JobQueue<ImageReader::RawImage>* output_queue)
+      : image_reader_(image_reader),
         max_image_size_(max_image_size),
         input_queue_(input_queue),
         output_queue_(output_queue) {}
@@ -103,17 +92,14 @@ class ImageDecoderThread : public Thread {
         if (!input_job.IsValid()) {
           break;
         }
-        auto& req = input_job.Data();
-        DecodeResult result;
-        result.index = req.index;
+        const size_t image_index = input_job.Data();
+        ImageReader::RawImage raw_image;
+        raw_image.image_index = image_index;
         if (!IsStopped()) {
-          result.decoded = ImageReader::DecodeImage(reader_options_,
-                                                    req.image_name,
-                                                    req.mode,
-                                                    max_image_size_,
-                                                    /*read_mask=*/true);
+          raw_image = image_reader_->Read(
+              image_index, max_image_size_, /*read_mask=*/true);
         }
-        if (!output_queue_->Push(std::move(result))) {
+        if (!output_queue_->Push(std::move(raw_image))) {
           break;
         }
       }
@@ -124,10 +110,10 @@ class ImageDecoderThread : public Thread {
     }
   }
 
-  const ImageReaderOptions& reader_options_;
+  const ImageReader* image_reader_;
   const int max_image_size_;
-  JobQueue<DecodeRequest>* input_queue_;
-  JobQueue<DecodeResult>* output_queue_;
+  JobQueue<size_t>* input_queue_;
+  JobQueue<ImageReader::RawImage>* output_queue_;
 };
 
 class FeatureExtractorThread : public Thread {
@@ -532,27 +518,27 @@ class FeatureExtractorController : public Thread {
     const bool has_per_image_masks = !reader_options_.mask_path.empty();
     const size_t max_in_flight = std::min<size_t>(
         static_cast<size_t>(num_threads_) * 2, has_per_image_masks ? 8 : 16);
-    std::unique_ptr<JobQueue<DecodeRequest>> decode_queue;
-    std::unique_ptr<JobQueue<DecodeResult>> decoded_queue;
-    std::vector<std::unique_ptr<Thread>> decoders;
-    bool decoders_started = false;
+    std::unique_ptr<JobQueue<size_t>> read_queue;
+    std::unique_ptr<JobQueue<ImageReader::RawImage>> raw_queue;
+    std::vector<std::unique_ptr<Thread>> readers;
+    bool readers_started = false;
     bool extractors_started = false;
     bool writer_started = false;
 
     auto shutdown = [&](bool drain) {
-      if (decoders_started) {
+      if (readers_started) {
         if (drain) {
-          decode_queue->Wait();
+          read_queue->Wait();
         } else {
-          decode_queue->Clear();
-          decoded_queue->Clear();
+          read_queue->Clear();
+          raw_queue->Clear();
         }
-        decode_queue->Stop();
-        decoded_queue->Stop();
-        for (auto& decoder : decoders) {
-          capture_wait(decoder.get());
+        read_queue->Stop();
+        raw_queue->Stop();
+        for (auto& reader : readers) {
+          capture_wait(reader.get());
         }
-        decoders_started = false;
+        readers_started = false;
       }
       if (extractors_started) {
         if (drain) {
@@ -603,30 +589,29 @@ class FeatureExtractorController : public Thread {
 
       if (num_images > 0) {
         const int max_image_size = extraction_options_.EffMaxImageSize();
-        const int num_decoder_threads =
+        const int num_reader_threads =
             std::min<int>(num_threads_, static_cast<int>(num_images));
-        decode_queue = std::make_unique<JobQueue<DecodeRequest>>(max_in_flight);
-        decoded_queue = std::make_unique<JobQueue<DecodeResult>>(max_in_flight);
-        for (int i = 0; i < num_decoder_threads; ++i) {
-          decoders.emplace_back(
-              std::make_unique<ImageDecoderThread>(image_reader_.Options(),
-                                                   max_image_size,
-                                                   decode_queue.get(),
-                                                   decoded_queue.get()));
-          decoders.back()->Start();
+        read_queue = std::make_unique<JobQueue<size_t>>(max_in_flight);
+        raw_queue =
+            std::make_unique<JobQueue<ImageReader::RawImage>>(max_in_flight);
+        for (int i = 0; i < num_reader_threads; ++i) {
+          readers.emplace_back(
+              std::make_unique<ImageReaderThread>(&image_reader_,
+                                                  max_image_size,
+                                                  read_queue.get(),
+                                                  raw_queue.get()));
+          readers.back()->Start();
         }
-        decoders_started = true;
+        readers_started = true;
 
-        const std::vector<std::string>& image_names =
-            image_reader_.ImageNames();
-        FlatHashMap<size_t, ImageReader::DecodedImage> reordered;
+        FlatHashMap<size_t, ImageReader::RawImage> reordered;
         size_t next_submit = 0;
         size_t next_consume = 0;
         size_t in_flight = 0;
         bool aborted = false;
 
-        // Decode and resize images in parallel across bounded worker queues
-        // while consuming results in strict ImageNames() order so ImageReader
+        // Read, decode, and resize images in parallel across bounded worker
+        // queues while consuming RawImages in strict index order so ImageReader
         // camera/rig grouping stays deterministic.
         while (next_consume < num_images) {
           if (IsStopped()) {
@@ -635,21 +620,9 @@ class FeatureExtractorController : public Thread {
           }
 
           while (next_submit < num_images && in_flight < max_in_flight) {
-            const std::string& image_name = image_names[next_submit];
-            const ImageReader::DecodeMode mode =
-                image_reader_.PlanDecode(image_name);
-            if (mode == ImageReader::DecodeMode::kSkip) {
-              ImageReader::DecodedImage skipped;
-              skipped.image_name = image_name;
-              skipped.mode = ImageReader::DecodeMode::kSkip;
-              skipped.max_image_size = max_image_size;
-              reordered.emplace(next_submit, std::move(skipped));
-            } else {
-              DecodeRequest req{next_submit, image_name, mode};
-              if (!decode_queue->Push(std::move(req))) {
-                aborted = true;
-                break;
-              }
+            if (!read_queue->Push(next_submit)) {
+              aborted = true;
+              break;
             }
             ++next_submit;
             ++in_flight;
@@ -660,13 +633,13 @@ class FeatureExtractorController : public Thread {
           }
 
           while (reordered.find(next_consume) == reordered.end()) {
-            auto result_job = decoded_queue->Pop();
+            auto result_job = raw_queue->Pop();
             if (!result_job.IsValid()) {
               aborted = true;
               break;
             }
-            auto& res = result_job.Data();
-            reordered.emplace(res.index, std::move(res.decoded));
+            auto& raw = result_job.Data();
+            reordered.emplace(raw.image_index, std::move(raw));
           }
 
           if (aborted || IsStopped()) {
@@ -675,7 +648,7 @@ class FeatureExtractorController : public Thread {
           }
 
           auto it = reordered.find(next_consume);
-          ImageReader::DecodedImage decoded = std::move(it->second);
+          ImageReader::RawImage raw_image = std::move(it->second);
           reordered.erase(it);
           --in_flight;
           ++next_consume;
@@ -683,14 +656,13 @@ class FeatureExtractorController : public Thread {
           ImageData image_data;
           image_data.bitmap = std::make_unique<Bitmap>();
           Bitmap mask;
-          image_data.status =
-              image_reader_.NextFromDecoded(std::move(decoded),
-                                            &image_data.rig,
-                                            &image_data.camera,
-                                            &image_data.image,
-                                            &image_data.pose_prior,
-                                            image_data.bitmap.get(),
-                                            &mask);
+          image_data.status = image_reader_.Next(std::move(raw_image),
+                                                 &image_data.rig,
+                                                 &image_data.camera,
+                                                 &image_data.image,
+                                                 &image_data.pose_prior,
+                                                 image_data.bitmap.get(),
+                                                 &mask);
           if (!mask.IsEmpty()) {
             image_data.mask = std::make_unique<Bitmap>(std::move(mask));
           }
@@ -772,9 +744,15 @@ class FeatureImporterController : public Thread {
       Image image;
       PosePrior pose_prior;
       Bitmap bitmap;
-      if (image_reader.Next(
-              &rig, &camera, &image, &pose_prior, &bitmap, nullptr) !=
-          ImageReader::Status::SUCCESS) {
+      if (image_reader.Next(image_reader.Read(image_reader.NextIndex(),
+                                              /*max_image_size=*/-1,
+                                              /*read_mask=*/false),
+                            &rig,
+                            &camera,
+                            &image,
+                            &pose_prior,
+                            &bitmap,
+                            nullptr) != ImageReader::Status::SUCCESS) {
         continue;
       }
 

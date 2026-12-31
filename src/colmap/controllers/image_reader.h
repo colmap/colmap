@@ -114,16 +114,10 @@ class ImageReader {
     CAMERA_PARAM_ERROR
   };
 
-  enum class DecodeMode {
-    kSkip,
-    kMetadataOnly,
-    kFull,
-  };
-
-  struct DecodedImage {
-    std::string image_name;
-    DecodeMode mode = DecodeMode::kFull;
+  struct RawImage {
+    size_t image_index = 0;
     int max_image_size = -1;
+    bool skip_pixels = false;
     bool bitmap_ok = false;
     bool mask_ok = true;
     std::string mask_error;
@@ -141,41 +135,27 @@ class ImageReader {
 
   ImageReader(const ImageReaderOptions& options, Database* database);
 
-  // Thread-safe helper that decodes an image (and optional per-image mask)
-  // without touching the database. When `max_image_size > 0`, full-resolution
-  // dimensions and EXIF metadata are captured before downscaling the bitmap via
-  // Bitmap::Thumbnail(max_image_size).
-  static DecodedImage DecodeImage(const ImageReaderOptions& options,
-                                  const std::string& image_name,
-                                  DecodeMode mode = DecodeMode::kFull,
-                                  int max_image_size = -1,
-                                  bool read_mask = true);
+  // Thread-safe: reads image pixels (or header-only metadata when features
+  // already exist in the database) and optional per-image mask for
+  // `image_index` without mutating reader state. When `max_image_size > 0`,
+  // full-resolution dimensions and EXIF metadata are captured before
+  // downscaling the bitmap via Bitmap::Thumbnail(max_image_size).
+  RawImage Read(size_t image_index,
+                int max_image_size = -1,
+                bool read_mask = true) const;
 
-  // Decides what decoding work is needed for `image_name` based on current
-  // database contents and camera grouping mode.
-  DecodeMode PlanDecode(const std::string& image_name) const;
-
-  Status Next(Rig* rig,
+  // Advances the reader using a RawImage produced by Read(). Must be called
+  // sequentially with `raw_image.image_index == NextIndex()`. All output
+  // pointers except `mask` must be non-null; if `mask` is non-null and
+  // `mask_path` is configured, `raw_image` must have been produced with
+  // `read_mask = true`.
+  Status Next(RawImage raw_image,
+              Rig* rig,
               Camera* camera,
               Image* image,
               PosePrior* pose_prior,
               Bitmap* bitmap,
               Bitmap* mask);
-
-  // Advances the reader using a pre-decoded image produced by DecodeImage().
-  // Must be called in the exact order of ImageNames(). All output pointers
-  // except `mask` must be non-null; if `mask` is non-null and `mask_path` is
-  // configured, `decoded` must have been produced with `read_mask = true`.
-  Status NextFromDecoded(DecodedImage decoded,
-                         Rig* rig,
-                         Camera* camera,
-                         Image* image,
-                         PosePrior* pose_prior,
-                         Bitmap* bitmap,
-                         Bitmap* mask);
-
-  const ImageReaderOptions& Options() const;
-  const std::vector<std::string>& ImageNames() const;
 
   size_t NextIndex() const;
   size_t NumImages() const;
@@ -185,6 +165,10 @@ class ImageReader {
  private:
   bool HasExistingCamera() const;
   bool NeedsBitmapForGroupKey() const;
+  bool HasExistingFeatures(const std::string& image_name) const;
+  RawImage ReadFullImage(size_t image_index,
+                         int max_image_size,
+                         bool read_mask) const;
   std::optional<internal::CameraGroupKey> ComputeCameraGroupKey(
       const std::string& image_folder,
       int width,

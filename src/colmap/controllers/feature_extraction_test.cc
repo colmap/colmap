@@ -365,7 +365,8 @@ TEST(CreateFeatureExtractorController, MultiThreadedDeterministicAndResume) {
     ASSERT_EQ(db_resume->NumImages(), 2);
     ASSERT_EQ(db_resume->NumCameras(), 2);
     const Image img0 = db_resume->ReadImageWithName("cam_a/a_0.png").value();
-    db_resume->UpdateKeypoints(img0.ImageId(), {FeatureKeypoint(12.5f, 34.5f)});
+    db_resume->UpdateKeypoints(img0.ImageId(),
+                               FeatureKeypoints{FeatureKeypoint(12.5f, 34.5f)});
   }
   run_per_res(4, {});
   {

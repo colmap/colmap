@@ -51,7 +51,15 @@ void ImportImages(const std::filesystem::path& database_path,
     PosePrior pose_prior;
     Bitmap bitmap;
     const ImageReader::Status status =
-        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, nullptr);
+        image_reader.Next(image_reader.Read(image_reader.NextIndex(),
+                                            /*max_image_size=*/-1,
+                                            /*read_mask=*/false),
+                          &rig,
+                          &camera,
+                          &image,
+                          &pose_prior,
+                          &bitmap,
+                          nullptr);
     if (status != ImageReader::Status::SUCCESS) {
       LOG(ERROR) << image.Name() << " " << ImageReader::StatusToString(status);
       continue;
