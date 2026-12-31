@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -10,9 +11,9 @@ namespace colmap::cunls_solver {
 
 // The CUDA translation unit does not need COLMAP's host scene dependencies.
 // All indices are local to this solve, with one Camera per shared calibration.
-constexpr int kMaxCameraParams = 8;
+constexpr int kMaxCameraParams = 16;
 
-// Matches colmap::CameraModelId values for supported camera models.
+// Matches colmap::CameraModelId values for all COLMAP camera models.
 enum class CameraModel : int {
   kSimplePinhole = 0,
   kPinhole = 1,
@@ -20,13 +21,17 @@ enum class CameraModel : int {
   kRadial = 3,
   kOpenCV = 4,
   kOpenCVFisheye = 5,
+  kFullOpenCV = 6,
   kFOV = 7,
   kSimpleRadialFisheye = 8,
   kRadialFisheye = 9,
+  kThinPrismFisheye = 10,
+  kRadTanThinPrismFisheye = 11,
   kSimpleDivision = 12,
   kDivision = 13,
   kSimpleFisheye = 14,
   kFisheye = 15,
+  kEUCM = 16,
   kEquirectangular = 17,
   kSkewedPinhole = 18,
 };
@@ -43,6 +48,14 @@ struct Camera {
   int num_params = 4;
   std::array<double, kMaxCameraParams> params{};
   std::array<bool, kMaxCameraParams> refine{};
+  bool has_bounds = false;
+  std::array<double, kMaxCameraParams> lower_bounds{};
+  std::array<double, kMaxCameraParams> upper_bounds{};
+
+  Camera() {
+    lower_bounds.fill(-std::numeric_limits<double>::infinity());
+    upper_bounds.fill(std::numeric_limits<double>::infinity());
+  }
 };
 
 struct Point {

@@ -51,25 +51,7 @@ TEST(CuNLSBundleAdjuster, RejectsUnsupportedOptions) {
   EXPECT_FALSE(options.Check());
   options.pose_prior.use_position = false;
   options.camera_bounds.mode = CameraParamBoundsMode::ON;
-  EXPECT_FALSE(options.Check());
-}
-
-TEST(CuNLSBundleAdjuster, RejectsUnsupportedCamera) {
-  SyntheticDatasetOptions data;
-  data.num_rigs = 1;
-  data.camera_model_id = FullOpenCVCameraModel::model_id;
-  data.camera_params = FullOpenCVCameraModel::InitializeParams(1280, 1024, 768);
-  Reconstruction reconstruction;
-  SynthesizeDataset(data, &reconstruction);
-  BundleAdjustmentOptions options;
-  options.backend = BundleAdjustmentBackend::CUNLS;
-  BundleAdjustmentConfig config;
-  for (const image_t image_id : reconstruction.RegImageIds()) {
-    config.AddImage(image_id);
-  }
-  EXPECT_THROW(
-      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve(),
-      std::invalid_argument);
+  EXPECT_TRUE(options.Check());
 }
 
 class CuNLSBundleAdjusterTest : public testing::Test {

@@ -875,13 +875,17 @@ TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
                 CameraModelId::kRadial,
                 CameraModelId::kOpenCV,
                 CameraModelId::kOpenCVFisheye,
+                CameraModelId::kFullOpenCV,
                 CameraModelId::kSimpleFisheye,
                 CameraModelId::kFisheye,
                 CameraModelId::kSimpleRadialFisheye,
                 CameraModelId::kRadialFisheye,
+                CameraModelId::kThinPrismFisheye,
+                CameraModelId::kRadTanThinPrismFisheye,
                 CameraModelId::kSimpleDivision,
                 CameraModelId::kDivision,
                 CameraModelId::kFOV,
+                CameraModelId::kEUCM,
                 CameraModelId::kSkewedPinhole,
                 CameraModelId::kEquirectangular};
       break;
@@ -895,13 +899,17 @@ TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
                 CameraModelId::kRadial,
                 CameraModelId::kOpenCV,
                 CameraModelId::kOpenCVFisheye,
+                CameraModelId::kFullOpenCV,
                 CameraModelId::kSimpleFisheye,
                 CameraModelId::kFisheye,
                 CameraModelId::kSimpleRadialFisheye,
                 CameraModelId::kRadialFisheye,
+                CameraModelId::kThinPrismFisheye,
+                CameraModelId::kRadTanThinPrismFisheye,
                 CameraModelId::kSimpleDivision,
                 CameraModelId::kDivision,
                 CameraModelId::kFOV,
+                CameraModelId::kEUCM,
                 CameraModelId::kSkewedPinhole,
                 CameraModelId::kEquirectangular};
       break;
@@ -923,14 +931,22 @@ TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
         model_id == CameraModelId::kSimpleRadialFisheye ||
         model_id == CameraModelId::kRadialFisheye) {
       data.camera_params[3] = -0.05;
-    } else if (model_id == CameraModelId::kOpenCV) {
+    } else if (model_id == CameraModelId::kOpenCV ||
+               model_id == CameraModelId::kFullOpenCV) {
       data.camera_params[4] = -0.05;
       data.camera_params[5] = 0.01;
       data.camera_params[6] = 0.001;
       data.camera_params[7] = -0.001;
-    } else if (model_id == CameraModelId::kOpenCVFisheye) {
+    } else if (model_id == CameraModelId::kOpenCVFisheye ||
+               model_id == CameraModelId::kThinPrismFisheye) {
       data.camera_params[4] = -0.05;
       data.camera_params[5] = 0.01;
+    } else if (model_id == CameraModelId::kRadTanThinPrismFisheye) {
+      data.camera_params[4] = -0.05;
+      data.camera_params[5] = 0.01;
+    } else if (model_id == CameraModelId::kEUCM) {
+      data.camera_params[4] = 0.3;
+      data.camera_params[5] = 1.1;
     } else if (model_id == CameraModelId::kSimpleDivision) {
       data.camera_params[3] = -0.05;
     } else if (model_id == CameraModelId::kDivision) {
@@ -1050,6 +1066,53 @@ TEST_P(BundleAdjusterBackendTest, MixedCameraModels) {
                                  /*num_obs_tolerance=*/0.0));
 }
 
+TEST_P(BundleAdjusterBackendTest, CameraParameterBounds) {
+  if (GetParam() == BundleAdjustmentBackend::CASPAR) {
+    GTEST_SKIP() << "Caspar does not support camera parameter bounds";
+  }
+
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions data;
+  data.num_rigs = 1;
+  data.num_cameras_per_rig = 1;
+  data.num_frames_per_rig = 8;
+  data.num_points3D = 150;
+  data.camera_model_id = SimpleRadialCameraModel::model_id;
+  data.camera_params = {1280, 512, 384, 0.25};
+  SynthesizeDataset(data, &gt_reconstruction);
+
+  Reconstruction reconstruction = gt_reconstruction;
+  SyntheticNoiseOptions noise;
+  noise.point2D_stddev = 0.2;
+  noise.point3D_stddev = 0.01;
+  SynthesizeNoise(noise, &reconstruction);
+  reconstruction.Camera(1).params[3] = 0.05;
+
+  BundleAdjustmentConfig config;
+  for (const image_t image_id : reconstruction.RegImageIds()) {
+    config.AddImage(image_id);
+  }
+  BundleAdjustmentOptions options;
+  options.backend = GetParam();
+  options.print_summary = false;
+  options.camera_prior.extra_params_weight = 0.0;
+  options.camera_bounds.mode = CameraParamBoundsMode::ON;
+  options.camera_bounds.max_extra_param = 0.1;
+
+  const auto summary =
+      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+  ASSERT_TRUE(summary->IsSolutionUsable());
+  const Camera& cam = reconstruction.Camera(1);
+  const CameraParamBounds bounds =
+      cam.ParamsBounds(options.camera_bounds.min_focal_length_ratio,
+                       options.camera_bounds.max_focal_length_ratio,
+                       options.camera_bounds.max_extra_param);
+  EXPECT_GE(cam.params[0], bounds.lower[0]);
+  EXPECT_LE(cam.params[0], bounds.upper[0]);
+  EXPECT_GE(cam.params[3], bounds.lower[3]);
+  EXPECT_LE(cam.params[3], bounds.upper[3]);
+}
+
 INSTANTIATE_TEST_SUITE_P(BundleAdjusterBackends,
                          BundleAdjusterBackendTest,
                          ::testing::ValuesIn(BundleAdjustmentBackends()));
@@ -1112,7 +1175,7 @@ TEST(BundleAdjustmentOptions, BoundsCheck) {
   options.camera_bounds.mode = CameraParamBoundsMode::OFF;
   EXPECT_TRUE(options.Check());
   options.camera_bounds.mode = CameraParamBoundsMode::ON;
-  EXPECT_FALSE(options.Check());
+  EXPECT_TRUE(options.Check());
 #else
   EXPECT_FALSE(options.Check());
   Reconstruction empty_reconstruction;
