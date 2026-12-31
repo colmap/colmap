@@ -3,6 +3,7 @@
 #include "colmap/estimators/bundle_adjustment.h"
 
 #include "colmap/estimators/bundle_adjustment_ceres.h"
+#include "colmap/estimators/bundle_adjustment_cunls.h"
 #include "colmap/geometry/rigid3_matchers.h"
 #include "colmap/scene/reconstruction_matchers.h"
 #include "colmap/scene/synthetic.h"
@@ -95,6 +96,7 @@ TEST(BundleAdjustmentOptions, Copy) {
 
   // Verify deep copy of shared_ptr (different pointer instances)
   EXPECT_NE(options.ceres.get(), copy.ceres.get());
+  EXPECT_NE(options.cunls.get(), copy.cunls.get());
 }
 
 TEST(BundleAdjustmentOptions, PriorCheck) {
@@ -915,6 +917,21 @@ TEST(BundleAdjustmentOptions, BoundsCheck) {
   // it).
   options.backend = BundleAdjustmentBackend::CASPAR;
   EXPECT_TRUE(options.Check());
+
+  options.backend = BundleAdjustmentBackend::CUNLS;
+#ifdef COLMAP_CUNLS_ENABLED
+  options.camera_bounds.mode = CameraParamBoundsMode::OFF;
+  EXPECT_TRUE(options.Check());
+  options.camera_bounds.mode = CameraParamBoundsMode::ON;
+  EXPECT_FALSE(options.Check());
+#else
+  EXPECT_FALSE(options.Check());
+  Reconstruction empty_reconstruction;
+  BundleAdjustmentConfig empty_config;
+  EXPECT_THROW(
+      CreateDefaultBundleAdjuster(options, empty_config, empty_reconstruction),
+      std::invalid_argument);
+#endif
 }
 
 }  // namespace

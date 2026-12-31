@@ -704,19 +704,23 @@ void OptionManager::AddBundleAdjustmentOptions() {
                    &bundle_adjustment->camera_bounds.max_focal_length_ratio);
   AddDefaultOption("BundleAdjustment.max_extra_param",
                    &bundle_adjustment->camera_bounds.max_extra_param);
-  AddDefaultEnumOption(
-      "BundleAdjustment.backend",
-      &bundle_adjustment->backend,
-      BundleAdjustmentBackendToString,
-      BundleAdjustmentBackendFromString,
-      EnumHelpText(BundleAdjustmentBackendStrings(
-          bundle_adjustment->cunls ? nullptr : IsMapperBackend)));
-  if (bundle_adjustment->cunls) {
-    AddDefaultOption("BundleAdjustmentCuNLS.gpu_index",
-                     &bundle_adjustment->cunls->gpu_index);
-    AddDefaultOption("BundleAdjustmentCuNLS.max_num_iterations",
-                     &bundle_adjustment->cunls->max_num_iterations);
-  }
+  AddDefaultEnumOption("BundleAdjustment.backend",
+                       &bundle_adjustment->backend,
+                       BundleAdjustmentBackendToString,
+                       BundleAdjustmentBackendFromString,
+                       EnumHelpText(BundleAdjustmentBackendStrings(
+#ifdef COLMAP_CUNLS_ENABLED
+                           nullptr
+#else
+                           IsMapperBackend
+#endif
+                           )));
+#ifdef COLMAP_CUNLS_ENABLED
+  AddDefaultOption("BundleAdjustmentCuNLS.gpu_index",
+                   &bundle_adjustment->cunls->gpu_index);
+  AddDefaultOption("BundleAdjustmentCuNLS.max_num_iterations",
+                   &bundle_adjustment->cunls->max_num_iterations);
+#endif  // COLMAP_CUNLS_ENABLED
 
   // Ceres-specific options
   AddDefaultEnumOption(

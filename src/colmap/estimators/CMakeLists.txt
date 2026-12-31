@@ -10,6 +10,7 @@ set(ESTIMATORS_SRCS
     bundle_adjustment.h bundle_adjustment.cc
     bundle_adjustment_caspar.h bundle_adjustment_caspar.cc
     bundle_adjustment_ceres.h bundle_adjustment_ceres.cc
+    bundle_adjustment_cunls.h bundle_adjustment_cunls.cc
     ceres_loss_function.h ceres_loss_function.cc
     coordinate_frame.h coordinate_frame.cc
     covariance.h covariance.cc
@@ -51,13 +52,13 @@ if(CASPAR_ENABLED)
 endif()
 
 if(CUNLS_ENABLED)
-    # Match the SDK's default stream semantics and preserve precise math for BA.
-    string(REPLACE "--default-stream per-thread" "" CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS}")
-    string(REPLACE "--use_fast_math" "" CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS}")
     target_sources(colmap_estimators PRIVATE
-        bundle_adjustment_cunls.h bundle_adjustment_cunls.cc
         bundle_adjustment_cunls_solver.h bundle_adjustment_cunls_solver.cu)
-    target_compile_definitions(colmap_estimators PRIVATE COLMAP_CUNLS_ENABLED)
+    set_source_files_properties(
+        bundle_adjustment_cunls_solver.cu
+        PROPERTIES COMPILE_OPTIONS
+            "$<$<COMPILE_LANGUAGE:CUDA>:--ftz=false;--prec-div=true;--prec-sqrt=true>"
+    )
     target_link_libraries(colmap_estimators PRIVATE cunls::cunls)
     if(IS_MSVC)
         target_compile_options(colmap_estimators PRIVATE

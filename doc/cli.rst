@@ -474,7 +474,7 @@ available as ``colmap [command]``:
 
       colmap bundle_adjuster --input_path sparse/0 --output_path refined \
           --BundleAdjustment.backend CUNLS \
-          --BundleAdjustmentCuNLS.gpu_index 0 \
+          --BundleAdjustmentCuNLS.gpu_index -1 \
           --BundleAdjustmentCuNLS.max_num_iterations 50
 
   cuNLS supports standalone adjustment of complete models with single-camera

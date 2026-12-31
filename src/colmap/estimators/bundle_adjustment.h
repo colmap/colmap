@@ -140,7 +140,8 @@ struct BundleAdjustmentBackendOptions {
   // Type defined in bundle_adjustment_caspar.h.
   std::shared_ptr<CasparBundleAdjustmentOptions> caspar;
 
-  // Available only in builds with cuNLS support.
+  // cuNLS-specific options (only used when backend == CUNLS).
+  // Type defined in bundle_adjustment_cunls.h.
   std::shared_ptr<CuNLSBundleAdjustmentOptions> cunls;
 
   BundleAdjustmentBackendOptions();

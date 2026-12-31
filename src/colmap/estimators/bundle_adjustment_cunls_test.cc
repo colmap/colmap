@@ -39,9 +39,14 @@ TEST(CuNLSBundleAdjuster, RejectsUnsupportedOptions) {
   options.cunls->max_num_iterations = 0;
   EXPECT_FALSE(options.Check());
   options.cunls->max_num_iterations = 50;
-  options.cunls->gpu_index = -1;
+  options.cunls->gpu_index = "-1";
+  EXPECT_TRUE(options.Check());
+  options.cunls->gpu_index = "-2";
   EXPECT_FALSE(options.Check());
-  options.cunls->gpu_index = 0;
+  options.cunls->gpu_index = "";
+  EXPECT_FALSE(options.Check());
+  options.cunls->gpu_index = "0";
+  EXPECT_TRUE(options.Check());
   options.pose_prior.use_position = true;
   EXPECT_FALSE(options.Check());
   options.pose_prior.use_position = false;
@@ -111,6 +116,7 @@ class CuNLSBundleAdjusterTest : public testing::Test {
 TEST_F(CuNLSBundleAdjusterTest, SharedCameraMatchesCeres) {
   Camera& camera = reconstruction.Camera(1);
   camera.SetFocalLength(1.03 * camera.FocalLength());
+  camera.params[3] = 0.02;
   Reconstruction reference = reconstruction;
   BundleAdjustmentOptions ceres_options = options;
   ceres_options.backend = BundleAdjustmentBackend::CERES;
@@ -128,7 +134,12 @@ TEST_F(CuNLSBundleAdjusterTest, SharedCameraMatchesCeres) {
   const double final_error = ReprojectionRMSE(reconstruction);
   EXPECT_TRUE(std::isfinite(final_error));
   EXPECT_LT(final_error, initial_error);
-  EXPECT_NEAR(final_error, ReprojectionRMSE(reference), 0.02);
+  EXPECT_NEAR(final_error, ReprojectionRMSE(reference), 1e-3);
+  EXPECT_NEAR(reconstruction.Camera(1).FocalLength(),
+              reference.Camera(1).FocalLength(),
+              1.0);
+  EXPECT_NEAR(
+      reconstruction.Camera(1).params[3], reference.Camera(1).params[3], 1e-3);
 }
 
 TEST_F(CuNLSBundleAdjusterTest, PreservesFixedAndIgnoredParameters) {
@@ -164,6 +175,13 @@ TEST_F(CuNLSBundleAdjusterTest, PreservesCeresAccuracyAtConvergence) {
   const auto summary =
       CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
+  EXPECT_LE(ReprojectionRMSE(reconstruction), initial_error);
+
+  // Hitting max_num_iterations at a converged state must not throw.
+  options.cunls->max_num_iterations = 1;
+  const auto capped =
+      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+  ASSERT_TRUE(capped->IsSolutionUsable());
   EXPECT_LE(ReprojectionRMSE(reconstruction), initial_error);
 }
 
@@ -219,6 +237,71 @@ TEST_F(CuNLSBundleAdjusterTest, PosesOnly) {
   }
 }
 
+TEST_F(CuNLSBundleAdjusterTest, ConstantRotationRefinesTranslationOnly) {
+  const Reconstruction original = reconstruction;
+  config.SetConstantCamIntrinsics(1);
+  options.refine_points3D = false;
+  options.constant_rig_from_world_rotation = true;
+  const auto summary =
+      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+  ASSERT_TRUE(summary->IsSolutionUsable());
+  EXPECT_LT(ReprojectionRMSE(reconstruction), ReprojectionRMSE(original));
+  bool any_translation_moved = false;
+  for (const auto& [id, frame] : original.Frames()) {
+    const Rigid3d& updated = reconstruction.Frame(id).RigFromWorld();
+    EXPECT_EQ(updated.rotation().coeffs(),
+              frame.RigFromWorld().rotation().coeffs());
+    if (updated.translation() != frame.RigFromWorld().translation()) {
+      any_translation_moved = true;
+    }
+  }
+  EXPECT_TRUE(any_translation_moved);
+}
+
+TEST_F(CuNLSBundleAdjusterTest, IndependentIntrinsicMasksAndMultipleCameras) {
+  SyntheticDatasetOptions data;
+  data.num_rigs = 2;
+  data.num_cameras_per_rig = 1;
+  data.num_frames_per_rig = 5;
+  data.camera_model_id = SimpleRadialCameraModel::model_id;
+  Reconstruction multi_cam;
+  SynthesizeDataset(data, &multi_cam);
+  SyntheticNoiseOptions noise;
+  noise.point2D_stddev = 0.2;
+  noise.point3D_stddev = 0.01;
+  noise.rig_from_world_translation_stddev = 0.01;
+  SynthesizeNoise(noise, &multi_cam);
+  for (const auto& [camera_id, _] : multi_cam.Cameras()) {
+    Camera& cam = multi_cam.Camera(camera_id);
+    cam.SetFocalLength(1.03 * cam.FocalLength());
+    cam.SetPrincipalPointX(cam.PrincipalPointX() + 4.0);
+  }
+  const Reconstruction original = multi_cam;
+
+  BundleAdjustmentConfig multi_config;
+  for (const image_t image_id : multi_cam.RegImageIds()) {
+    multi_config.AddImage(image_id);
+  }
+  BundleAdjustmentOptions multi_options;
+  multi_options.backend = BundleAdjustmentBackend::CUNLS;
+  multi_options.print_summary = false;
+  multi_options.refine_focal_length = true;
+  multi_options.refine_principal_point = true;
+  multi_options.refine_extra_params = false;
+
+  const auto summary =
+      CreateDefaultBundleAdjuster(multi_options, multi_config, multi_cam)
+          ->Solve();
+  ASSERT_TRUE(summary->IsSolutionUsable());
+  EXPECT_LT(ReprojectionRMSE(multi_cam), ReprojectionRMSE(original));
+  for (const auto& [camera_id, orig_cam] : original.Cameras()) {
+    const Camera& updated = multi_cam.Camera(camera_id);
+    EXPECT_NE(updated.params[0], orig_cam.params[0]);
+    EXPECT_NE(updated.params[1], orig_cam.params[1]);
+    EXPECT_EQ(updated.params[3], orig_cam.params[3]);
+  }
+}
+
 TEST_F(CuNLSBundleAdjusterTest, LargeWorldCoordinates) {
   const Eigen::Vector3d offset(1e6, -2e6, 3e6);
   reconstruction.Transform(Sim3d(1.0, Eigen::Quaterniond::Identity(), offset));
@@ -231,6 +314,79 @@ TEST_F(CuNLSBundleAdjusterTest, LargeWorldCoordinates) {
   EXPECT_LT(final_error, initial_error);
   // A solution left in the centered coordinate system also reprojects well.
   EXPECT_LT((reconstruction.Image(1).ProjectionCenter() - offset).norm(), 10.0);
+}
+
+TEST_F(CuNLSBundleAdjusterTest, FarOutlierPointPreservesNormalization) {
+  // Place one constant 3D point far in front of two similarly oriented cameras
+  // so a raw mean/RMS frame would collapse inlier scale in FP32.
+  const Image& ref_image = reconstruction.Image(1);
+  const Eigen::Vector3d ref_forward =
+      ref_image.CamFromWorld().rotation().inverse() * Eigen::Vector3d(0, 0, 1);
+  image_t mate_id = kInvalidImageId;
+  double best_dot = -1.0;
+  for (const image_t image_id : reconstruction.RegImageIds()) {
+    if (image_id == ref_image.ImageId()) {
+      continue;
+    }
+    const Eigen::Vector3d fwd =
+        reconstruction.Image(image_id).CamFromWorld().rotation().inverse() *
+        Eigen::Vector3d(0, 0, 1);
+    const double dot = ref_forward.dot(fwd);
+    if (dot > best_dot) {
+      best_dot = dot;
+      mate_id = image_id;
+    }
+  }
+  ASSERT_GT(best_dot, 0.0);
+  const Eigen::Vector3d mate_forward =
+      reconstruction.Image(mate_id).CamFromWorld().rotation().inverse() *
+      Eigen::Vector3d(0, 0, 1);
+  const Eigen::Vector3d far_xyz =
+      ref_image.ProjectionCenter() +
+      1e6 * (ref_forward + mate_forward).normalized();
+
+  // Keep only the two cameras that see far_xyz in front of them.
+  Point3D& outlier = reconstruction.Point3D(1);
+  std::vector<TrackElement> to_remove;
+  for (const auto& el : outlier.track.Elements()) {
+    if (el.image_id != ref_image.ImageId() && el.image_id != mate_id) {
+      to_remove.push_back(el);
+    }
+  }
+  for (const auto& el : to_remove) {
+    reconstruction.DeleteObservation(el.image_id, el.point2D_idx);
+  }
+  ASSERT_GE(reconstruction.Point3D(1).track.Length(), 2);
+  reconstruction.Point3D(1).xyz = far_xyz;
+  for (const auto& el : reconstruction.Point3D(1).track.Elements()) {
+    Image& img = reconstruction.Image(el.image_id);
+    const auto proj = img.CameraPtr()->ImgFromCam(img.CamFromWorld() * far_xyz);
+    ASSERT_TRUE(proj.has_value());
+    img.Point2D(el.point2D_idx).xy = *proj;
+  }
+  config.AddConstantPoint(1);
+
+  const double initial_error = ReprojectionRMSE(reconstruction);
+  const auto summary =
+      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+  ASSERT_TRUE(summary->IsSolutionUsable());
+  EXPECT_LT(ReprojectionRMSE(reconstruction), initial_error);
+}
+
+TEST_F(CuNLSBundleAdjusterTest, InvalidDeviceReturnsFailureWithoutPoisoning) {
+  const Reconstruction original = reconstruction;
+  options.cunls->gpu_index = "999";
+  const auto failed =
+      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+  EXPECT_EQ(failed->termination_type, BundleAdjustmentTerminationType::FAILURE);
+  ExpectUnchanged(original);
+
+  // Subsequent solve on a valid auto-selected device must still succeed.
+  options.cunls->gpu_index = "-1";
+  const auto succeeded =
+      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+  ASSERT_TRUE(succeeded->IsSolutionUsable());
+  EXPECT_LT(ReprojectionRMSE(reconstruction), ReprojectionRMSE(original));
 }
 
 TEST_F(CuNLSBundleAdjusterTest, CancellationDiscardsUpdates) {

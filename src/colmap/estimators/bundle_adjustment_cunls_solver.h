@@ -11,11 +11,10 @@ namespace colmap::cunls_solver {
 // The CUDA translation unit does not need COLMAP's host scene dependencies.
 // All indices are local to this solve, with one Camera per shared calibration.
 struct Pose {
-  // Row-major 3x4 cam_from_world, with independent translation constraints
-  // so that BA can hold the scale gauge fixed.
+  // Row-major 3x4 cam_from_world.
   std::array<double, 12> matrix{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
   bool refine_rotation = true;
-  std::array<bool, 3> refine_translation{true, true, true};
+  bool refine_translation = true;
 };
 
 struct Camera {

@@ -29,10 +29,15 @@ def test_bundle_adjustment_backend_enum() -> None:
     } == {
         "CERES": 0,
         "CASPAR": 1,
+        "CUNLS": 2,
     }
     assert (
         pycolmap.BundleAdjustmentBackend("CASPAR")
         == pycolmap.BundleAdjustmentBackend.CASPAR
+    )
+    assert (
+        pycolmap.BundleAdjustmentBackend("CUNLS")
+        == pycolmap.BundleAdjustmentBackend.CUNLS
     )
 
 

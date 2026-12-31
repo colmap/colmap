@@ -227,12 +227,7 @@ int RunBundleAdjuster(int argc, char** argv) {
   reconstruction->Read(input_path);
 
   BundleAdjustmentController ba_controller(options, reconstruction);
-  try {
-    ba_controller.Run();
-  } catch (const std::exception& e) {
-    LOG(ERROR) << "Bundle adjustment failed: " << e.what();
-    return EXIT_FAILURE;
-  }
+  ba_controller.Run();
 
   reconstruction->Write(output_path);
 

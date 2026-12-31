@@ -179,6 +179,8 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.feature_extraction->use_gpu = options_.use_gpu;
   option_manager_.feature_matching->use_gpu = options_.use_gpu;
   option_manager_.mapper->ba_use_gpu = options_.use_gpu;
+  THROW_CHECK(options_.ba_backend != BundleAdjustmentBackend::CUNLS)
+      << "cuNLS is only available for standalone bundle adjustment";
   option_manager_.mapper->ba_local_backend = options_.ba_backend;
   option_manager_.mapper->ba_global_backend = options_.ba_backend;
   if (option_manager_.bundle_adjustment->ceres) {

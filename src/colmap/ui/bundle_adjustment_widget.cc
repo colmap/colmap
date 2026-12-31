@@ -6,6 +6,7 @@
 #include "colmap/estimators/bundle_adjustment.h"
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
+#include "colmap/estimators/bundle_adjustment_cunls.h"
 #include "colmap/ui/main_window.h"
 #include "colmap/util/controller_thread.h"
 
@@ -106,43 +107,63 @@ BundleAdjustmentWidget::BundleAdjustmentWidget(MainWindow* main_window,
                   0.01,
                   3);
 
-#ifdef CASPAR_ENABLED
+#if defined(CASPAR_ENABLED) || defined(COLMAP_CUNLS_ENABLED)
   AddSection("Bundle Adjustment Backend");
   auto* backend_combo = new QComboBox(this);
-  backend_combo->addItem("CERES");  // index 0 == BundleAdjustmentBackend::CERES
-  backend_combo->addItem(
-      "CASPAR");  // index 1 == BundleAdjustmentBackend::CASPAR
-  backend_combo->setCurrentIndex(
+  backend_combo->addItem("CERES",
+                         static_cast<int>(BundleAdjustmentBackend::CERES));
+#ifdef CASPAR_ENABLED
+  backend_combo->addItem("CASPAR",
+                         static_cast<int>(BundleAdjustmentBackend::CASPAR));
+#endif
+#ifdef COLMAP_CUNLS_ENABLED
+  backend_combo->addItem("CUNLS",
+                         static_cast<int>(BundleAdjustmentBackend::CUNLS));
+#endif
+  const int initial_idx = backend_combo->findData(
       static_cast<int>(options->bundle_adjustment->backend));
-  connect(backend_combo,
-          QOverload<int>::of(&QComboBox::currentIndexChanged),
-          [options](int idx) {
-            options->bundle_adjustment->backend =
-                static_cast<BundleAdjustmentBackend>(idx);
-          });
+  backend_combo->setCurrentIndex(initial_idx >= 0 ? initial_idx : 0);
   AddWidgetRow("backend", backend_combo);
 
+#ifdef CASPAR_ENABLED
   AddSection("Caspar Options");
   AddOptionText(&options->bundle_adjustment->caspar->gpu_index,
                 "gpu_index (-1 = auto)");
+#endif
+#ifdef COLMAP_CUNLS_ENABLED
+  AddSection("cuNLS Options");
+  AddOptionText(&options->bundle_adjustment->cunls->gpu_index,
+                "gpu_index (-1 = auto)");
+  AddOptionInt(&options->bundle_adjustment->cunls->max_num_iterations,
+               "max_num_iterations",
+               1);
+#endif
 
-  const bool caspar_active =
-      options->bundle_adjustment->backend == BundleAdjustmentBackend::CASPAR;
-  if (!caspar_active) {
-    HideOption(&options->bundle_adjustment->caspar->gpu_index);
-  }
-
+  const auto update_backend_options = [this, options, backend_combo](int idx) {
+    const auto backend = static_cast<BundleAdjustmentBackend>(
+        backend_combo->itemData(idx).toInt());
+    options->bundle_adjustment->backend = backend;
+#ifdef CASPAR_ENABLED
+    if (backend == BundleAdjustmentBackend::CASPAR) {
+      ShowOption(&options->bundle_adjustment->caspar->gpu_index);
+    } else {
+      HideOption(&options->bundle_adjustment->caspar->gpu_index);
+    }
+#endif
+#ifdef COLMAP_CUNLS_ENABLED
+    if (backend == BundleAdjustmentBackend::CUNLS) {
+      ShowOption(&options->bundle_adjustment->cunls->gpu_index);
+      ShowOption(&options->bundle_adjustment->cunls->max_num_iterations);
+    } else {
+      HideOption(&options->bundle_adjustment->cunls->gpu_index);
+      HideOption(&options->bundle_adjustment->cunls->max_num_iterations);
+    }
+#endif
+  };
+  update_backend_options(backend_combo->currentIndex());
   connect(backend_combo,
           QOverload<int>::of(&QComboBox::currentIndexChanged),
-          [this, options](int idx) {
-            const bool is_caspar = static_cast<BundleAdjustmentBackend>(idx) ==
-                                   BundleAdjustmentBackend::CASPAR;
-            if (is_caspar) {
-              ShowOption(&options->bundle_adjustment->caspar->gpu_index);
-            } else {
-              HideOption(&options->bundle_adjustment->caspar->gpu_index);
-            }
-          });
+          update_backend_options);
 #endif
 
   QPushButton* run_button = new QPushButton(tr("Run"), this);

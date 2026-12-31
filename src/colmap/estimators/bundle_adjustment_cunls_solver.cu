@@ -45,7 +45,13 @@ class DeviceGuard {
   explicit DeviceGuard(const int device) {
     CheckCuda(cudaGetDevice(&previous_));
     if (device != previous_) {
-      CheckCuda(cudaSetDevice(device));
+      const cudaError_t status = cudaSetDevice(device);
+      if (status != cudaSuccess) {
+        // Clear the thread's sticky CUDA error so callers that catch the
+        // exception do not observe a stale invalid-device error later.
+        cudaGetLastError();
+        CheckCuda(status);
+      }
     }
   }
   ~DeviceGuard() { cudaSetDevice(previous_); }
@@ -54,8 +60,8 @@ class DeviceGuard {
   int previous_;
 };
 
-// Product manifold: R' = exp(omega) R, t' = t + dt. A rotation update
-// must not move the fixed translation component of a scale anchor.
+// Product manifold: R' = exp(omega) R, t' = t + dt.
+// Pose mask bits: bit 0 = refine rotation, bit 1 = refine translation.
 __device__ void PosePlus(const float* pose, const float* delta, float* out) {
   const int mask = static_cast<int>(pose[12]);
   if (mask & 1) {
@@ -78,8 +84,9 @@ __device__ void PosePlus(const float* pose, const float* delta, float* out) {
       out[i] = pose[i];
     }
   }
+  const bool refine_translation = (mask & 2) != 0;
   for (int i = 0; i < 3; ++i) {
-    out[4 * i + 3] = pose[4 * i + 3] + ((mask & (2 << i)) ? delta[3 + i] : 0);
+    out[4 * i + 3] = pose[4 * i + 3] + (refine_translation ? delta[3 + i] : 0);
   }
   out[12] = pose[12];
 }
@@ -147,9 +154,7 @@ __global__ void ReprojectionKernel(const float* xy,
     const float* row = pose + 4 * d;
     rotated[d] = row[0] * point[0] + row[1] * point[1] + row[2] * point[2];
   }
-  const float depth = rotated[2] + pose[11];
-  // Match the double-precision reprojection functor's cheirality check.
-  if (depth < static_cast<float>(DBL_EPSILON)) {
+  auto zero_outputs = [&]() {
     if (residuals) {
       residuals[2 * i] = residuals[2 * i + 1] = 0;
     }
@@ -158,6 +163,15 @@ __global__ void ReprojectionKernel(const float* xy,
         jacobians[2 * i * kJacobianCols + j] = 0;
       }
     }
+  };
+
+  // Use an FP32-safe depth floor in normalized scene coordinates and cap
+  // Jacobian magnitude below sqrt(FLT_MAX) so J^T J cannot overflow to Inf.
+  constexpr float kMinDepth = 1e-6f;
+  constexpr float kMaxGrad = 1e15f;
+  const float depth = rotated[2] + pose[11];
+  if (!(depth >= kMinDepth)) {
+    zero_outputs();
     return;
   }
 
@@ -166,9 +180,15 @@ __global__ void ReprojectionKernel(const float* xy,
   const float f = camera[0], k = camera[3];
   const float r2 = u * u + v * v;
   const float radial = 1 + k * r2;
+  const float rx = f * (u * radial) + (camera[1] - xy[2 * obs]);
+  const float ry = f * (v * radial) + (camera[2] - xy[2 * obs + 1]);
+  if (!isfinite(rx) || !isfinite(ry)) {
+    zero_outputs();
+    return;
+  }
   if (residuals) {
-    residuals[2 * i] = f * (u * radial) + (camera[1] - xy[2 * obs]);
-    residuals[2 * i + 1] = f * (v * radial) + (camera[2] - xy[2 * obs + 1]);
+    residuals[2 * i] = rx;
+    residuals[2 * i + 1] = ry;
   }
   if (!jacobians) {
     return;
@@ -176,6 +196,8 @@ __global__ void ReprojectionKernel(const float* xy,
 
   const int pose_mask = static_cast<int>(pose[12]);
   const int camera_mask = static_cast<int>(camera[4]);
+  const bool refine_rot = (pose_mask & 1) != 0;
+  const bool refine_trans = (pose_mask & 2) != 0;
   for (int row = 0; row < 2; ++row) {
     float* jac = jacobians + (2 * i + row) * kJacobianCols;
     // For g = d(pixel)/d(camera point), the three geometric blocks are
@@ -184,10 +206,17 @@ __global__ void ReprojectionKernel(const float* xy,
     const float du = f * ((row == 0 ? radial : 0) + 2 * k * coord * u) / depth;
     const float dv = f * ((row == 1 ? radial : 0) + 2 * k * coord * v) / depth;
     const float g[3] = {du, dv, -(du * u + dv * v)};
+    const float max_g = fmaxf(fabsf(g[0]), fmaxf(fabsf(g[1]), fabsf(g[2])));
+    if (!isfinite(max_g) || max_g > kMaxGrad) {
+      for (int j = 0; j < kJacobianCols; ++j) {
+        jac[j] = 0;
+      }
+      continue;
+    }
     for (int d = 0; d < 3; ++d) {
       const int a = (d + 1) % 3, b = (d + 2) % 3;
-      jac[d] = (pose_mask & 1) ? rotated[a] * g[b] - rotated[b] * g[a] : 0;
-      jac[d + 3] = (pose_mask & (2 << d)) ? g[d] : 0;
+      jac[d] = refine_rot ? rotated[a] * g[b] - rotated[b] * g[a] : 0;
+      jac[d + 3] = refine_trans ? g[d] : 0;
       jac[2 * kTangentSize + d] =
           g[0] * pose[d] + g[1] * pose[d + 4] + g[2] * pose[d + 8];
     }
@@ -337,7 +366,7 @@ void Unpack(const std::vector<float>& poses,
       if (pose.refine_rotation && changed) {
         std::copy_n(out + 4 * j, 3, pose.matrix.data() + 4 * j);
       }
-      if (pose.refine_translation[j]) {
+      if (pose.refine_translation) {
         update(pose.matrix[4 * j + 3], out[4 * j + 3]);
       }
     }
@@ -365,6 +394,7 @@ void SolveImpl(const SolveOptions& options, Scene& scene, SolveResult& result) {
   const size_t nx = scene.points.size();
   const size_t no = scene.observations.size();
   if (!np || !nc || !nx || !no || options.max_iterations <= 0 ||
+      !std::isfinite(options.extra_params_weight) ||
       options.extra_params_weight < 0) {
     throw std::invalid_argument("Invalid cuNLS graph or solver options");
   }
@@ -383,12 +413,8 @@ void SolveImpl(const SolveOptions& options, Scene& scene, SolveResult& result) {
 
   for (int i = 0; i < static_cast<int>(np); ++i) {
     const Pose& pose = scene.poses[i];
-    int mask = pose.refine_rotation ? 1 : 0;
-    for (int j = 0; j < 3; ++j) {
-      if (pose.refine_translation[j]) {
-        mask |= 2 << j;
-      }
-    }
+    const int mask =
+        (pose.refine_rotation ? 1 : 0) | (pose.refine_translation ? 2 : 0);
     if (!mask) {
       fixed_poses.push_back(i);
     }
