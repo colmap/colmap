@@ -28,6 +28,7 @@ COLMAP_ADD_LIBRARY(
         loma.h loma.cc
         matcher.h matcher.cc
         onnx_matchers.h onnx_matchers.cc
+        preemptive_matching.h preemptive_matching.cc
         sift.h sift.cc
         types.h types.cc
         utils.h utils.cc
@@ -113,6 +114,11 @@ COLMAP_ADD_TEST(
 COLMAP_ADD_TEST(
     NAME matcher_test
     SRCS matcher_test.cc
+    LINK_LIBS colmap_feature
+)
+COLMAP_ADD_TEST(
+    NAME preemptive_matching_test
+    SRCS preemptive_matching_test.cc
     LINK_LIBS colmap_feature
 )
 COLMAP_ADD_TEST(

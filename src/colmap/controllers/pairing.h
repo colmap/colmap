@@ -3,6 +3,7 @@
 #pragma once
 
 #include "colmap/controllers/matcher_cache.h"
+#include "colmap/feature/preemptive_matching.h"
 #include "colmap/retrieval/visual_index.h"
 #include "colmap/scene/database.h"
 #include "colmap/util/hash_containers.h"
@@ -25,37 +26,9 @@ struct ExhaustivePairingOptions {
   inline size_t CacheSize() const { return 2 * block_size; }
 };
 
-struct PreemptivePairingOptions {
-  // Maximum number of largest-scale (coarsest) features per image used for
-  // preemptive coarse matching.
-  int num_coarse_features = 256;
-
-  // Maximum number of top-ranked neighbor images selected per image.
-  int max_num_neighbors = 24;
-
-  // Minimum number of coarse mutual matches required to select a pair.
-  int min_num_matches = 4;
-
-  // Always retain up to this many highest-scoring neighbors per image (with at
-  // least 1 coarse match) even if below min_num_matches, to preserve graph
-  // connectivity on weakly textured views.
-  int min_num_neighbors = 4;
-
-  // Maximum Lowe's ratio between best and second-best L2 descriptor distance
-  // during coarse matching.
-  double max_ratio = 0.8;
-
-  // Maximum L2 distance between L2-normalized coarse descriptors.
-  double max_distance = 0.7;
-
+struct PreemptivePairingOptions : public PreemptiveMatchingOptions {
   // Number of selected image pairs emitted per Next() batch.
   int batch_size = 500;
-
-  // Number of images per GEMM tile during all-pairs coarse similarity voting.
-  int block_size = 8;
-
-  // Number of threads for coarse similarity voting (-1 for all available).
-  int num_threads = -1;
 
   bool Check() const;
 
