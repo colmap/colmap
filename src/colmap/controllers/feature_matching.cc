@@ -428,27 +428,7 @@ class FeaturePairsFeatureMatcher : public Thread {
       LOG(INFO) << StringPrintf(
           "%s - %s", image_name1.c_str(), image_name2.c_str());
 
-      if (image_name_to_image.count(image_name1) == 0) {
-        LOG(INFO) << StringPrintf("SKIP: Image %s not found in database.",
-                                  image_name1.c_str());
-        break;
-      }
-      if (image_name_to_image.count(image_name2) == 0) {
-        LOG(INFO) << StringPrintf("SKIP: Image %s not found in database.",
-                                  image_name2.c_str());
-        break;
-      }
-
-      const Image& image1 = *image_name_to_image[image_name1];
-      const Image& image2 = *image_name_to_image[image_name2];
-
-      bool skip_pair = false;
-      if (database_->ExistsTwoViewGeometry(image1.ImageId(),
-                                           image2.ImageId())) {
-        LOG(INFO) << "SKIP: Matches for image pair already exist in database.";
-        skip_pair = true;
-      }
-
+      // Always read the matches, so that skipping a pair moves on to the next.
       FeatureMatches matches;
       while (std::getline(file, line)) {
         StringTrim(&line);
@@ -471,7 +451,23 @@ class FeaturePairsFeatureMatcher : public Thread {
         matches.push_back(match);
       }
 
-      if (skip_pair) {
+      if (image_name_to_image.count(image_name1) == 0) {
+        LOG(INFO) << StringPrintf("SKIP: Image %s not found in database.",
+                                  image_name1.c_str());
+        continue;
+      }
+      if (image_name_to_image.count(image_name2) == 0) {
+        LOG(INFO) << StringPrintf("SKIP: Image %s not found in database.",
+                                  image_name2.c_str());
+        continue;
+      }
+
+      const Image& image1 = *image_name_to_image[image_name1];
+      const Image& image2 = *image_name_to_image[image_name2];
+
+      if (database_->ExistsTwoViewGeometry(image1.ImageId(),
+                                           image2.ImageId())) {
+        LOG(INFO) << "SKIP: Matches for image pair already exist in database.";
         continue;
       }
 
