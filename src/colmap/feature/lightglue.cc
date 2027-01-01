@@ -25,7 +25,12 @@ class LightGlueONNXFeatureMatcher : public FeatureMatcher {
         model_(lightglue_options.model_path,
                options.num_threads,
                options.use_gpu,
-               options.gpu_index) {
+               options.gpu_index,
+               /*inference_limiter=*/nullptr,
+               /*allow_session_replicas=*/true,
+               /*shrink_arena_when_memory_low=*/false,
+               /*allow_cpu_intra_op_spinning=*/
+               options.type != FeatureMatcherType::ALIKED_LIGHTGLUE) {
     THROW_CHECK(options.Check());
 
     const size_t num_inputs = model_.input_shapes().size();

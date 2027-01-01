@@ -23,6 +23,9 @@
 #ifdef COLMAP_COREML_ENABLED
 #include <coreml_provider_factory.h>
 #endif
+#ifdef COLMAP_ONNX_ENABLED
+#include <onnxruntime_session_options_config_keys.h>
+#endif
 #if defined(COLMAP_ONNX_ENABLED) && defined(COLMAP_CUDA_ENABLED)
 #include <onnxruntime_run_options_config_keys.h>
 #endif
@@ -252,7 +255,8 @@ ONNXModel::ONNXModel(const std::string& model_path,
                      const std::string& gpu_index,
                      std::shared_ptr<ONNXInferenceLimiter> inference_limiter,
                      const bool allow_session_replicas,
-                     const bool shrink_arena_when_memory_low)
+                     const bool shrink_arena_when_memory_low,
+                     const bool allow_cpu_intra_op_spinning)
     : allow_session_replicas_(allow_session_replicas),
 #ifdef COLMAP_CUDA_ENABLED
       shrink_arena_when_memory_low_(shrink_arena_when_memory_low),
@@ -270,7 +274,11 @@ ONNXModel::ONNXModel(const std::string& model_path,
   num_eff_threads_ = GetEffectiveNumThreads(num_threads);
 
   try {
-    InitializeSession(model_path_, num_eff_threads_, use_gpu, gpu_index);
+    InitializeSession(model_path_,
+                      num_eff_threads_,
+                      use_gpu,
+                      gpu_index,
+                      allow_cpu_intra_op_spinning);
   } catch (...) {
     RethrowONNXException();
   }
@@ -297,8 +305,13 @@ void ONNXModel::ConfigureSessionOptions(int num_threads) {
 void ONNXModel::InitializeSession(const std::string& model_path,
                                   int num_threads,
                                   bool use_gpu,
-                                  const std::string& gpu_index) {
+                                  const std::string& gpu_index,
+                                  bool allow_cpu_intra_op_spinning) {
   ConfigureSessionOptions(num_threads);
+  if (!use_gpu && !allow_cpu_intra_op_spinning) {
+    session_options_.AddConfigEntry(
+        kOrtSessionOptionsConfigAllowIntraOpSpinning, "0");
+  }
   execution_provider_ = SelectONNXExecutionProvider(use_gpu);
 
 #ifdef COLMAP_CUDA_ENABLED
