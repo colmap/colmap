@@ -802,5 +802,484 @@ TEST(RigReprojErrorConstantRigCostFunctor, EquirectangularSeamWrap) {
       {point3D, rig_from_world, camera_params});
 }
 
+TEST(AnalyticalRigReprojError, BehindCameraZeroesResidualsAndJacobians) {
+  using CameraModel = SimplePinholeCameraModel;
+  constexpr int kNumParams = CameraModel::num_params;
+  const Eigen::Vector2d kPoint2D = Eigen::Vector2d::Zero();
+
+  double cam_from_rig[7] = {0, 0, 0, 1, 0, 0, -1};
+  double rig_from_world[7] = {0, 0, 0, 1, 0, 0, 1};
+  double point3D[3] = {0, 0, -1};
+  double camera_params[kNumParams] = {1, 0, 0};
+  const double* parameters[4] = {
+      point3D, cam_from_rig, rig_from_world, camera_params};
+
+  double residuals[2] = {1, 1};
+  double j_point[6], j_cam_from_rig[14], j_rig_from_world[14],
+      j_params[2 * kNumParams];
+  for (double& v : j_point) v = 1;
+  for (double& v : j_cam_from_rig) v = 1;
+  for (double& v : j_rig_from_world) v = 1;
+  for (double& v : j_params) v = 1;
+  double* jacobians[4] = {j_point, j_cam_from_rig, j_rig_from_world, j_params};
+
+  AnalyticalRigReprojErrorCostFunction<CameraModel> cost_function(kPoint2D);
+  EXPECT_TRUE(cost_function.Evaluate(parameters, residuals, jacobians));
+  EXPECT_EQ(residuals[0], 0);
+  EXPECT_EQ(residuals[1], 0);
+  for (double v : j_point) EXPECT_EQ(v, 0);
+  for (double v : j_cam_from_rig) EXPECT_EQ(v, 0);
+  for (double v : j_rig_from_world) EXPECT_EQ(v, 0);
+  for (double v : j_params) EXPECT_EQ(v, 0);
+
+  for (double& v : residuals) v = 1;
+  for (double& v : j_point) v = 1;
+  for (double& v : j_rig_from_world) v = 1;
+  for (double& v : j_params) v = 1;
+  Rigid3d cam_from_rig_rigid;
+  cam_from_rig_rigid.translation() << 0, 0, -1;
+  const double* const_rig_parameters[3] = {
+      point3D, rig_from_world, camera_params};
+  double* const_rig_jacobians[3] = {j_point, j_rig_from_world, j_params};
+  AnalyticalRigReprojErrorConstantRigCostFunction<CameraModel>
+      const_rig_cost_function(kPoint2D, cam_from_rig_rigid);
+  EXPECT_TRUE(const_rig_cost_function.Evaluate(
+      const_rig_parameters, residuals, const_rig_jacobians));
+  EXPECT_EQ(residuals[0], 0);
+  EXPECT_EQ(residuals[1], 0);
+  for (double v : j_point) EXPECT_EQ(v, 0);
+  for (double v : j_rig_from_world) EXPECT_EQ(v, 0);
+  for (double v : j_params) EXPECT_EQ(v, 0);
+}
+
+template <typename CameraModel>
+void TestAnalyticalRigReprojError(const std::vector<double>& camera_params) {
+  SetPRNGSeed(42);
+  constexpr double kJacEps = 1e-4;
+  constexpr double kAutoDiffJacEps = 1e-9;
+  constexpr double kResEps = 1e-9;
+  constexpr int kNumParams = CameraModel::num_params;
+
+  const Eigen::Vector2d kPoint2D(200, 300);
+  auto analytical_cost_function =
+      std::make_unique<AnalyticalRigReprojErrorCostFunction<CameraModel>>(
+          kPoint2D);
+  std::unique_ptr<ceres::CostFunction> auto_diff_cost_function(
+      RigReprojErrorCostFunctor<CameraModel>::Create(kPoint2D));
+
+  for (const double x : {-1, 0, 1}) {
+    for (const double y : {-1, 0, 1}) {
+      for (const double z : {0, 1, 2, 3}) {
+        Rigid3d cam_from_rig(Eigen::Quaterniond(Eigen::AngleAxisd(
+                                 RandomUniformReal<double>(0, 2 * EIGEN_PI),
+                                 Eigen::Vector3d(-0.1, 0.1, 1).normalized())),
+                             Eigen::Vector3d(1, 2, 3));
+        Rigid3d rig_from_world(Eigen::Quaterniond(Eigen::AngleAxisd(
+                                   RandomUniformReal<double>(0, 2 * EIGEN_PI),
+                                   Eigen::Vector3d(0.1, -0.1, 1).normalized())),
+                               Eigen::Vector3d(0.1, -0.2, 0.3));
+        Eigen::Vector3d point3D(x, y, z);
+        std::vector<double> params = camera_params;
+
+        const Eigen::Vector3d point3D_in_cam =
+            cam_from_rig * (rig_from_world * point3D);
+        const double norm_radius = point3D_in_cam.hnormalized().norm();
+        if (point3D_in_cam.z() < 1.0 || norm_radius < 0.2 ||
+            norm_radius > 0.65) {
+          continue;
+        }
+
+        std::vector<double*> parameter_blocks{point3D.data(),
+                                              cam_from_rig.params.data(),
+                                              rig_from_world.params.data(),
+                                              params.data()};
+
+        Eigen::Vector2d auto_diff_residuals;
+        Eigen::Matrix<double, 2, 3, Eigen::RowMajor> ad_j_point;
+        Eigen::Matrix<double, 2, 7, Eigen::RowMajor> ad_j_cam_from_rig;
+        Eigen::Matrix<double, 2, 7, Eigen::RowMajor> ad_j_rig_from_world;
+        Eigen::Matrix<double, 2, kNumParams, Eigen::RowMajor> ad_j_params;
+        double* ad_jacobians[4] = {ad_j_point.data(),
+                                   ad_j_cam_from_rig.data(),
+                                   ad_j_rig_from_world.data(),
+                                   ad_j_params.data()};
+        EXPECT_TRUE(auto_diff_cost_function->Evaluate(
+            parameter_blocks.data(), auto_diff_residuals.data(), ad_jacobians));
+
+        Eigen::Vector2d ana_residuals;
+        Eigen::Matrix<double, 2, 3, Eigen::RowMajor> ana_j_point;
+        Eigen::Matrix<double, 2, 7, Eigen::RowMajor> ana_j_cam_from_rig;
+        Eigen::Matrix<double, 2, 7, Eigen::RowMajor> ana_j_rig_from_world;
+        Eigen::Matrix<double, 2, kNumParams, Eigen::RowMajor> ana_j_params;
+        double* ana_jacobians[4] = {ana_j_point.data(),
+                                    ana_j_cam_from_rig.data(),
+                                    ana_j_rig_from_world.data(),
+                                    ana_j_params.data()};
+        EXPECT_TRUE(analytical_cost_function->Evaluate(
+            parameter_blocks.data(), ana_residuals.data(), ana_jacobians));
+
+        EXPECT_THAT(ana_residuals,
+                    EigenMatrixNear(auto_diff_residuals, kResEps));
+        EXPECT_THAT(ana_j_point, EigenMatrixNear(ad_j_point, kAutoDiffJacEps));
+        EXPECT_THAT(ana_j_cam_from_rig,
+                    EigenMatrixNear(ad_j_cam_from_rig, kAutoDiffJacEps));
+        EXPECT_THAT(ana_j_rig_from_world,
+                    EigenMatrixNear(ad_j_rig_from_world, kAutoDiffJacEps));
+        EXPECT_THAT(ana_j_params,
+                    EigenMatrixNear(ad_j_params, kAutoDiffJacEps));
+
+        ceres::NumericDiffOptions numeric_diff_options;
+        numeric_diff_options.ridders_relative_initial_step_size = 1e-3;
+        ceres::GradientChecker gradient_checker = MakeGradientChecker(
+            analytical_cost_function.get(), numeric_diff_options);
+        ceres::GradientChecker::ProbeResults results;
+        EXPECT_TRUE(
+            gradient_checker.Probe(parameter_blocks.data(), kJacEps, &results))
+            << results.error_log;
+      }
+    }
+  }
+}
+
+template <typename CameraModel>
+void TestAnalyticalRigReprojErrorConstantRig(
+    const std::vector<double>& camera_params) {
+  SetPRNGSeed(42);
+  constexpr double kJacEps = 1e-4;
+  constexpr double kAutoDiffJacEps = 1e-9;
+  constexpr double kResEps = 1e-9;
+  constexpr int kNumParams = CameraModel::num_params;
+
+  const Eigen::Vector2d kPoint2D(200, 300);
+  for (const double x : {-1, 0, 1}) {
+    for (const double y : {-1, 0, 1}) {
+      for (const double z : {0, 1, 2, 3}) {
+        Rigid3d cam_from_rig(Eigen::Quaterniond(Eigen::AngleAxisd(
+                                 RandomUniformReal<double>(0, 2 * EIGEN_PI),
+                                 Eigen::Vector3d(-0.2, 0.3, 1).normalized())),
+                             Eigen::Vector3d(0.1, -0.2, 0.3));
+        Rigid3d rig_from_world(Eigen::Quaterniond(Eigen::AngleAxisd(
+                                   RandomUniformReal<double>(0, 2 * EIGEN_PI),
+                                   Eigen::Vector3d(0.1, -0.1, 1).normalized())),
+                               Eigen::Vector3d(1, 2, 3));
+        Eigen::Vector3d point3D(x, y, z);
+        std::vector<double> params = camera_params;
+
+        const Eigen::Vector3d point3D_in_cam =
+            cam_from_rig * (rig_from_world * point3D);
+        const double norm_radius = point3D_in_cam.hnormalized().norm();
+        if (point3D_in_cam.z() < 1.0 || norm_radius < 0.2 ||
+            norm_radius > 0.65) {
+          continue;
+        }
+
+        auto analytical_cost_function = std::make_unique<
+            AnalyticalRigReprojErrorConstantRigCostFunction<CameraModel>>(
+            kPoint2D, cam_from_rig);
+        std::unique_ptr<ceres::CostFunction> auto_diff_cost_function(
+            RigReprojErrorConstantRigCostFunctor<CameraModel>::Create(
+                kPoint2D, cam_from_rig));
+
+        std::vector<double*> parameter_blocks{
+            point3D.data(), rig_from_world.params.data(), params.data()};
+
+        Eigen::Vector2d auto_diff_residuals;
+        Eigen::Matrix<double, 2, 3, Eigen::RowMajor> ad_j_point;
+        Eigen::Matrix<double, 2, 7, Eigen::RowMajor> ad_j_rig_from_world;
+        Eigen::Matrix<double, 2, kNumParams, Eigen::RowMajor> ad_j_params;
+        double* ad_jacobians[3] = {
+            ad_j_point.data(), ad_j_rig_from_world.data(), ad_j_params.data()};
+        EXPECT_TRUE(auto_diff_cost_function->Evaluate(
+            parameter_blocks.data(), auto_diff_residuals.data(), ad_jacobians));
+
+        Eigen::Vector2d ana_residuals;
+        Eigen::Matrix<double, 2, 3, Eigen::RowMajor> ana_j_point;
+        Eigen::Matrix<double, 2, 7, Eigen::RowMajor> ana_j_rig_from_world;
+        Eigen::Matrix<double, 2, kNumParams, Eigen::RowMajor> ana_j_params;
+        double* ana_jacobians[3] = {ana_j_point.data(),
+                                    ana_j_rig_from_world.data(),
+                                    ana_j_params.data()};
+        EXPECT_TRUE(analytical_cost_function->Evaluate(
+            parameter_blocks.data(), ana_residuals.data(), ana_jacobians));
+
+        EXPECT_THAT(ana_residuals,
+                    EigenMatrixNear(auto_diff_residuals, kResEps));
+        EXPECT_THAT(ana_j_point, EigenMatrixNear(ad_j_point, kAutoDiffJacEps));
+        EXPECT_THAT(ana_j_rig_from_world,
+                    EigenMatrixNear(ad_j_rig_from_world, kAutoDiffJacEps));
+        EXPECT_THAT(ana_j_params,
+                    EigenMatrixNear(ad_j_params, kAutoDiffJacEps));
+
+        ceres::NumericDiffOptions numeric_diff_options;
+        ceres::GradientChecker gradient_checker = MakeGradientChecker(
+            analytical_cost_function.get(), numeric_diff_options);
+        ceres::GradientChecker::ProbeResults results;
+        EXPECT_TRUE(
+            gradient_checker.Probe(parameter_blocks.data(), kJacEps, &results))
+            << results.error_log;
+      }
+    }
+  }
+}
+
+TEST(RigReprojErrorCostFunctor, AnalyticalVersusAutoDiff) {
+  TestAnalyticalRigReprojError<SimplePinholeCameraModel>({200, 100, 120});
+  TestAnalyticalRigReprojError<PinholeCameraModel>({200, 210, 100, 120});
+  TestAnalyticalRigReprojError<SimpleRadialCameraModel>({200, 100, 120, 0.1});
+  TestAnalyticalRigReprojError<RadialCameraModel>({200, 100, 120, 0.1, 0.05});
+  TestAnalyticalRigReprojError<OpenCVCameraModel>(
+      {200, 210, 100, 120, -0.1, 0.05, -0.001, 0.002});
+  TestAnalyticalRigReprojError<FullOpenCVCameraModel>(
+      {200, 210, 100, 120, -0.1, 0.05, -0.001, 0.002, 0.01, 0.02, -0.02, 0.01});
+  TestAnalyticalRigReprojError<FOVCameraModel>({200, 210, 100, 120, 0.9});
+  TestAnalyticalRigReprojError<SimpleRadialFisheyeCameraModel>(
+      {200, 100, 120, 0.1});
+  TestAnalyticalRigReprojError<RadialFisheyeCameraModel>(
+      {200, 100, 120, 0.1, 0.02});
+  TestAnalyticalRigReprojError<OpenCVFisheyeCameraModel>(
+      {200, 210, 100, 120, -0.05, 0.02, -0.001, 0.001});
+  TestAnalyticalRigReprojError<ThinPrismFisheyeCameraModel>({200,
+                                                             210,
+                                                             100,
+                                                             120,
+                                                             -0.05,
+                                                             0.02,
+                                                             -0.001,
+                                                             0.001,
+                                                             0.001,
+                                                             0.002,
+                                                             0.001,
+                                                             -0.001});
+  TestAnalyticalRigReprojError<RadTanThinPrismFisheyeModel>({200,
+                                                             210,
+                                                             100,
+                                                             120,
+                                                             -0.05,
+                                                             0.02,
+                                                             -0.005,
+                                                             0.001,
+                                                             0.0005,
+                                                             0.0002,
+                                                             -0.001,
+                                                             0.001,
+                                                             0.001,
+                                                             -0.001,
+                                                             0.0005,
+                                                             -0.0005});
+  TestAnalyticalRigReprojError<SimpleFisheyeCameraModel>({200, 100, 120});
+  TestAnalyticalRigReprojError<FisheyeCameraModel>({200, 210, 100, 120});
+  TestAnalyticalRigReprojError<SimpleDivisionCameraModel>({200, 100, 120, 0.1});
+  TestAnalyticalRigReprojError<DivisionCameraModel>({200, 210, 100, 120, 0.1});
+  TestAnalyticalRigReprojError<EUCMCameraModel>({200, 210, 100, 120, 0.6, 1.2});
+  TestAnalyticalRigReprojError<EquirectangularCameraModel>({1000, 500});
+  TestAnalyticalRigReprojError<SkewedPinholeCameraModel>(
+      {200, 210, 100, 120, 0.5});
+}
+
+TEST(RigReprojErrorConstantRigCostFunctor, AnalyticalVersusAutoDiff) {
+  TestAnalyticalRigReprojErrorConstantRig<SimplePinholeCameraModel>(
+      {200, 100, 120});
+  TestAnalyticalRigReprojErrorConstantRig<PinholeCameraModel>(
+      {200, 210, 100, 120});
+  TestAnalyticalRigReprojErrorConstantRig<SimpleRadialCameraModel>(
+      {200, 100, 120, 0.1});
+  TestAnalyticalRigReprojErrorConstantRig<RadialCameraModel>(
+      {200, 100, 120, 0.1, 0.05});
+  TestAnalyticalRigReprojErrorConstantRig<OpenCVCameraModel>(
+      {200, 210, 100, 120, -0.1, 0.05, -0.001, 0.002});
+  TestAnalyticalRigReprojErrorConstantRig<FullOpenCVCameraModel>(
+      {200, 210, 100, 120, -0.1, 0.05, -0.001, 0.002, 0.01, 0.02, -0.02, 0.01});
+  TestAnalyticalRigReprojErrorConstantRig<FOVCameraModel>(
+      {200, 210, 100, 120, 0.9});
+  TestAnalyticalRigReprojErrorConstantRig<SimpleRadialFisheyeCameraModel>(
+      {200, 100, 120, 0.1});
+  TestAnalyticalRigReprojErrorConstantRig<RadialFisheyeCameraModel>(
+      {200, 100, 120, 0.1, 0.02});
+  TestAnalyticalRigReprojErrorConstantRig<OpenCVFisheyeCameraModel>(
+      {200, 210, 100, 120, -0.05, 0.02, -0.001, 0.001});
+  TestAnalyticalRigReprojErrorConstantRig<ThinPrismFisheyeCameraModel>(
+      {200,
+       210,
+       100,
+       120,
+       -0.05,
+       0.02,
+       -0.001,
+       0.001,
+       0.001,
+       0.002,
+       0.001,
+       -0.001});
+  TestAnalyticalRigReprojErrorConstantRig<RadTanThinPrismFisheyeModel>(
+      {200,
+       210,
+       100,
+       120,
+       -0.05,
+       0.02,
+       -0.005,
+       0.001,
+       0.0005,
+       0.0002,
+       -0.001,
+       0.001,
+       0.001,
+       -0.001,
+       0.0005,
+       -0.0005});
+  TestAnalyticalRigReprojErrorConstantRig<SimpleFisheyeCameraModel>(
+      {200, 100, 120});
+  TestAnalyticalRigReprojErrorConstantRig<FisheyeCameraModel>(
+      {200, 210, 100, 120});
+  TestAnalyticalRigReprojErrorConstantRig<SimpleDivisionCameraModel>(
+      {200, 100, 120, 0.1});
+  TestAnalyticalRigReprojErrorConstantRig<DivisionCameraModel>(
+      {200, 210, 100, 120, 0.1});
+  TestAnalyticalRigReprojErrorConstantRig<EUCMCameraModel>(
+      {200, 210, 100, 120, 0.6, 1.2});
+  TestAnalyticalRigReprojErrorConstantRig<EquirectangularCameraModel>(
+      {1000, 500});
+  TestAnalyticalRigReprojErrorConstantRig<SkewedPinholeCameraModel>(
+      {200, 210, 100, 120, 0.5});
+}
+
+TEST(AnalyticalRigReprojError, PartialJacobianSubsetsAndDispatch) {
+  using CameraModel = ThinPrismFisheyeCameraModel;
+  constexpr int kNumParams = CameraModel::num_params;
+  const Eigen::Vector2d kPoint2D(200, 300);
+
+  Rigid3d cam_from_rig(Eigen::Quaterniond(Eigen::AngleAxisd(
+                           0.7, Eigen::Vector3d(-0.2, 0.8, 0.1).normalized())),
+                       Eigen::Vector3d(0.05, -0.02, -0.03));
+  Rigid3d rig_from_world(
+      Eigen::Quaterniond(
+          Eigen::AngleAxisd(1.1, Eigen::Vector3d(0.3, -0.4, 0.9).normalized())),
+      Eigen::Vector3d(0.5, -0.3, 2.5));
+  Eigen::Vector3d point3D(0.4, -0.2, 1.2);
+  std::vector<double> params = {200,
+                                210,
+                                100,
+                                120,
+                                -0.05,
+                                0.02,
+                                -0.001,
+                                0.001,
+                                0.001,
+                                0.002,
+                                0.001,
+                                -0.001};
+
+  std::unique_ptr<ceres::CostFunction> dispatched_var(
+      CreateCameraCostFunction<RigReprojErrorCostFunctor>(CameraModel::model_id,
+                                                          kPoint2D));
+  ASSERT_NE(dynamic_cast<AnalyticalRigReprojErrorCostFunction<CameraModel>*>(
+                dispatched_var.get()),
+            nullptr);
+
+  std::unique_ptr<ceres::CostFunction> ad_var(
+      RigReprojErrorCostFunctor<CameraModel>::Create(kPoint2D));
+  const double* var_params[4] = {point3D.data(),
+                                 cam_from_rig.params.data(),
+                                 rig_from_world.params.data(),
+                                 params.data()};
+  Eigen::Vector2d ad_res;
+  Eigen::Matrix<double, 2, 3, Eigen::RowMajor> ad_j_pt;
+  Eigen::Matrix<double, 2, 7, Eigen::RowMajor> ad_j_cr, ad_j_rw;
+  Eigen::Matrix<double, 2, kNumParams, Eigen::RowMajor> ad_j_cam;
+  double* ad_jacs[4] = {
+      ad_j_pt.data(), ad_j_cr.data(), ad_j_rw.data(), ad_j_cam.data()};
+  ASSERT_TRUE(ad_var->Evaluate(var_params, ad_res.data(), ad_jacs));
+
+  for (int mask = 0; mask < 16; ++mask) {
+    Eigen::Vector2d ana_res;
+    Eigen::Matrix<double, 2, 3, Eigen::RowMajor> ana_j_pt;
+    Eigen::Matrix<double, 2, 7, Eigen::RowMajor> ana_j_cr, ana_j_rw;
+    Eigen::Matrix<double, 2, kNumParams, Eigen::RowMajor> ana_j_cam;
+    double* jacs[4] = {(mask & 1) ? ana_j_pt.data() : nullptr,
+                       (mask & 2) ? ana_j_cr.data() : nullptr,
+                       (mask & 4) ? ana_j_rw.data() : nullptr,
+                       (mask & 8) ? ana_j_cam.data() : nullptr};
+    ASSERT_TRUE(dispatched_var->Evaluate(
+        var_params, ana_res.data(), mask == 0 ? nullptr : jacs));
+    EXPECT_THAT(ana_res, EigenMatrixNear(ad_res, 1e-10));
+    if (mask & 1) {
+      EXPECT_THAT(ana_j_pt, EigenMatrixNear(ad_j_pt, 1e-10));
+    }
+    if (mask & 2) {
+      EXPECT_THAT(ana_j_cr, EigenMatrixNear(ad_j_cr, 1e-10));
+    }
+    if (mask & 4) {
+      EXPECT_THAT(ana_j_rw, EigenMatrixNear(ad_j_rw, 1e-10));
+    }
+    if (mask & 8) {
+      EXPECT_THAT(ana_j_cam, EigenMatrixNear(ad_j_cam, 1e-10));
+    }
+  }
+
+  std::unique_ptr<ceres::CostFunction> dispatched_const(
+      CreateCameraCostFunction<RigReprojErrorConstantRigCostFunctor>(
+          CameraModel::model_id, kPoint2D, cam_from_rig));
+  ASSERT_NE(dynamic_cast<
+                AnalyticalRigReprojErrorConstantRigCostFunction<CameraModel>*>(
+                dispatched_const.get()),
+            nullptr);
+
+  std::unique_ptr<ceres::CostFunction> ad_const(
+      RigReprojErrorConstantRigCostFunctor<CameraModel>::Create(kPoint2D,
+                                                                cam_from_rig));
+  const double* const_params[3] = {
+      point3D.data(), rig_from_world.params.data(), params.data()};
+  Eigen::Vector2d ad_cres;
+  Eigen::Matrix<double, 2, 3, Eigen::RowMajor> ad_cj_pt;
+  Eigen::Matrix<double, 2, 7, Eigen::RowMajor> ad_cj_rw;
+  Eigen::Matrix<double, 2, kNumParams, Eigen::RowMajor> ad_cj_cam;
+  double* ad_cjacs[3] = {ad_cj_pt.data(), ad_cj_rw.data(), ad_cj_cam.data()};
+  ASSERT_TRUE(ad_const->Evaluate(const_params, ad_cres.data(), ad_cjacs));
+
+  for (int mask = 0; mask < 8; ++mask) {
+    Eigen::Vector2d ana_res;
+    Eigen::Matrix<double, 2, 3, Eigen::RowMajor> ana_j_pt;
+    Eigen::Matrix<double, 2, 7, Eigen::RowMajor> ana_j_rw;
+    Eigen::Matrix<double, 2, kNumParams, Eigen::RowMajor> ana_j_cam;
+    double* jacs[3] = {(mask & 1) ? ana_j_pt.data() : nullptr,
+                       (mask & 2) ? ana_j_rw.data() : nullptr,
+                       (mask & 4) ? ana_j_cam.data() : nullptr};
+    ASSERT_TRUE(dispatched_const->Evaluate(
+        const_params, ana_res.data(), mask == 0 ? nullptr : jacs));
+    EXPECT_THAT(ana_res, EigenMatrixNear(ad_cres, 1e-10));
+    if (mask & 1) {
+      EXPECT_THAT(ana_j_pt, EigenMatrixNear(ad_cj_pt, 1e-10));
+    }
+    if (mask & 2) {
+      EXPECT_THAT(ana_j_rw, EigenMatrixNear(ad_cj_rw, 1e-10));
+    }
+    if (mask & 4) {
+      EXPECT_THAT(ana_j_cam, EigenMatrixNear(ad_cj_cam, 1e-10));
+    }
+  }
+}
+
+TEST(AnalyticalRigReprojError, EquirectangularSeamWrap) {
+  double cam_from_rig[7] = {0, 0, 0, 1, 0, 0, 0};
+  double rig_from_world[7] = {0, 0, 0, 1, 0, 0, 0};
+  double point3D[3] = {0, 0, -1};
+  double camera_params[2] = {kEquirectangularCameraWidth,
+                             kEquirectangularCameraHeight};
+  ExpectEquirectangularSeamWrap(
+      [](const Eigen::Vector2d& point2D) {
+        return new AnalyticalRigReprojErrorCostFunction<
+            EquirectangularCameraModel>(point2D);
+      },
+      {point3D, cam_from_rig, rig_from_world, camera_params});
+
+  const Rigid3d cam_from_rig_rigid;
+  ExpectEquirectangularSeamWrap(
+      [&cam_from_rig_rigid](const Eigen::Vector2d& point2D) {
+        return new AnalyticalRigReprojErrorConstantRigCostFunction<
+            EquirectangularCameraModel>(point2D, cam_from_rig_rigid);
+      },
+      {point3D, rig_from_world, camera_params});
+}
+
 }  // namespace
 }  // namespace colmap
