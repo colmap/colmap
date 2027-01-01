@@ -48,6 +48,14 @@ std::optional<cunls_solver::CameraModel> ToCuNLSCameraModel(
       return cunls_solver::CameraModel::kOpenCV;
     case CameraModelId::kOpenCVFisheye:
       return cunls_solver::CameraModel::kOpenCVFisheye;
+    case CameraModelId::kFullOpenCV:
+      return cunls_solver::CameraModel::kFullOpenCV;
+    case CameraModelId::kThinPrismFisheye:
+      return cunls_solver::CameraModel::kThinPrismFisheye;
+    case CameraModelId::kRadTanThinPrismFisheye:
+      return cunls_solver::CameraModel::kRadTanThinPrismFisheye;
+    case CameraModelId::kEUCM:
+      return cunls_solver::CameraModel::kEUCM;
     case CameraModelId::kSimpleRadialFisheye:
       return cunls_solver::CameraModel::kSimpleRadialFisheye;
     case CameraModelId::kRadialFisheye:
@@ -231,8 +239,16 @@ struct Problem {
       const auto& cam = scene.cameras[i];
       cam_params[i].assign(cam.params.begin(),
                            cam.params.begin() + cam.num_params);
+      if (cam.has_bounds) {
+        for (int j = 0; j < cam.num_params; ++j) {
+          if (cam.refine[j]) {
+            cam_params[i][j] = std::clamp(
+                cam_params[i][j], cam.lower_bounds[j], cam.upper_bounds[j]);
+          }
+        }
+      }
       for (const size_t f_idx : CameraModelFocalLengthIdxs(model_id)) {
-        if (!(cam.params[f_idx] > 0.0)) {
+        if (!(cam_params[i][f_idx] > 0.0)) {
           return state;
         }
       }
@@ -240,7 +256,7 @@ struct Problem {
     for (const auto& prior : scene.priors) {
       const double residual =
           prior.weight *
-          (scene.cameras[prior.camera].params[prior.param_idx] - prior.target);
+          (cam_params[prior.camera][prior.param_idx] - prior.target);
       cost += residual * residual;
     }
     for (const auto& obs : scene.observations) {
@@ -277,7 +293,11 @@ struct Problem {
     for (size_t i = 0; i < cameras.size(); ++i) {
       const auto& cam = scene.cameras[i];
       for (int j = 0; j < cam.num_params; ++j) {
-        cameras[i]->params[j] = cam.params[j];
+        double val = cam.params[j];
+        if (cam.has_bounds && cam.refine[j]) {
+          val = std::clamp(val, cam.lower_bounds[j], cam.upper_bounds[j]);
+        }
+        cameras[i]->params[j] = val;
       }
     }
     for (size_t i = 0; i < points.size(); ++i) {
@@ -361,11 +381,6 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
       throw std::invalid_argument("Unsupported camera model for cuNLS: " +
                                   camera.ModelName());
     }
-    if (ShouldBoundCameraParams(options.camera_bounds.mode, camera.model_id)) {
-      throw std::invalid_argument(
-          "cuNLS does not support camera parameter bounds for " +
-          camera.ModelName());
-    }
     if (options.refine_sensor_from_rig && !image.IsRefInFrame() &&
         !config.HasConstantSensorFromRigPose(image.DataId().sensor_id)) {
       throw std::invalid_argument(
@@ -446,6 +461,30 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
         calib.params[j] = camera.params[j];
       }
       calib.refine = BuildRefineMask(options, camera, constant_camera);
+      const bool any_refined =
+          std::any_of(calib.refine.begin(),
+                      calib.refine.begin() + calib.num_params,
+                      [](bool active) { return active; });
+      if (any_refined && ShouldBoundCameraParams(options.camera_bounds.mode,
+                                                 camera.model_id)) {
+        const CameraParamBounds bounds =
+            camera.ParamsBounds(options.camera_bounds.min_focal_length_ratio,
+                                options.camera_bounds.max_focal_length_ratio,
+                                options.camera_bounds.max_extra_param);
+        calib.has_bounds = true;
+        for (int j = 0; j < calib.num_params; ++j) {
+          if (!calib.refine[j]) {
+            continue;
+          }
+          calib.lower_bounds[j] = bounds.lower[j];
+          calib.upper_bounds[j] = bounds.upper[j];
+          calib.params[j] =
+              std::clamp(calib.params[j], bounds.lower[j], bounds.upper[j]);
+          if (bounds.lower[j] == bounds.upper[j]) {
+            calib.refine[j] = false;
+          }
+        }
+      }
       problem.cameras.push_back(&camera);
     }
     return it->second;
@@ -606,8 +645,14 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
           }
           weight = base_weight / abs_mean_f;
         }
+        double target = defaults[idx];
+        const auto& calib = scene.cameras[cam_idx];
+        if (calib.has_bounds) {
+          target = std::clamp(
+              target, calib.lower_bounds[idx], calib.upper_bounds[idx]);
+        }
         scene.priors.push_back(
-            {cam_idx, static_cast<int>(idx), weight, defaults[idx]});
+            {cam_idx, static_cast<int>(idx), weight, target});
       }
     }
   }

@@ -326,7 +326,6 @@ bool BundleAdjustmentOptions::Check() const {
     CHECK_OPTION(cunls != nullptr);
     CHECK_OPTION(cunls->Check());
     CHECK_OPTION(!pose_prior.use_position);
-    CHECK_OPTION(camera_bounds.mode != CameraParamBoundsMode::ON);
     return true;
 #endif
   }
