@@ -2,14 +2,18 @@
 
 #pragma once
 
+// PoseLib bundles a copy of this header guarded by the same macro. Keep this
+// guard alongside #pragma once and outside the Eigen version check so PoseLib's
+// header is suppressed on both Eigen < 3.3.90 (avoiding redefinition errors)
+// and Eigen 3.3.90 (where PoseLib still checks < 3.4.0).
+#ifndef COLMAP_SRC_UTIL_ALIGNMENT_H_
+#define COLMAP_SRC_UTIL_ALIGNMENT_H_
+
 #include <Eigen/Core>
 
 // Note that Eigen 3.3.90 is a pre-release of version 3.4.0, which is the first
 // version to support C++17 and not require custom Eigen vector specializations.
-// PoseLib has a copy of this header with the same include guard, which prevents
-// redefining the specializations.
-#if !EIGEN_VERSION_AT_LEAST(3, 3, 90) && !defined(COLMAP_SRC_UTIL_ALIGNMENT_H_)
-#define COLMAP_SRC_UTIL_ALIGNMENT_H_
+#if !EIGEN_VERSION_AT_LEAST(3, 3, 90)
 
 #include <initializer_list>
 #include <memory>
@@ -73,3 +77,5 @@ EIGEN_DEFINE_STL_VECTOR_SPECIALIZATION_CUSTOM(Eigen::Matrix<float, 3, 4>)
 EIGEN_DEFINE_STL_VECTOR_SPECIALIZATION_CUSTOM(Eigen::Matrix<double, 3, 4>)
 
 #endif
+
+#endif  // COLMAP_SRC_UTIL_ALIGNMENT_H_
