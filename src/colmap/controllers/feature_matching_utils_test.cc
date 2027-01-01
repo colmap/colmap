@@ -427,6 +427,43 @@ TEST(FeatureMatcherController, MatchStopsOnSignal) {
   }
 }
 
+TEST(FeatureMatcherController, MatchErrorDoesNotBlockDestructor) {
+  auto data = CreateTestData(4);
+  const auto pairs = AllPairs(data.image_ids);
+  auto pairs_with_invalid_image = pairs;
+  pairs_with_invalid_image.emplace_back(data.image_ids[0], kInvalidImageId);
+
+  const FeatureMatchingOptions nominal_options = DefaultMatchingOptions();
+  FeatureMatchingOptions guided_options = DefaultMatchingOptions();
+  guided_options.guided_matching = true;
+  FeatureMatchingOptions skip_verification_options = DefaultMatchingOptions();
+  skip_verification_options.skip_geometric_verification = true;
+
+  for (const auto& matching_options :
+       {nominal_options, guided_options, skip_verification_options}) {
+    data.database->ClearMatches();
+    data.database->ClearTwoViewGeometries();
+
+    // Fail after all valid pairs were queued, which must not block destruction.
+    {
+      FeatureMatcherController controller(
+          matching_options, TwoViewGeometryOptions(), data.cache);
+      ASSERT_TRUE(controller.Setup());
+      EXPECT_THAT(
+          ThrownMessage([&]() { controller.Match(pairs_with_invalid_image); }),
+          testing::HasSubstr("kMaxNumImages"));
+    }
+    EXPECT_TRUE(data.database->ReadAllMatches().empty());
+
+    // Another run matches all pairs.
+    FeatureMatcherController controller(
+        matching_options, TwoViewGeometryOptions(), data.cache);
+    ASSERT_TRUE(controller.Setup());
+    controller.Match(pairs);
+    EXPECT_EQ(data.database->ReadAllMatches().size(), pairs.size());
+  }
+}
+
 TEST(FeatureMatcherController, SetupPropagatesMatcherCreationErrors) {
   auto data = CreateTestData(2);
   TwoViewGeometryOptions geometry_options;
@@ -984,6 +1021,35 @@ TEST(GeometricVerifierController, VerifyPropagatesErrors) {
                                                     data.image_ids[1]));
   EXPECT_TRUE(data.database->ExistsTwoViewGeometry(data.image_ids[1],
                                                    data.image_ids[2]));
+}
+
+TEST(GeometricVerifierController, VerifyErrorDoesNotBlockDestructor) {
+  auto data = CreateTestData(4);
+  const auto pairs = AllPairs(data.image_ids);
+  MatchPairsWithoutVerification(data, pairs);
+  auto pairs_with_invalid_image = pairs;
+  pairs_with_invalid_image.emplace_back(data.image_ids[0], kInvalidImageId);
+
+  GeometricVerifierOptions verifier_options;
+  verifier_options.num_threads = 1;
+
+  // Fail after all valid pairs were queued, which must not block destruction.
+  {
+    GeometricVerifierController controller(
+        verifier_options, TwoViewGeometryOptions(), data.cache);
+    ASSERT_TRUE(controller.Setup());
+    EXPECT_THAT(
+        ThrownMessage([&]() { controller.Verify(pairs_with_invalid_image); }),
+        testing::HasSubstr("kMaxNumImages"));
+  }
+  EXPECT_TRUE(data.database->ReadTwoViewGeometries().empty());
+
+  // Another run verifies all pairs.
+  GeometricVerifierController controller(
+      verifier_options, TwoViewGeometryOptions(), data.cache);
+  ASSERT_TRUE(controller.Setup());
+  controller.Verify(pairs);
+  EXPECT_EQ(data.database->ReadTwoViewGeometries().size(), pairs.size());
 }
 
 TEST(GeometricVerifierController, VerifyClearsDegenerateGeometry) {
