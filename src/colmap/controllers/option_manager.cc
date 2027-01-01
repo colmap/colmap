@@ -191,7 +191,7 @@ void OptionManager::ModifyForHighQuality() {
   feature_extraction->aliked->max_num_features = 4096;
   feature_extraction->loma->max_num_features = 4096;
   feature_matching->guided_matching = true;
-  vocab_tree_pairing->max_num_features = 2048;
+  vocab_tree_pairing->max_num_features = 4096;
   vocab_tree_pairing->num_images = 100;
   mapper->ba_local_max_num_iterations = 30;
   mapper->ba_local_max_refinements = 3;

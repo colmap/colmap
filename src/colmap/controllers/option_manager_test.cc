@@ -604,7 +604,7 @@ TEST(OptionManager, VocabTreeQualityTiers) {
   };
   check(&OptionManager::ModifyForLowQuality, 512, 25);
   check(&OptionManager::ModifyForMediumQuality, 1024, 50);
-  check(&OptionManager::ModifyForHighQuality, 2048, 100);
+  check(&OptionManager::ModifyForHighQuality, 4096, 100);
   check(&OptionManager::ModifyForExtremeQuality, -1, 100);
 }
 
