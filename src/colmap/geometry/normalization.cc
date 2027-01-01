@@ -89,11 +89,11 @@ void CenterAndNormalizeImagePoints(const std::vector<Eigen::Vector2d>& points,
   *normed_from_orig << norm_factor, 0, -norm_factor * centroid(0), 0,
       norm_factor, -norm_factor * centroid(1), 0, 0, 1;
 
-  // Apply normalization matrix.
+  // Subtract the centroid before scaling to avoid cancellation between large
+  // transformed coordinates and the translation of the normalization matrix.
   normed_points->resize(num_points);
   for (size_t i = 0; i < num_points; ++i) {
-    (*normed_points)[i] =
-        (*normed_from_orig * points[i].homogeneous()).hnormalized();
+    (*normed_points)[i] = norm_factor * (points[i] - centroid);
   }
 }
 
