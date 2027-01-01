@@ -215,7 +215,7 @@ VocabTreePairGenerator::VocabTreePairGenerator(
     : options_(options),
       cache_(THROW_CHECK_NOTNULL(cache)),
       thread_pool_(options_.num_threads),
-      queue_(options_.num_threads),
+      queue_(thread_pool_.NumThreads()),
       image_pair_filter_(std::move(image_pair_filter)) {
   THROW_CHECK(options.Check());
   LOG(INFO) << "Generating image pairs with vocabulary tree...";
@@ -277,23 +277,44 @@ VocabTreePairGenerator::VocabTreePairGenerator(
           query_image_ids,
           std::move(image_pair_filter)) {}
 
+VocabTreePairGenerator::~VocabTreePairGenerator() {
+  queue_.Stop();
+  try {
+    thread_pool_.Stop();
+  } catch (...) {
+    // Prevent worker exceptions from escaping the destructor.
+  }
+}
+
 void VocabTreePairGenerator::Reset() {
+  // Drain any in-flight retrieval tasks so Reset() is safe even mid-stream.
+  while (num_popped_ < query_idx_) {
+    auto retrieval = queue_.Pop();
+    if (!retrieval.IsValid()) {
+      break;
+    }
+    ++num_popped_;
+  }
+  thread_pool_.Wait();
+  pending_retrieval_.reset();
+  emitted_pair_ids_.clear();
   query_idx_ = 0;
+  num_popped_ = 0;
   result_idx_ = 0;
 }
 
 bool VocabTreePairGenerator::HasFinished() const {
-  return result_idx_ >= query_image_ids_.size();
+  return visual_index_ == nullptr || result_idx_ >= query_image_ids_.size();
 }
 
-std::vector<std::pair<image_t, image_t>> VocabTreePairGenerator::Next() {
-  image_pairs_.clear();
-  if (HasFinished()) {
-    return {};
+VocabTreePairGenerator::Retrieval VocabTreePairGenerator::PopNextRetrieval() {
+  if (pending_retrieval_.has_value()) {
+    Retrieval retrieval = std::move(*pending_retrieval_);
+    pending_retrieval_.reset();
+    return retrieval;
   }
   if (query_idx_ == 0) {
-    // Initially, make all retrieval threads busy and continue with the
-    // matching.
+    // Initially, make all retrieval threads busy and continue with matching.
     const size_t init_num_tasks =
         std::min(query_image_ids_.size(), 2 * thread_pool_.NumThreads());
     for (; query_idx_ < init_num_tasks; ++query_idx_) {
@@ -301,29 +322,92 @@ std::vector<std::pair<image_t, image_t>> VocabTreePairGenerator::Next() {
           &VocabTreePairGenerator::Query, this, query_image_ids_[query_idx_]);
     }
   }
-
-  LOG(INFO) << StringPrintf(
-      "Processing image [%d/%d]", result_idx_ + 1, query_image_ids_.size());
-
-  // Push the next image to the retrieval queue.
+  // Keep the retrieval thread pool fed ahead of consumption.
   if (query_idx_ < query_image_ids_.size()) {
     thread_pool_.AddTask(
         &VocabTreePairGenerator::Query, this, query_image_ids_[query_idx_++]);
   }
+  auto job = queue_.Pop();
+  THROW_CHECK(job.IsValid());
+  ++num_popped_;
+  return std::move(job.Data());
+}
 
-  // Pop the next results from the retrieval queue.
-  auto retrieval = queue_.Pop();
-  THROW_CHECK(retrieval.IsValid());
-
-  const auto& image_id = retrieval.Data().image_id;
-  const auto& image_scores = retrieval.Data().image_scores;
-
-  // Compose the image pairs from the scores.
-  image_pairs_.reserve(image_scores.size());
-  for (const auto& image_score : image_scores) {
-    image_pairs_.emplace_back(image_id, image_score.image_id);
+std::vector<std::pair<image_t, image_t>> VocabTreePairGenerator::Next() {
+  image_pairs_.clear();
+  if (HasFinished()) {
+    return {};
   }
-  ++result_idx_;
+
+  // Accumulate retrievals across multiple query images into one batch so
+  // downstream GPU matching and multi-threaded geometric verification stay
+  // saturated instead of draining after every single query image, while
+  // bounding distinct images per batch to FeatureMatcherCache's capacity and
+  // bounding queries per batch so cancellation stays responsive.
+  constexpr size_t kTargetBatchSize = 1000;
+  const size_t max_batch_images = options_.CacheSize();
+  const size_t max_retrievals_per_batch = std::max<size_t>(max_batch_images, 1);
+  const size_t batch_start_idx = result_idx_;
+
+  FlatHashSet<image_t> batch_images;
+  batch_images.reserve(std::min(max_batch_images, query_image_ids_.size()));
+  std::vector<std::pair<image_t, image_t>> candidate_pairs;
+  FlatHashSet<image_t> retrieval_new_images;
+
+  size_t num_retrievals = 0;
+  while (result_idx_ < query_image_ids_.size() &&
+         image_pairs_.size() < kTargetBatchSize &&
+         num_retrievals < max_retrievals_per_batch) {
+    Retrieval retrieval = PopNextRetrieval();
+    const image_t image_id = retrieval.image_id;
+
+    candidate_pairs.clear();
+    retrieval_new_images.clear();
+    for (const auto& image_score : retrieval.image_scores) {
+      const image_t retrieved_id = static_cast<image_t>(image_score.image_id);
+      if (image_id == retrieved_id) {
+        continue;
+      }
+      const image_pair_t pair_id = ImagePairToPairId(image_id, retrieved_id);
+      if (emitted_pair_ids_.count(pair_id) > 0) {
+        continue;
+      }
+      // Preserve query-first orientation for directional matching while
+      // deduplicating unordered pairs via ImagePairToPairId.
+      candidate_pairs.emplace_back(image_id, retrieved_id);
+      if (batch_images.count(image_id) == 0) {
+        retrieval_new_images.insert(image_id);
+      }
+      if (batch_images.count(retrieved_id) == 0) {
+        retrieval_new_images.insert(retrieved_id);
+      }
+    }
+
+    // If this retrieval would exceed the cache budget and we already have pairs
+    // in the current batch, defer it to the next Next() call.
+    if (!image_pairs_.empty() &&
+        batch_images.size() + retrieval_new_images.size() > max_batch_images) {
+      pending_retrieval_ = std::move(retrieval);
+      break;
+    }
+
+    for (const auto& [id1, id2] : candidate_pairs) {
+      if (emitted_pair_ids_.insert(ImagePairToPairId(id1, id2)).second) {
+        image_pairs_.emplace_back(id1, id2);
+      }
+    }
+    for (const image_t new_id : retrieval_new_images) {
+      batch_images.insert(new_id);
+    }
+    ++result_idx_;
+    ++num_retrievals;
+  }
+
+  LOG(INFO) << StringPrintf("Processing images [%zu..%zu/%zu] (%zu pairs)",
+                            batch_start_idx + 1,
+                            result_idx_,
+                            query_image_ids_.size(),
+                            image_pairs_.size());
   return image_pairs_;
 }
 
@@ -345,6 +429,11 @@ void VocabTreePairGenerator::IndexImages(
         "Indexing image [%d/%d]", i + 1, image_ids.size());
     auto keypoints = *cache_->GetKeypoints(image_ids[i]);
     auto descriptors = *cache_->GetDescriptors(image_ids[i]);
+    if (descriptors.data.rows() == 0) {
+      LOG(INFO) << StringPrintf(" in %.3fs (skipped, no descriptors)",
+                                timer.ElapsedSeconds());
+      continue;
+    }
     if (visual_index_ == nullptr) {
       visual_index_ = retrieval::VisualIndex::Read(
           options_.vocab_tree_path.empty()
@@ -359,6 +448,12 @@ void VocabTreePairGenerator::IndexImages(
     visual_index_->Add(
         index_options, image_ids[i], keypoints, descriptors.ToFloat());
     LOG(INFO) << StringPrintf(" in %.3fs", timer.ElapsedSeconds());
+  }
+
+  if (visual_index_ == nullptr) {
+    LOG(WARNING) << "No descriptors found for indexing; skipping vocabulary "
+                    "tree preparation.";
+    return;
   }
 
   // Compute the TF-IDF weights, etc.
@@ -377,29 +472,39 @@ void VocabTreePairGenerator::Query(const image_t image_id) {
   try {
     auto keypoints = *cache_->GetKeypoints(image_id);
     auto descriptors = *cache_->GetDescriptors(image_id);
-    if (options_.max_num_features > 0 &&
-        descriptors.data.rows() > options_.max_num_features) {
-      ExtractTopScaleFeatures(
-          &keypoints, &descriptors, options_.max_num_features);
-    }
+    if (descriptors.data.rows() == 0) {
+      LOG(WARNING) << "No descriptors found for image " << image_id
+                   << "; skipping query.";
+    } else {
+      if (options_.max_num_features > 0 &&
+          descriptors.data.rows() > options_.max_num_features) {
+        ExtractTopScaleFeatures(
+            &keypoints, &descriptors, options_.max_num_features);
+      }
 
-    auto query_options = query_options_;
-    if (image_pair_filter_) {
-      query_options.image_id_filter = [this, image_id](const int candidate_id) {
-        return image_pair_filter_(image_id, candidate_id);
-      };
+      auto query_options = query_options_;
+      if (image_pair_filter_) {
+        query_options.image_id_filter = [this,
+                                         image_id](const int candidate_id) {
+          return image_pair_filter_(image_id, candidate_id);
+        };
+      }
+      visual_index_->Query(query_options,
+                           keypoints,
+                           descriptors.ToFloat(),
+                           &retrieval.image_scores);
     }
-    visual_index_->Query(query_options,
-                         keypoints,
-                         descriptors.ToFloat(),
-                         &retrieval.image_scores);
   } catch (const std::exception& error) {
     LOG(ERROR) << "Failed to query image " << image_id
                << " against vocabulary tree, skipping: " << error.what();
     retrieval.image_scores.clear();
+  } catch (...) {
+    LOG(ERROR) << "Failed to query image " << image_id
+               << " against vocabulary tree (unknown exception), skipping.";
+    retrieval.image_scores.clear();
   }
 
-  THROW_CHECK(queue_.Push(std::move(retrieval)));
+  queue_.Push(std::move(retrieval));
 }
 
 SequentialPairGenerator::SequentialPairGenerator(
