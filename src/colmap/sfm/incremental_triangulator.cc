@@ -211,7 +211,8 @@ size_t IncrementalTriangulator::CompleteImage(const Options& options,
       }
     }
 
-    const point3D_t point3D_id = obs_manager_->AddPoint3D(xyz, track);
+    const point3D_t point3D_id =
+        obs_manager_->AddPoint3D(xyz, std::move(track));
     modified_point3D_ids_.insert(point3D_id);
   }
 
@@ -500,7 +501,7 @@ size_t IncrementalTriangulator::Create(
 
   // Add estimated point to reconstruction.
   const size_t track_length = track.Length();
-  const point3D_t point3D_id = obs_manager_->AddPoint3D(xyz, track);
+  const point3D_t point3D_id = obs_manager_->AddPoint3D(xyz, std::move(track));
   modified_point3D_ids_.insert(point3D_id);
 
   const size_t kMinRecursiveTrackLength = 3;
