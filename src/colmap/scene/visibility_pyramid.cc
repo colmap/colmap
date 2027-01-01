@@ -19,7 +19,7 @@ VisibilityPyramid::VisibilityPyramid(const size_t num_levels,
     const size_t level_plus_one = level + 1;
     const int dim = 1 << level_plus_one;
     pyramid_[level].setZero(dim, dim);
-    max_score_ += dim * dim * dim * dim;
+    max_score_ += static_cast<size_t>(dim) * dim * dim * dim;
   }
 }
 

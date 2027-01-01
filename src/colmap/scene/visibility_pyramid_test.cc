@@ -80,5 +80,28 @@ TEST(VisibilityPyramid, ClampOutsideImage) {
   }
 }
 
+TEST(VisibilityPyramid, EightLevelsFullyPopulated) {
+  if (sizeof(size_t) < 8) {
+    GTEST_SKIP() << "Eight levels require a 64-bit score";
+  }
+
+  const size_t dim = 256;
+  VisibilityPyramid pyramid(8, dim, dim);
+  EXPECT_EQ(pyramid.MaxScore(), 4581298448ULL);
+  for (size_t y = 0; y < dim; ++y) {
+    for (size_t x = 0; x < dim; ++x) {
+      pyramid.SetPoint(x + 0.5, y + 0.5);
+    }
+  }
+  EXPECT_EQ(pyramid.Score(), pyramid.MaxScore());
+
+  for (size_t y = 0; y < dim; ++y) {
+    for (size_t x = 0; x < dim; ++x) {
+      pyramid.ResetPoint(x + 0.5, y + 0.5);
+    }
+  }
+  EXPECT_EQ(pyramid.Score(), 0);
+}
+
 }  // namespace
 }  // namespace colmap
