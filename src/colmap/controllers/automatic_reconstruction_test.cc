@@ -176,11 +176,11 @@ TEST(AutomaticReconstructionTests, VocabTreeTieredCrossover) {
     visual_index->Write(vocab_tree_path);
   }
 
-  auto run_matching = [&](const std::string& name,
-                          const int num_images,
-                          AutomaticReconstructionController::Quality quality,
-                          const std::vector<std::string>& image_names = {},
-                          const bool clear_descriptors = false) -> size_t {
+  auto run_matching =
+      [&](const std::string& name,
+          const int num_images,
+          AutomaticReconstructionController::Quality quality,
+          const std::vector<std::string>& image_names = {}) -> size_t {
     const auto ws = test_dir / name;
     CreateDirIfNotExists(ws);
     const auto db_path = ws / "database.db";
@@ -196,9 +196,6 @@ TEST(AutomaticReconstructionTests, VocabTreeTieredCrossover) {
       SynthesizeDataset(synth_options, &rec, db.get());
       db->ClearMatches();
       db->ClearTwoViewGeometries();
-      if (clear_descriptors) {
-        db->ClearDescriptors();
-      }
     }
 
     AutomaticReconstructionController::Options options;
@@ -234,10 +231,6 @@ TEST(AutomaticReconstructionTests, VocabTreeTieredCrossover) {
   // Small image_names subset must not flip a 51-image DB back to exhaustive.
   EXPECT_EQ(run_matching("low_51_subset", 51, Quality::LOW, {"a.jpg", "b.jpg"}),
             low_51);
-  // Descriptorless DB falls back to exhaustive without loading a vocab tree.
-  EXPECT_EQ(
-      run_matching("low_51_no_desc", 51, Quality::LOW, {}, /*clear=*/true),
-      51u * 50u / 2u);
 }
 
 }  // namespace

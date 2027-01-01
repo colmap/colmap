@@ -351,29 +351,11 @@ void AutomaticReconstructionController::RunFeatureMatching() {
     // Use vocabulary-tree retrieval once the database image count exceeds 2 * k
     // (both exhaustive and vocab-tree matchers operate on all database images;
     // below 2 * k, symmetrized top-k retrieval keeps nearly all N*(N-1)/2 pairs
-    // while paying vocab-tree load/indexing overhead). Fall back to exhaustive
-    // matching when descriptors are missing (e.g., keypoint-only or partially
-    // populated FlexGlue databases).
-    auto has_descriptors_for_all_keypoint_images = [&]() {
-      if (database->NumDescriptors() == 0) {
-        return false;
-      }
-      if (options_.extraction) {
-        return true;
-      }
-      for (const Image& image : database->ReadAllImages()) {
-        if (database->NumKeypointsForImage(image.ImageId()) > 0 &&
-            database->NumDescriptorsForImage(image.ImageId()) == 0) {
-          return false;
-        }
-      }
-      return true;
-    };
+    // while paying vocab-tree load/indexing overhead).
     const size_t max_num_exhaustive_images =
         2 * static_cast<size_t>(option_manager_.vocab_tree_pairing->num_images);
     if (vocab_tree_matcher_ == nullptr ||
-        num_images <= max_num_exhaustive_images ||
-        !has_descriptors_for_all_keypoint_images()) {
+        num_images <= max_num_exhaustive_images) {
       matcher = exhaustive_matcher_.get();
     } else {
       matcher = vocab_tree_matcher_.get();
