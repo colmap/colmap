@@ -56,6 +56,7 @@ from evaluation.smerf import (
     DatasetSMERFMinimal,
 )
 from evaluation.smerf import load_manifest as load_smerf_manifest
+from evaluation.strecha import DatasetStrecha
 from evaluation.tartanair import (
     DatasetTartanAirPerspective,
     DatasetTartanAirSpherical,
@@ -93,6 +94,7 @@ def _dataset_classes() -> dict[str, type[Dataset]]:
         "smerf-medium": DatasetSMERFMedium,
         "smerf-low": DatasetSMERFLow,
         "smerf-minimal": DatasetSMERFMinimal,
+        "strecha": DatasetStrecha,
         "tartanair-v2-perspective": DatasetTartanAirPerspective,
         "tartanair-v2-spherical": DatasetTartanAirSpherical,
         "tum-dynamic": DatasetTUMDynamic,
