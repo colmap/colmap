@@ -398,7 +398,7 @@ void DenseReconstructionWidget::Fusion() {
   fuser->AddCallback(
       Thread::FINISHED_CALLBACK, [this, fuser = fuser.get(), workspace_path]() {
         auto fused_points = fuser->GetController()->GetFusedPoints();
-        auto fused_points_visibility =
+        const auto& fused_points_visibility =
             fuser->GetController()->GetFusedPointsVisibility();
         const auto output_path = workspace_path / kFusedFileName;
         WriteBinaryPlyPoints(output_path, fused_points);
