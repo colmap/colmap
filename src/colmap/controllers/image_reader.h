@@ -119,7 +119,6 @@ class ImageReader {
     int max_image_size = -1;
     bool skip_pixels = false;
     bool bitmap_ok = false;
-    bool mask_ok = true;
     std::string mask_error;
     int orig_width = 0;
     int orig_height = 0;

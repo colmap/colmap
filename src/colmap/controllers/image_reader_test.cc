@@ -416,8 +416,9 @@ TEST(ImageReaderTest, ExplicitImageNames) {
     test_bitmap.Write(options.image_path / (std::to_string(i) + ".png"));
   }
 
-  // Only select a subset of images
-  options.image_names = {"1.png", "3.png"};
+  // Only select a subset of images (including unsorted duplicates to verify
+  // sorting and deduplication).
+  options.image_names = {"3.png", "1.png", "1.png"};
 
   ImageReader image_reader(options, database.get());
   EXPECT_EQ(image_reader.NumImages(), 2);
@@ -1164,6 +1165,36 @@ TEST(ImageReaderTest, ReadOutOfOrderAndDownscale) {
   EXPECT_EQ(bitmap.Width(), 100);
   EXPECT_EQ(bitmap.Height(), 50);
   EXPECT_EQ(reader.NextIndex(), 1);
+
+  // Verify skip_pixels fallback: if features exist during Read() but are
+  // removed before Next(), Next() falls back to reading full pixels.
+  image.SetName("1.png");
+  image.SetCameraId(camera.camera_id);
+  const image_t img1_id = database->WriteImage(image);
+  database->WriteKeypoints(img1_id, FeatureKeypoints(1));
+  database->WriteDescriptors(
+      img1_id,
+      FeatureDescriptors(FeatureExtractorType::SIFT,
+                         FeatureDescriptorsData::Zero(1, 128)));
+
+  auto raw1_skip = reader.Read(/*image_index=*/1, /*max_image_size=*/100);
+  EXPECT_TRUE(raw1_skip.skip_pixels);
+  EXPECT_EQ(raw1_skip.bitmap, nullptr);
+
+  database->ClearKeypoints();
+  ASSERT_EQ(reader.Next(std::move(raw1_skip),
+                        &rig,
+                        &camera,
+                        &image,
+                        &pose_prior,
+                        &bitmap,
+                        &mask),
+            ImageReader::Status::SUCCESS);
+  EXPECT_EQ(camera.width, 200);
+  EXPECT_EQ(camera.height, 100);
+  EXPECT_EQ(bitmap.Width(), 100);
+  EXPECT_EQ(bitmap.Height(), 50);
+  EXPECT_EQ(reader.NextIndex(), 2);
 }
 
 }  // namespace

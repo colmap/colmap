@@ -100,6 +100,7 @@ class ImageReaderThread : public Thread {
               image_index, max_image_size_, /*read_mask=*/true);
         }
         if (!output_queue_->Push(std::move(raw_image))) {
+          input_queue_->Stop();
           break;
         }
       }
@@ -210,6 +211,7 @@ class FeatureExtractorThread : public Thread {
         }
 
         if (!output_queue_->Push(std::move(image_data))) {
+          input_queue_->Stop();
           break;
         }
       }
@@ -341,23 +343,13 @@ class FeatureWriterThread : public Thread {
   JobQueue<ImageData>* input_queue_;
 };
 
-ImageReaderOptions DeduplicateImageNames(ImageReaderOptions options) {
-  if (options.image_names.size() > 1) {
-    std::sort(options.image_names.begin(), options.image_names.end());
-    options.image_names.erase(
-        std::unique(options.image_names.begin(), options.image_names.end()),
-        options.image_names.end());
-  }
-  return options;
-}
-
 // Feature extraction class to extract features for all images in a directory.
 class FeatureExtractorController : public Thread {
  public:
   FeatureExtractorController(const std::filesystem::path& database_path,
                              const ImageReaderOptions& reader_options,
                              const FeatureExtractionOptions& extraction_options)
-      : reader_options_(DeduplicateImageNames(reader_options)),
+      : reader_options_(reader_options),
         extraction_options_(extraction_options),
         database_(Database::Open(database_path)),
         image_reader_(reader_options_, database_.get()) {
@@ -526,15 +518,28 @@ class FeatureExtractorController : public Thread {
     bool writer_started = false;
 
     auto shutdown = [&](bool drain) {
+      if (!drain) {
+        if (readers_started) {
+          read_queue->Clear();
+          raw_queue->Clear();
+          read_queue->Stop();
+          raw_queue->Stop();
+        }
+        if (extractors_started) {
+          extractor_queue_->Clear();
+          extractor_queue_->Stop();
+        }
+        if (writer_started) {
+          writer_queue_->Clear();
+          writer_queue_->Stop();
+        }
+      }
       if (readers_started) {
         if (drain) {
           read_queue->Wait();
-        } else {
-          read_queue->Clear();
-          raw_queue->Clear();
+          read_queue->Stop();
+          raw_queue->Stop();
         }
-        read_queue->Stop();
-        raw_queue->Stop();
         for (auto& reader : readers) {
           capture_wait(reader.get());
         }
@@ -543,10 +548,8 @@ class FeatureExtractorController : public Thread {
       if (extractors_started) {
         if (drain) {
           extractor_queue_->Wait();
-        } else {
-          extractor_queue_->Clear();
+          extractor_queue_->Stop();
         }
-        extractor_queue_->Stop();
         for (auto& extractor : extractors_) {
           capture_wait(extractor.get());
         }
@@ -555,25 +558,23 @@ class FeatureExtractorController : public Thread {
       if (writer_started) {
         if (drain) {
           writer_queue_->Wait();
-        } else {
-          writer_queue_->Clear();
+          writer_queue_->Stop();
         }
-        writer_queue_->Stop();
         capture_wait(writer_.get());
         writer_started = false;
       }
     };
 
+    bool valid_setup = true;
     try {
+      extractors_started = true;
       for (auto& extractor : extractors_) {
         extractor->Start();
       }
-      extractors_started = true;
 
-      writer_->Start();
       writer_started = true;
+      writer_->Start();
 
-      bool valid_setup = true;
       for (auto& extractor : extractors_) {
         if (!extractor->CheckValidSetup()) {
           valid_setup = false;
@@ -581,19 +582,14 @@ class FeatureExtractorController : public Thread {
       }
       if (!valid_setup) {
         shutdown(/*drain=*/false);
-        if (first_exception) {
-          std::rethrow_exception(first_exception);
-        }
-        return;
-      }
-
-      if (num_images > 0) {
+      } else if (num_images > 0) {
         const int max_image_size = extraction_options_.EffMaxImageSize();
         const int num_reader_threads =
             std::min<int>(num_threads_, static_cast<int>(num_images));
         read_queue = std::make_unique<JobQueue<size_t>>(max_in_flight);
         raw_queue =
             std::make_unique<JobQueue<ImageReader::RawImage>>(max_in_flight);
+        readers_started = true;
         for (int i = 0; i < num_reader_threads; ++i) {
           readers.emplace_back(
               std::make_unique<ImageReaderThread>(&image_reader_,
@@ -602,7 +598,6 @@ class FeatureExtractorController : public Thread {
                                                   raw_queue.get()));
           readers.back()->Start();
         }
-        readers_started = true;
 
         FlatHashMap<size_t, ImageReader::RawImage> reordered;
         size_t next_submit = 0;
@@ -678,12 +673,17 @@ class FeatureExtractorController : public Thread {
         shutdown(/*drain=*/!IsStopped());
       }
     } catch (...) {
-      first_exception = std::current_exception();
+      if (!first_exception) {
+        first_exception = std::current_exception();
+      }
       shutdown(/*drain=*/false);
     }
 
     if (first_exception) {
       std::rethrow_exception(first_exception);
+    }
+    if (!valid_setup) {
+      return;
     }
 
     run_timer.PrintMinutes();

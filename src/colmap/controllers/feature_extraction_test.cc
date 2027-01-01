@@ -6,9 +6,14 @@
 #include "colmap/util/file.h"
 #include "colmap/util/testing.h"
 
+#include <chrono>
 #include <fstream>
+#include <future>
+#include <stdexcept>
+#include <thread>
 
 #include <gtest/gtest.h>
+#include <sqlite3.h>
 
 namespace colmap {
 namespace {
@@ -22,6 +27,18 @@ Bitmap CreateTestBitmap() {
     }
   }
   return bitmap;
+}
+
+void WriteTexturedBitmap(const std::filesystem::path& path, int w, int h) {
+  Bitmap bmp(w, h, /*as_rgb=*/true);
+  bmp.Fill(BitmapColor<uint8_t>(20, 30, 40));
+  for (int y = h / 4; y < (3 * h) / 4; ++y) {
+    for (int x = w / 4; x < (3 * w) / 4; ++x) {
+      const uint8_t v = ((x / 8 + y / 8) % 2 == 0) ? 230 : 40;
+      bmp.SetPixel(x, y, BitmapColor<uint8_t>(v, v, v));
+    }
+  }
+  ASSERT_TRUE(bmp.Write(path));
 }
 
 TEST(CreateFeatureExtractorController, Nominal) {
@@ -248,22 +265,10 @@ TEST(CreateFeatureExtractorController, MultiThreadedDeterministicAndResume) {
 
   // Create images in two folders with different resolutions (larger than
   // max_image_size = 80 so worker threads also exercise Thumbnail() resizing).
-  auto write_textured = [](const std::filesystem::path& path, int w, int h) {
-    Bitmap bmp(w, h, /*as_rgb=*/true);
-    bmp.Fill(BitmapColor<uint8_t>(20, 30, 40));
-    for (int y = h / 4; y < (3 * h) / 4; ++y) {
-      for (int x = w / 4; x < (3 * w) / 4; ++x) {
-        const uint8_t v = ((x / 8 + y / 8) % 2 == 0) ? 230 : 40;
-        bmp.SetPixel(x, y, BitmapColor<uint8_t>(v, v, v));
-      }
-    }
-    ASSERT_TRUE(bmp.Write(path));
-  };
-
   for (int i = 0; i < 6; ++i) {
-    write_textured(
+    WriteTexturedBitmap(
         image_path / "cam_a" / ("a_" + std::to_string(i) + ".png"), 160, 120);
-    write_textured(
+    WriteTexturedBitmap(
         image_path / "cam_b" / ("b_" + std::to_string(i) + ".png"), 120, 160);
   }
   // Include a corrupt file to verify error handling does not disrupt ordering.
@@ -274,10 +279,11 @@ TEST(CreateFeatureExtractorController, MultiThreadedDeterministicAndResume) {
 
   auto run_extraction = [&](const std::filesystem::path& db_path,
                             int num_threads,
+                            CameraMode camera_mode = CameraMode::PER_FOLDER,
                             const std::vector<std::string>& names = {}) {
     ImageReaderOptions reader_options;
     reader_options.image_path = image_path;
-    reader_options.camera_mode = CameraMode::PER_FOLDER;
+    reader_options.camera_mode = camera_mode;
     reader_options.image_names = names;
 
     FeatureExtractionOptions extraction_options;
@@ -336,30 +342,14 @@ TEST(CreateFeatureExtractorController, MultiThreadedDeterministicAndResume) {
   }
   EXPECT_TRUE(saw_rescaled_coord);
 
-  // Resume test in PER_RESOLUTION mode (exercises kMetadataOnly path): extract
-  // a subset, tag one image's keypoints with a sentinel, then run over all
-  // images (plus a duplicate image name) with 4 threads.
+  // Resume test in PER_RESOLUTION mode (exercises skip_pixels header-only
+  // path): extract a subset, tag one image's keypoints with a sentinel, then
+  // run over all images (plus a duplicate image name) with 4 threads.
   const auto db_resume_path = test_dir / "resume.db";
-  auto run_per_res = [&](int num_threads,
-                         const std::vector<std::string>& names) {
-    ImageReaderOptions reader_options;
-    reader_options.image_path = image_path;
-    reader_options.camera_mode = CameraMode::PER_RESOLUTION;
-    reader_options.image_names = names;
-
-    FeatureExtractionOptions extraction_options;
-    extraction_options.use_gpu = false;
-    extraction_options.num_threads = num_threads;
-    extraction_options.max_image_size = 80;
-
-    auto controller = CreateFeatureExtractorController(
-        db_resume_path, reader_options, extraction_options);
-    ASSERT_NE(controller, nullptr);
-    controller->Start();
-    controller->Wait();
-  };
-
-  run_per_res(2, {"cam_a/a_0.png", "cam_a/a_0.png", "cam_b/b_0.png"});
+  run_extraction(db_resume_path,
+                 /*num_threads=*/2,
+                 CameraMode::PER_RESOLUTION,
+                 {"cam_a/a_0.png", "cam_a/a_0.png", "cam_b/b_0.png"});
   {
     auto db_resume = Database::Open(db_resume_path);
     ASSERT_EQ(db_resume->NumImages(), 2);
@@ -368,7 +358,7 @@ TEST(CreateFeatureExtractorController, MultiThreadedDeterministicAndResume) {
     db_resume->UpdateKeypoints(img0.ImageId(),
                                FeatureKeypoints{FeatureKeypoint(12.5f, 34.5f)});
   }
-  run_per_res(4, {});
+  run_extraction(db_resume_path, /*num_threads=*/4, CameraMode::PER_RESOLUTION);
   {
     auto db_resume = Database::Open(db_resume_path);
     EXPECT_EQ(db_resume->NumImages(), 12);
@@ -378,6 +368,196 @@ TEST(CreateFeatureExtractorController, MultiThreadedDeterministicAndResume) {
     ASSERT_EQ(kps0.size(), 1);
     EXPECT_FLOAT_EQ(kps0[0].x, 12.5f);
     EXPECT_FLOAT_EQ(kps0[0].y, 34.5f);
+  }
+}
+
+TEST(CreateFeatureExtractorController,
+     MultiThreadedWithPerImageMasksAndDownscale) {
+  const auto test_dir = CreateTestDir();
+  const auto image_path = test_dir / "images";
+  const auto mask_path = test_dir / "masks";
+  CreateDirIfNotExists(image_path);
+  CreateDirIfNotExists(mask_path);
+
+  Bitmap left_mask(160, 120, /*as_rgb=*/false);
+  left_mask.Fill(BitmapColor<uint8_t>(0));
+  Bitmap right_mask(160, 120, /*as_rgb=*/false);
+  right_mask.Fill(BitmapColor<uint8_t>(0));
+  for (int y = 0; y < 120; ++y) {
+    for (int x = 0; x < 80; ++x) {
+      left_mask.SetPixel(x, y, BitmapColor<uint8_t>(255));
+    }
+    for (int x = 80; x < 160; ++x) {
+      right_mask.SetPixel(x, y, BitmapColor<uint8_t>(255));
+    }
+  }
+
+  // Create 10 masked images (> has_per_image_masks queue_size=4 and
+  // max_in_flight=8) plus one image with a missing mask.
+  constexpr int kNumValidImages = 10;
+  for (int i = 0; i < kNumValidImages; ++i) {
+    const std::string name = "img_" + std::to_string(i) + ".png";
+    WriteTexturedBitmap(image_path / name, 160, 120);
+    const Bitmap& mask = (i % 2 == 0) ? left_mask : right_mask;
+    ASSERT_TRUE(mask.Write(mask_path / (name + ".png")));
+  }
+  WriteTexturedBitmap(image_path / "missing_mask.png", 160, 120);
+
+  ImageReaderOptions reader_options;
+  reader_options.image_path = image_path;
+  reader_options.mask_path = mask_path;
+  reader_options.camera_mode = CameraMode::SINGLE;
+
+  FeatureExtractionOptions extraction_options;
+  extraction_options.use_gpu = false;
+  extraction_options.num_threads = 4;
+  extraction_options.max_image_size = 80;
+
+  const auto db_path = test_dir / "masked.db";
+  auto controller = CreateFeatureExtractorController(
+      db_path, reader_options, extraction_options);
+  ASSERT_NE(controller, nullptr);
+  controller->Start();
+  controller->Wait();
+
+  auto db = Database::Open(db_path);
+  ASSERT_EQ(db->NumCameras(), 1);
+  ASSERT_EQ(db->NumImages(), kNumValidImages);
+  const Camera cam = db->ReadCamera(1);
+  EXPECT_EQ(cam.width, 160);
+  EXPECT_EQ(cam.height, 120);
+
+  for (int i = 0; i < kNumValidImages; ++i) {
+    const std::string name = "img_" + std::to_string(i) + ".png";
+    const auto img = db->ReadImageWithName(name);
+    ASSERT_TRUE(img.has_value());
+    const auto kps = db->ReadKeypoints(img->ImageId());
+    const auto descs = db->ReadDescriptors(img->ImageId());
+    EXPECT_GT(kps.size(), 0);
+    EXPECT_EQ(descs.data.rows(), kps.size());
+    for (const auto& kp : kps) {
+      if (i % 2 == 0) {
+        EXPECT_LT(kp.x, 80.0f);
+      } else {
+        EXPECT_GE(kp.x, 80.0f);
+      }
+    }
+  }
+}
+
+TEST(CreateFeatureExtractorController, EarlyStop) {
+  const auto test_dir = CreateTestDir();
+  const auto image_path = test_dir / "images";
+  CreateDirIfNotExists(image_path);
+
+  constexpr int kNumImages = 24;
+  for (int i = 0; i < kNumImages; ++i) {
+    WriteTexturedBitmap(
+        image_path / ("img_" + std::to_string(i) + ".png"), 160, 120);
+  }
+
+  for (const bool stop_immediately : {true, false}) {
+    SCOPED_TRACE(stop_immediately);
+    const auto db_path =
+        test_dir / (stop_immediately ? "stop_immediate.db" : "stop_mid.db");
+
+    ImageReaderOptions reader_options;
+    reader_options.image_path = image_path;
+    reader_options.camera_mode = CameraMode::SINGLE;
+
+    FeatureExtractionOptions extraction_options;
+    extraction_options.use_gpu = false;
+    extraction_options.num_threads = 4;
+    extraction_options.max_image_size = 160;
+
+    auto controller = CreateFeatureExtractorController(
+        db_path, reader_options, extraction_options);
+    ASSERT_NE(controller, nullptr);
+
+    std::promise<void> started;
+    controller->AddCallback(Thread::STARTED_CALLBACK, [&]() {
+      if (stop_immediately) {
+        controller->Stop();
+      }
+      started.set_value();
+    });
+
+    controller->Start();
+    started.get_future().wait();
+    if (!stop_immediately) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      controller->Stop();
+    }
+    EXPECT_NO_THROW(controller->Wait());
+
+    auto db = Database::Open(db_path);
+    const auto images = db->ReadAllImages();
+    if (stop_immediately) {
+      EXPECT_EQ(images.size(), 0);
+    } else {
+      EXPECT_LE(images.size(), kNumImages);
+    }
+    for (const auto& img : images) {
+      EXPECT_TRUE(db->ExistsKeypoints(img.ImageId()));
+      EXPECT_TRUE(db->ExistsDescriptors(img.ImageId()));
+    }
+  }
+}
+
+TEST(CreateFeatureExtractorController, WriterExceptionShutsDownCleanly) {
+  const auto test_dir = CreateTestDir();
+  const auto image_path = test_dir / "images";
+  CreateDirIfNotExists(image_path);
+
+  // Test both <= queue_size (draining shutdown path) and > queue_size
+  // (backpressure Push() path) with num_threads = 2 (queue_size = 2).
+  for (const int num_images : {2, 16}) {
+    SCOPED_TRACE(num_images);
+    const auto subdir = image_path / ("n_" + std::to_string(num_images));
+    CreateDirIfNotExists(subdir);
+    for (int i = 0; i < num_images; ++i) {
+      WriteTexturedBitmap(
+          subdir / ("img_" + std::to_string(i) + ".png"), 160, 120);
+    }
+
+    const auto db_path =
+        test_dir / ("fail_writer_" + std::to_string(num_images) + ".db");
+    // Initialize the schema, then install a trigger that fails writer inserts.
+    {
+      auto db = Database::Open(db_path);
+      db->ClearAllTables();
+    }
+    sqlite3* raw_db = nullptr;
+    ASSERT_EQ(sqlite3_open(db_path.string().c_str(), &raw_db), SQLITE_OK);
+    char* err_msg = nullptr;
+    const int rc = sqlite3_exec(
+        raw_db,
+        "CREATE TRIGGER IF NOT EXISTS fail_keypoints_insert "
+        "BEFORE INSERT ON keypoints "
+        "BEGIN SELECT RAISE(ABORT, 'simulated writer failure'); END;",
+        nullptr,
+        nullptr,
+        &err_msg);
+    if (err_msg != nullptr) {
+      sqlite3_free(err_msg);
+    }
+    ASSERT_EQ(rc, SQLITE_OK);
+    ASSERT_EQ(sqlite3_close(raw_db), SQLITE_OK);
+
+    ImageReaderOptions reader_options;
+    reader_options.image_path = subdir;
+    reader_options.camera_mode = CameraMode::SINGLE;
+
+    FeatureExtractionOptions extraction_options;
+    extraction_options.use_gpu = false;
+    extraction_options.num_threads = 2;
+    extraction_options.max_image_size = 80;
+
+    auto controller = CreateFeatureExtractorController(
+        db_path, reader_options, extraction_options);
+    ASSERT_NE(controller, nullptr);
+    controller->Start();
+    EXPECT_THROW(controller->Wait(), std::runtime_error);
   }
 }
 

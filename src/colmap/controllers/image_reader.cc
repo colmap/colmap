@@ -6,6 +6,10 @@
 #include "colmap/util/file.h"
 #include "colmap/util/misc.h"
 
+#include <algorithm>
+#include <tuple>
+#include <utility>
+
 namespace colmap {
 namespace {
 
@@ -58,6 +62,9 @@ ImageReader::ImageReader(const ImageReaderOptions& options, Database* database)
                         options_.image_names.end())) {
       std::sort(options_.image_names.begin(), options_.image_names.end());
     }
+    options_.image_names.erase(
+        std::unique(options_.image_names.begin(), options_.image_names.end()),
+        options_.image_names.end());
   }
 
   if (HasExistingCamera()) {
@@ -233,14 +240,12 @@ ImageReader::RawImage ImageReader::ReadFullImage(const size_t image_index,
         }
       }
       if (!exists_mask) {
-        raw.mask_ok = false;
         raw.mask_error = "Mask at " + mask_path.string() + " does not exist.";
         return raw;
       }
     }
     auto mask = std::make_unique<Bitmap>();
     if (!mask->Read(mask_path, /*as_rgb=*/false)) {
-      raw.mask_ok = false;
       raw.mask_error =
           "Failed to read invalid mask file at: " + mask_path.string();
       return raw;
@@ -292,22 +297,16 @@ ImageReader::Status ImageReader::Next(RawImage raw_image,
   THROW_CHECK_LT(image_index_, options_.image_names.size());
   THROW_CHECK_EQ(raw_image.image_index, image_index_);
 
-  const std::string& image_name = options_.image_names.at(image_index_);
-
-  // If Read() skipped pixel decoding expecting an existing DB entry that has
-  // since been removed, fall back to a full read outside the DB transaction.
-  if (raw_image.skip_pixels && !HasExistingFeatures(image_name)) {
-    raw_image = ReadFullImage(
-        image_index_, raw_image.max_image_size, /*read_mask=*/mask != nullptr);
-  }
-
+  const size_t current_index = image_index_;
+  const std::string& image_name = options_.image_names.at(current_index);
   image_index_ += 1;
 
   const std::string image_folder = GetParentDir(image_name).string();
   const bool has_existing_camera = HasExistingCamera();
   const bool needs_bitmap_for_group_key = NeedsBitmapForGroupKey();
 
-  DatabaseTransaction database_transaction(database_);
+  std::optional<DatabaseTransaction> database_transaction(std::in_place,
+                                                          database_);
 
   //////////////////////////////////////////////////////////////////////////////
   // Set the image name.
@@ -319,17 +318,32 @@ ImageReader::Status ImageReader::Next(RawImage raw_image,
   // Check if image already read.
   //////////////////////////////////////////////////////////////////////////////
 
-  const std::optional<Image> existing_image =
-      database_->ReadImageWithName(image->Name());
+  auto query_existing = [&]() -> std::pair<std::optional<Image>, bool> {
+    std::optional<Image> existing = database_->ReadImageWithName(image->Name());
+    const bool has_features = existing.has_value() &&
+                              database_->ExistsKeypoints(existing->ImageId()) &&
+                              database_->ExistsDescriptors(existing->ImageId());
+    return {std::move(existing), has_features};
+  };
+
+  auto [existing_image, has_existing_features] = query_existing();
+
+  // If Read() skipped pixel decoding expecting an existing DB entry whose
+  // features have since been removed, fall back to a full read outside the DB
+  // transaction and re-query.
+  if (raw_image.skip_pixels && !has_existing_features) {
+    database_transaction.reset();
+    raw_image = ReadFullImage(
+        current_index, raw_image.max_image_size, /*read_mask=*/mask != nullptr);
+    database_transaction.emplace(database_);
+    std::tie(existing_image, has_existing_features) = query_existing();
+  }
+
   const bool exists_image = existing_image.has_value();
 
   if (exists_image) {
     *image = *existing_image;
-    const bool exists_keypoints = database_->ExistsKeypoints(image->ImageId());
-    const bool exists_descriptors =
-        database_->ExistsDescriptors(image->ImageId());
-
-    if (exists_keypoints && exists_descriptors) {
+    if (has_existing_features) {
       std::optional<internal::CameraGroupKey> group_key;
       if (needs_bitmap_for_group_key) {
         if (raw_image.bitmap_ok) {
@@ -358,7 +372,7 @@ ImageReader::Status ImageReader::Next(RawImage raw_image,
   }
 
   if (mask && !options_.mask_path.empty()) {
-    if (!raw_image.mask_ok || raw_image.mask == nullptr) {
+    if (raw_image.mask == nullptr) {
       if (!raw_image.mask_error.empty()) {
         LOG(ERROR) << raw_image.mask_error;
       }

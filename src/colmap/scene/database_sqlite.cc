@@ -46,7 +46,11 @@ inline int SQLite3CallHelper(int result_code,
 struct Sqlite3StmtContext {
   explicit Sqlite3StmtContext(sqlite3_stmt* sql_stmt)
       : sql_stmt_(THROW_CHECK_NOTNULL(sql_stmt)) {}
-  ~Sqlite3StmtContext() { SQLITE3_CALL(sqlite3_reset(sql_stmt_)); }
+  ~Sqlite3StmtContext() {
+    // sqlite3_reset returns the error code of the most recent failed
+    // sqlite3_step; never throw from a destructor or std::terminate is called.
+    sqlite3_reset(sql_stmt_);
+  }
 
  private:
   sqlite3_stmt* sql_stmt_;
