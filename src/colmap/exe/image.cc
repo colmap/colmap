@@ -5,6 +5,7 @@
 #include "colmap/controllers/incremental_pipeline.h"
 #include "colmap/controllers/option_manager.h"
 #include "colmap/controllers/undistorters.h"
+#include "colmap/image/warp.h"
 #include "colmap/scene/reconstruction.h"
 #include "colmap/sfm/incremental_mapper.h"
 #include "colmap/sfm/observation_manager.h"
@@ -411,6 +412,7 @@ int RunImageUndistorterStandalone(int argc, char** argv) {
 
   StandaloneImageUndistorter::Options undistorter_options;
   UndistortCameraOptions undistort_camera_options;
+  bool nearest_neighbor = false;
   std::string copy_policy = "copy";
   int num_threads = -1;
 
@@ -418,6 +420,11 @@ int RunImageUndistorterStandalone(int argc, char** argv) {
   options.AddImageOptions();
   options.AddRequiredOption("input_file", &input_file);
   options.AddRequiredOption("output_path", &output_path);
+  options.AddDefaultOption(
+      "nearest_neighbor",
+      &nearest_neighbor,
+      "Sample perspective images with nearest-neighbor interpolation. "
+      "Use a lossless format such as PNG to preserve label values.");
   options.AddDefaultOption(
       "copy_policy", &copy_policy, "{COPY, SOFT_LINK, HARD_LINK}");
   options.AddDefaultOption("blank_pixels",
@@ -437,6 +444,14 @@ int RunImageUndistorterStandalone(int argc, char** argv) {
   }
 
   undistorter_options.num_threads = num_threads;
+
+  if (nearest_neighbor) {
+    auto& warp_options = undistort_camera_options.warp_options;
+    warp_options.interpolation =
+        WarpImageOptions::Interpolation::kNearestNeighbor;
+    // A separate resize after warping would blend labels on large downscales.
+    warp_options.direct_warp_min_scale = 0.0;
+  }
 
   StringToUpper(&copy_policy);
   undistorter_options.copy_type = FileCopyTypeFromString(copy_policy);
@@ -487,6 +502,10 @@ int RunImageUndistorterStandalone(int argc, char** argv) {
       }
 
       THROW_CHECK(camera.VerifyParams());
+      if (nearest_neighbor && camera.IsSpherical()) {
+        LOG(ERROR) << "Nearest-neighbor sampling requires a perspective camera";
+        return EXIT_FAILURE;
+      }
 
       undistorter_options.image_names_and_cameras.emplace_back(image_name,
                                                                camera);

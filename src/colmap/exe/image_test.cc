@@ -5,6 +5,7 @@
 #include "colmap/scene/database.h"
 #include "colmap/scene/reconstruction.h"
 #include "colmap/scene/synthetic.h"
+#include "colmap/sensor/bitmap.h"
 #include "colmap/util/file.h"
 #include "colmap/util/testing.h"
 
@@ -128,6 +129,62 @@ TEST(ImageRegistrator, RegistersImageWithDisconnectedRegisteredImage) {
   output_reconstruction.Read(output_path);
   EXPECT_EQ(output_reconstruction.NumRegImages(), 3);
   EXPECT_TRUE(output_reconstruction.Image(image_to_register_id).HasPose());
+}
+
+TEST(ImageUndistorterStandalone, NearestNeighborPreservesLabels) {
+  const auto test_path = CreateTestDir();
+  const auto input_file = test_path / "images.txt";
+  std::ofstream(input_file) << "labels.png SIMPLE_RADIAL 32 32 32 16 16 0.15\n";
+  const BitmapColor<uint8_t> red(255, 0, 0);
+  const BitmapColor<uint8_t> blue(0, 0, 255);
+  Bitmap labels(32, 32, /*as_rgb=*/true);
+  for (int y = 0; y < labels.Height(); ++y) {
+    for (int x = 0; x < labels.Width(); ++x) {
+      labels.SetPixel(x, y, x % 2 == 0 ? red : blue);
+    }
+  }
+  ASSERT_TRUE(labels.Write(test_path / "labels.png"));
+
+  for (const bool nearest_neighbor : {false, true}) {
+    const auto output_path =
+        test_path / (nearest_neighbor ? "nearest" : "default");
+    std::vector<std::string> args = {
+        "image_undistorter_standalone",
+        "--image_path",
+        test_path.string(),
+        "--input_file",
+        input_file.string(),
+        "--output_path",
+        output_path.string(),
+        "--max_image_size",
+        "8",
+    };
+    if (nearest_neighbor) {
+      args.emplace_back("--nearest_neighbor");
+      args.emplace_back("1");
+    }
+    std::vector<char*> argv;
+    for (auto& arg : args) {
+      argv.push_back(arg.data());
+    }
+    ASSERT_EQ(RunImageUndistorterStandalone(argv.size(), argv.data()),
+              EXIT_SUCCESS);
+
+    Bitmap output;
+    ASSERT_TRUE(output.Read(output_path / "labels.png"));
+    ASSERT_EQ(output.Width(), 8);
+    ASSERT_EQ(output.Height(), 8);
+    bool has_mixed_labels = false;
+    for (int y = 0; y < output.Height(); ++y) {
+      for (int x = 0; x < output.Width(); ++x) {
+        const auto color = output.GetPixel(x, y).value();
+        if (color != red && color != blue) {
+          has_mixed_labels = true;
+        }
+      }
+    }
+    EXPECT_EQ(has_mixed_labels, !nearest_neighbor);
+  }
 }
 
 }  // namespace
