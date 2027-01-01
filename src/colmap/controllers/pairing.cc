@@ -464,13 +464,6 @@ void VocabTreePairGenerator::Query(const image_t image_id) {
   Retrieval retrieval;
   retrieval.image_id = image_id;
 
-  if (visual_index_ == nullptr) {
-    LOG(WARNING) << "Visual index is not initialized; skipping query for image "
-                 << image_id;
-    queue_.Push(std::move(retrieval));
-    return;
-  }
-
   // Each query must push exactly one result, because the consuming Next() pops
   // exactly one result per query. If a query fails (e.g., due to corrupt
   // features or an out-of-memory error during spatial verification), we still
