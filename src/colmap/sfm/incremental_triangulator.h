@@ -27,11 +27,11 @@ class IncrementalTriangulator {
 
     // Maximum reprojection error to merge triangulations (scaled by each
     // image's keypoint scale from the ObservationManager if provided).
-    double merge_max_reproj_error = 4.0;
+    double merge_max_reproj_error = 2.0;
 
     // Maximum reprojection error to complete an existing triangulation (scaled
     // by each image's keypoint scale from the ObservationManager if provided).
-    double complete_max_reproj_error = 4.0;
+    double complete_max_reproj_error = 2.0;
 
     // Maximum transitivity for track completion.
     int complete_max_transitivity = 5;

@@ -96,8 +96,9 @@ class IncrementalMapper {
     double max_focal_length_ratio = kDefaultMaxFocalLengthRatio;
     double max_extra_param = kDefaultMaxExtraParam;
 
-    // Maximum reprojection error in pixels for observations.
-    double filter_max_reproj_error = 4.0;
+    // Maximum reprojection error for observations (scaled by each image's
+    // keypoint scale).
+    double filter_max_reproj_error = 2.0;
 
     // Minimum triangulation angle in degrees for stable 3D points.
     double filter_min_tri_angle = 1.5;
