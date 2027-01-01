@@ -74,7 +74,10 @@ class AlikedFeatureExtractor : public FeatureExtractor {
         model_(GetExtractorModelPath(options),
                options.num_threads,
                options.use_gpu,
-               options.gpu_index) {
+               options.gpu_index,
+               /*inference_limiter=*/nullptr,
+               /*allow_session_replicas=*/true,
+               /*shrink_arena_when_memory_low=*/true) {
     THROW_CHECK(options.Check());
 
     // Validate sparse model inputs: image [1, 3, H, W], max_keypoints (scalar),
