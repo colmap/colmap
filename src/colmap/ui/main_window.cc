@@ -1047,7 +1047,9 @@ void MainWindow::WriteProject(const std::filesystem::path& project_path) {
     options_.Write(project_path);
   } catch (const std::exception& e) {
     QMessageBox::critical(
-        this, "", tr("Failed to save project: ") + QString(e.what()));
+        this,
+        "",
+        tr("Failed to save project: ") + QString::fromLocal8Bit(e.what()));
     return;
   }
   *options_.project_path = project_path;
