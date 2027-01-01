@@ -1151,7 +1151,8 @@ bool IncrementalMapper::AdjustGlobalBundle(
                                   *reconstruction_,
                                   {database_cache_->PosePriors()});
 
-  // Optimize the redundant 3D points with all other parameters fixed.
+  // Optimize the redundant 3D points with all other parameters fixed using a
+  // parallel 3x3 block-diagonal Levenberg-Marquardt solver.
   if (!is_small_reconstruction && options.ba_global_ignore_redundant_points3D) {
     if (!bundle_adjuster->Solve()->IsSolutionUsable()) {
       return false;
@@ -1160,24 +1161,15 @@ bool IncrementalMapper::AdjustGlobalBundle(
       return true;
     }
 
-    ba_config = BundleAdjustmentConfig();
-    for (const point3D_t point3D_id : redundant_point3D_ids) {
-      ba_config.AddVariablePoint(point3D_id);
-    }
-    for (const frame_t frame_id : reconstruction_->RegFrameIds()) {
-      ba_config.SetConstantRigFromWorldPose(frame_id);
-    }
-    for (const auto& [camera_id, _] : reconstruction_->Cameras()) {
-      ba_config.SetConstantCamIntrinsics(camera_id);
-    }
-    for (const auto& [_, rig] : reconstruction_->Rigs()) {
-      for (const auto& [sensor_id, _] : rig.NonRefSensors()) {
-        ba_config.SetConstantSensorFromRigPose(sensor_id);
-      }
-    }
+    // Release Ceres workspace memory from the skeleton solve before refining
+    // the redundant 3D points.
+    bundle_adjuster.reset();
 
-    bundle_adjuster =
-        CreateDefaultBundleAdjuster(ba_options, ba_config, *reconstruction_);
+    OptimizePoints3DWithFixedCameras(redundant_point3D_ids,
+                                     ba_options,
+                                     options.num_threads,
+                                     *reconstruction_);
+    return true;
   }
 
   return bundle_adjuster->Solve()->IsSolutionUsable();

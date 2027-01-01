@@ -139,5 +139,38 @@ TEST(FindRedundantPoints3D, VaryingSpatialDistribution) {
               testing::UnorderedElementsAre(1, 2));
 }
 
+TEST(FindRedundantPoints3D, LargeTileCountFallbackAndDeterminism) {
+  Reconstruction reconstruction;
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 1;
+  synthetic_dataset_options.num_cameras_per_rig = 1;
+  synthetic_dataset_options.num_frames_per_rig = 2;
+  synthetic_dataset_options.num_points3D = 1200;
+  synthetic_dataset_options.track_length = 2;
+  SynthesizeDataset(synthetic_dataset_options, &reconstruction);
+
+  // Place all observations in the same tile so selection count exceeds the
+  // precomputed 1024-entry lookup table when min_coverage_gain == 0.
+  for (const auto& [image_id, _] : reconstruction.Images()) {
+    Image& image = reconstruction.Image(image_id);
+    for (point2D_t point2D_idx = 0; point2D_idx < image.NumPoints2D();
+         ++point2D_idx) {
+      image.Point2D(point2D_idx).xy = Eigen::Vector2d(
+          image.CameraPtr()->width / 2., image.CameraPtr()->height / 2.);
+    }
+  }
+
+  EXPECT_THAT(FindRedundantPoints3D(/*min_coverage_gain=*/0.0, reconstruction),
+              testing::IsEmpty());
+
+  const auto run1 =
+      FindRedundantPoints3D(/*min_coverage_gain=*/0.05, reconstruction);
+  const auto run2 =
+      FindRedundantPoints3D(/*min_coverage_gain=*/0.05, reconstruction);
+  EXPECT_FALSE(run1.empty());
+  EXPECT_LT(run1.size(), reconstruction.NumPoints3D());
+  EXPECT_EQ(run1, run2);
+}
+
 }  // namespace
 }  // namespace colmap
