@@ -4,6 +4,7 @@
 
 #include "colmap/controllers/image_reader.h"
 #include "colmap/controllers/incremental_pipeline.h"
+#include "colmap/controllers/pairing.h"
 #include "colmap/feature/flexglue.h"
 #include "colmap/feature/sift.h"
 #include "colmap/mvs/patch_match_options.h"
@@ -590,6 +591,21 @@ TEST(OptionManager, ImageReaderCameraModeAndLegacyAliases) {
                             "0"}));
     EXPECT_EQ(options.image_reader->camera_mode, CameraMode::AUTO);
   }
+}
+
+TEST(OptionManager, VocabTreeQualityTiers) {
+  auto check = [](auto modify, int expected_features, int expected_images) {
+    OptionManager options;
+    options.vocab_tree_pairing->max_num_features = 12345;
+    options.vocab_tree_pairing->num_images = 777;
+    (options.*modify)();
+    EXPECT_EQ(options.vocab_tree_pairing->max_num_features, expected_features);
+    EXPECT_EQ(options.vocab_tree_pairing->num_images, expected_images);
+  };
+  check(&OptionManager::ModifyForLowQuality, 512, 25);
+  check(&OptionManager::ModifyForMediumQuality, 1024, 50);
+  check(&OptionManager::ModifyForHighQuality, 4096, 100);
+  check(&OptionManager::ModifyForExtremeQuality, -1, 100);
 }
 
 }  // namespace

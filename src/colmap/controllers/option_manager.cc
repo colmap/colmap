@@ -134,8 +134,8 @@ void OptionManager::ModifyForLowQuality() {
   feature_extraction->loma->max_num_features = 1024;
   feature_extraction->loma->use_fast_resize = true;
   sequential_pairing->loop_detection_num_images /= 2;
-  vocab_tree_pairing->max_num_features = 256;
-  vocab_tree_pairing->num_images /= 2;
+  vocab_tree_pairing->max_num_features = 512;
+  vocab_tree_pairing->num_images = 25;
   mapper->ba_local_max_num_iterations =
       mapper->EffBaLocalMaxNumIterations() / 2;
   mapper->ba_global_max_num_iterations =
@@ -163,7 +163,7 @@ void OptionManager::ModifyForMediumQuality() {
   feature_extraction->loma->max_num_features = 2048;
   sequential_pairing->loop_detection_num_images /= 1.5;
   vocab_tree_pairing->max_num_features = 1024;
-  vocab_tree_pairing->num_images /= 1.5;
+  vocab_tree_pairing->num_images = 50;
   mapper->ba_local_max_num_iterations =
       static_cast<int>(mapper->EffBaLocalMaxNumIterations() / 1.5);
   mapper->ba_global_max_num_iterations =
@@ -192,6 +192,7 @@ void OptionManager::ModifyForHighQuality() {
   feature_extraction->loma->max_num_features = 4096;
   feature_matching->guided_matching = true;
   vocab_tree_pairing->max_num_features = 4096;
+  vocab_tree_pairing->num_images = 100;
   mapper->ba_local_max_num_iterations = 30;
   mapper->ba_local_max_refinements = 3;
   mapper->ba_global_max_num_iterations = 75;
@@ -208,6 +209,8 @@ void OptionManager::ModifyForExtremeQuality() {
   feature_extraction->aliked->max_num_features = 4096;
   feature_extraction->loma->max_num_features = 4096;
   feature_matching->guided_matching = true;
+  vocab_tree_pairing->max_num_features = -1;
+  vocab_tree_pairing->num_images = 100;
   mapper->ba_local_max_num_iterations = 40;
   mapper->ba_local_max_refinements = 3;
   mapper->ba_global_max_num_iterations = 100;

@@ -2,6 +2,8 @@
 
 #include "colmap/controllers/automatic_reconstruction.h"
 
+#include "colmap/feature/types.h"
+#include "colmap/retrieval/visual_index.h"
 #include "colmap/scene/database.h"
 #include "colmap/scene/reconstruction_manager.h"
 #include "colmap/scene/reconstruction_matchers.h"
@@ -153,6 +155,83 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(AutomaticReconstructionController::Mapper::INCREMENTAL,
                       AutomaticReconstructionController::Mapper::HIERARCHICAL,
                       AutomaticReconstructionController::Mapper::GLOBAL));
+
+TEST(AutomaticReconstructionTests, VocabTreeTieredCrossover) {
+  const auto test_dir = CreateTestDir();
+  const auto image_path = test_dir / "images";
+  CreateDirIfNotExists(image_path);
+
+  const auto vocab_tree_path = test_dir / "vocab_tree.bin";
+  {
+    auto visual_index = retrieval::VisualIndex::Create();
+    retrieval::VisualIndex::BuildOptions build_options;
+    build_options.num_visual_words = 8;
+    build_options.num_iterations = 10;
+    build_options.num_rounds = 1;
+    build_options.num_threads = 1;
+    visual_index->Build(
+        build_options,
+        FeatureDescriptorsFloat(FeatureExtractorType::SIFT,
+                                FeatureDescriptorsFloatData::Random(64, 128)));
+    visual_index->Write(vocab_tree_path);
+  }
+
+  auto run_matching =
+      [&](const std::string& name,
+          const int num_images,
+          AutomaticReconstructionController::Quality quality,
+          const std::vector<std::string>& image_names = {}) -> size_t {
+    const auto ws = test_dir / name;
+    CreateDirIfNotExists(ws);
+    const auto db_path = ws / "database.db";
+    {
+      auto db = Database::Open(db_path);
+      Reconstruction rec;
+      SyntheticDatasetOptions synth_options;
+      synth_options.num_rigs = 1;
+      synth_options.num_cameras_per_rig = 1;
+      synth_options.num_frames_per_rig = num_images;
+      synth_options.num_points3D = 4;
+      synth_options.num_points2D_without_point3D = 0;
+      SynthesizeDataset(synth_options, &rec, db.get());
+      db->ClearMatches();
+      db->ClearTwoViewGeometries();
+    }
+
+    AutomaticReconstructionController::Options options;
+    options.workspace_path = ws;
+    options.image_path = image_path;
+    options.data_type = AutomaticReconstructionController::DataType::INDIVIDUAL;
+    options.quality = quality;
+    options.image_names = image_names;
+    options.vocab_tree_path = vocab_tree_path;
+    options.extraction = false;
+    options.matching = true;
+    options.sparse = false;
+    options.dense = false;
+    options.use_gpu = false;
+    options.num_threads = 2;
+
+    auto manager = std::make_shared<ReconstructionManager>();
+    AutomaticReconstructionController controller(options, manager);
+    controller.Setup();
+    controller.Start();
+    controller.Wait();
+
+    return Database::Open(db_path)->NumMatchedImagePairs();
+  };
+
+  using Quality = AutomaticReconstructionController::Quality;
+  // LOW crossover is 2 * 25 = 50; MEDIUM crossover is 2 * 50 = 100.
+  EXPECT_EQ(run_matching("low_50", 50, Quality::LOW), 50u * 49u / 2u);
+  const size_t low_51 = run_matching("low_51", 51, Quality::LOW);
+  EXPECT_GT(low_51, 0u);
+  EXPECT_LT(low_51, 51u * 50u / 2u);
+  EXPECT_EQ(run_matching("med_51", 51, Quality::MEDIUM), 51u * 50u / 2u);
+  // Small image_names subset must not flip a 51-image DB back to exhaustive.
+  EXPECT_EQ(run_matching("low_51_subset", 51, Quality::LOW, {"a.jpg", "b.jpg"}),
+            low_51);
+}
 
 }  // namespace
 }  // namespace colmap
