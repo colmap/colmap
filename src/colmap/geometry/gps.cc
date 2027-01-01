@@ -140,7 +140,10 @@ std::vector<Eigen::Vector3d> GPSTransform::ECEFToEllipsoid(
       const double prev_lat = lat;
       lat = std::atan2(z, radius_xy * (1 - e2_ * N / (N + alt)));
 
-      if (std::abs(prev_lat - lat) < kEps && std::abs(prev_alt - alt) < kEps) {
+      // Once latitude is unchanged, another iteration recomputes the same
+      // altitude from it, even if altitude changed in this iteration.
+      if (std::abs(prev_lat - lat) < kEps &&
+          (prev_lat == lat || std::abs(prev_alt - alt) < kEps)) {
         break;
       }
     }

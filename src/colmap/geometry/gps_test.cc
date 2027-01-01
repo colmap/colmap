@@ -141,6 +141,27 @@ TEST(GPS, ECEFToEllipsoidNearPoles) {
   }
 }
 
+TEST(GPS, ECEFToEllipsoidEquator) {
+  for (const auto ellipsoid :
+       {GPSTransform::Ellipsoid::GRS80, GPSTransform::Ellipsoid::WGS84}) {
+    const GPSTransform gps_tform(ellipsoid);
+    for (const double altitude : {-1000.0, 0.0, 1000.0, 36000000.0}) {
+      const double radius = 6378137.0 + altitude;
+      const auto ell =
+          gps_tform.ECEFToEllipsoid({Eigen::Vector3d(radius, 0, 0),
+                                     Eigen::Vector3d(0, radius, 0),
+                                     Eigen::Vector3d(-radius, 0, 0),
+                                     Eigen::Vector3d(0, -radius, 0)});
+      const std::vector<double> longitudes = {0, 90, 180, -90};
+      for (size_t i = 0; i < ell.size(); ++i) {
+        EXPECT_THAT(
+            ell[i],
+            EigenMatrixNear(Eigen::Vector3d(0, longitudes[i], altitude), 1e-8));
+      }
+    }
+  }
+}
+
 TEST(GPS, ECEFToENUAtPoles) {
   const GPSTransform gps_tform(GPSTransform::Ellipsoid::WGS84);
   for (const double sign : {-1.0, 1.0}) {
