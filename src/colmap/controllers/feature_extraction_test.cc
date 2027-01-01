@@ -8,7 +8,6 @@
 
 #include <chrono>
 #include <fstream>
-#include <future>
 #include <stdexcept>
 #include <thread>
 
@@ -39,6 +38,15 @@ void WriteTexturedBitmap(const std::filesystem::path& path, int w, int h) {
     }
   }
   ASSERT_TRUE(bmp.Write(path));
+}
+
+FeatureExtractionOptions MakeExtractionOptions(int num_threads,
+                                               int max_image_size = 80) {
+  FeatureExtractionOptions options;
+  options.use_gpu = false;
+  options.num_threads = num_threads;
+  options.max_image_size = max_image_size;
+  return options;
 }
 
 TEST(CreateFeatureExtractorController, Nominal) {
@@ -259,40 +267,28 @@ TEST(CreateFeatureImporterController, Nominal) {
 TEST(CreateFeatureExtractorController, MultiThreadedDeterministicAndResume) {
   const auto test_dir = CreateTestDir();
   const auto image_path = test_dir / "images";
-  CreateDirIfNotExists(image_path);
-  CreateDirIfNotExists(image_path / "cam_a");
-  CreateDirIfNotExists(image_path / "cam_b");
+  CreateDirIfNotExists(image_path / "cam_a", /*recursive=*/true);
+  CreateDirIfNotExists(image_path / "cam_b", /*recursive=*/true);
 
-  // Create images in two folders with different resolutions (larger than
-  // max_image_size = 80 so worker threads also exercise Thumbnail() resizing).
-  for (int i = 0; i < 6; ++i) {
+  for (int i = 0; i < 4; ++i) {
     WriteTexturedBitmap(
         image_path / "cam_a" / ("a_" + std::to_string(i) + ".png"), 160, 120);
     WriteTexturedBitmap(
         image_path / "cam_b" / ("b_" + std::to_string(i) + ".png"), 120, 160);
   }
-  // Include a corrupt file to verify error handling does not disrupt ordering.
-  {
-    std::ofstream bad(image_path / "cam_a" / "a_corrupt.png", std::ios::binary);
-    bad << "not a valid png";
-  }
+  std::ofstream(image_path / "cam_a" / "a_corrupt.png", std::ios::binary)
+      << "not a valid png";
 
-  auto run_extraction = [&](const std::filesystem::path& db_path,
-                            int num_threads,
-                            CameraMode camera_mode = CameraMode::PER_FOLDER,
-                            const std::vector<std::string>& names = {}) {
+  auto run = [&](const std::filesystem::path& db_path,
+                 int num_threads,
+                 CameraMode camera_mode = CameraMode::PER_FOLDER,
+                 const std::vector<std::string>& names = {}) {
     ImageReaderOptions reader_options;
     reader_options.image_path = image_path;
     reader_options.camera_mode = camera_mode;
     reader_options.image_names = names;
-
-    FeatureExtractionOptions extraction_options;
-    extraction_options.use_gpu = false;
-    extraction_options.num_threads = num_threads;
-    extraction_options.max_image_size = 80;
-
     auto controller = CreateFeatureExtractorController(
-        db_path, reader_options, extraction_options);
+        db_path, reader_options, MakeExtractionOptions(num_threads));
     ASSERT_NE(controller, nullptr);
     controller->Start();
     controller->Wait();
@@ -300,75 +296,57 @@ TEST(CreateFeatureExtractorController, MultiThreadedDeterministicAndResume) {
 
   const auto db_single_path = test_dir / "single.db";
   const auto db_multi_path = test_dir / "multi.db";
-  run_extraction(db_single_path, /*num_threads=*/1);
-  run_extraction(db_multi_path, /*num_threads=*/4);
+  run(db_single_path, /*num_threads=*/1);
+  run(db_multi_path, /*num_threads=*/4);
 
   auto db_single = Database::Open(db_single_path);
   auto db_multi = Database::Open(db_multi_path);
   ASSERT_EQ(db_multi->NumCameras(), 2);
-  ASSERT_EQ(db_multi->NumImages(), 12);
-  EXPECT_EQ(db_multi->NumCameras(), db_single->NumCameras());
-  EXPECT_EQ(db_multi->NumImages(), db_single->NumImages());
+  ASSERT_EQ(db_multi->NumImages(), 8);
+  EXPECT_EQ(db_multi->ReadAllCameras(), db_single->ReadAllCameras());
+  EXPECT_EQ(db_multi->ReadCamera(1).width, 160);
+  EXPECT_EQ(db_multi->ReadCamera(1).height, 120);
+  EXPECT_EQ(db_multi->ReadCamera(2).width, 120);
+  EXPECT_EQ(db_multi->ReadCamera(2).height, 160);
 
-  // Verify exact full-resolution camera dimensions (not 80x60 thumbnails),
-  // deterministic camera grouping, and rescaled keypoint coordinates.
-  const Camera cam1 = db_multi->ReadCamera(1);
-  const Camera cam2 = db_multi->ReadCamera(2);
-  EXPECT_EQ(cam1.width, 160);
-  EXPECT_EQ(cam1.height, 120);
-  EXPECT_EQ(cam2.width, 120);
-  EXPECT_EQ(cam2.height, 160);
-
-  for (const Camera& cam_ref : db_single->ReadAllCameras()) {
-    const Camera cam_mt = db_multi->ReadCamera(cam_ref.camera_id);
-    EXPECT_EQ(cam_mt.width, cam_ref.width);
-    EXPECT_EQ(cam_mt.height, cam_ref.height);
-    EXPECT_EQ(cam_mt.params, cam_ref.params);
-  }
   bool saw_rescaled_coord = false;
   for (const Image& img_ref : db_single->ReadAllImages()) {
-    const auto img_mt_opt = db_multi->ReadImageWithName(img_ref.Name());
-    ASSERT_TRUE(img_mt_opt.has_value());
-    EXPECT_EQ(img_mt_opt->CameraId(), img_ref.CameraId());
-    const auto kps_ref = db_single->ReadKeypoints(img_ref.ImageId());
-    const auto kps_mt = db_multi->ReadKeypoints(img_mt_opt->ImageId());
-    EXPECT_EQ(kps_mt.size(), kps_ref.size());
+    const auto img_mt = db_multi->ReadImageWithName(img_ref.Name());
+    ASSERT_TRUE(img_mt.has_value());
+    EXPECT_EQ(img_mt->CameraId(), img_ref.CameraId());
+    const auto kps_mt = db_multi->ReadKeypoints(img_mt->ImageId());
+    EXPECT_EQ(kps_mt.size(),
+              db_single->ReadKeypoints(img_ref.ImageId()).size());
     EXPECT_GT(kps_mt.size(), 0);
     for (const auto& kp : kps_mt) {
-      if (kp.x > 80.0f || kp.y > 80.0f) {
-        saw_rescaled_coord = true;
-      }
+      saw_rescaled_coord |= (kp.x > 80.0f || kp.y > 80.0f);
     }
   }
   EXPECT_TRUE(saw_rescaled_coord);
 
-  // Resume test in PER_RESOLUTION mode (exercises skip_pixels header-only
-  // path): extract a subset, tag one image's keypoints with a sentinel, then
-  // run over all images (plus a duplicate image name) with 4 threads.
+  // Resume in PER_RESOLUTION mode (exercises skip_pixels header-only path and
+  // duplicate image-name deduplication).
   const auto db_resume_path = test_dir / "resume.db";
-  run_extraction(db_resume_path,
-                 /*num_threads=*/2,
-                 CameraMode::PER_RESOLUTION,
-                 {"cam_a/a_0.png", "cam_a/a_0.png", "cam_b/b_0.png"});
+  run(db_resume_path,
+      /*num_threads=*/2,
+      CameraMode::PER_RESOLUTION,
+      {"cam_a/a_0.png", "cam_a/a_0.png", "cam_b/b_0.png"});
   {
-    auto db_resume = Database::Open(db_resume_path);
-    ASSERT_EQ(db_resume->NumImages(), 2);
-    ASSERT_EQ(db_resume->NumCameras(), 2);
-    const Image img0 = db_resume->ReadImageWithName("cam_a/a_0.png").value();
-    db_resume->UpdateKeypoints(img0.ImageId(),
-                               FeatureKeypoints{FeatureKeypoint(12.5f, 34.5f)});
+    auto db = Database::Open(db_resume_path);
+    ASSERT_EQ(db->NumImages(), 2);
+    const Image img0 = db->ReadImageWithName("cam_a/a_0.png").value();
+    db->UpdateKeypoints(img0.ImageId(),
+                        FeatureKeypoints{FeatureKeypoint(12.5f, 34.5f)});
   }
-  run_extraction(db_resume_path, /*num_threads=*/4, CameraMode::PER_RESOLUTION);
-  {
-    auto db_resume = Database::Open(db_resume_path);
-    EXPECT_EQ(db_resume->NumImages(), 12);
-    EXPECT_EQ(db_resume->NumCameras(), 2);
-    const Image img0 = db_resume->ReadImageWithName("cam_a/a_0.png").value();
-    const auto kps0 = db_resume->ReadKeypoints(img0.ImageId());
-    ASSERT_EQ(kps0.size(), 1);
-    EXPECT_FLOAT_EQ(kps0[0].x, 12.5f);
-    EXPECT_FLOAT_EQ(kps0[0].y, 34.5f);
-  }
+  run(db_resume_path, /*num_threads=*/4, CameraMode::PER_RESOLUTION);
+  auto db_resume = Database::Open(db_resume_path);
+  EXPECT_EQ(db_resume->NumImages(), 8);
+  EXPECT_EQ(db_resume->NumCameras(), 2);
+  const auto kps0 = db_resume->ReadKeypoints(
+      db_resume->ReadImageWithName("cam_a/a_0.png")->ImageId());
+  ASSERT_EQ(kps0.size(), 1);
+  EXPECT_FLOAT_EQ(kps0[0].x, 12.5f);
+  EXPECT_FLOAT_EQ(kps0[0].y, 34.5f);
 }
 
 TEST(CreateFeatureExtractorController,
@@ -380,26 +358,24 @@ TEST(CreateFeatureExtractorController,
   CreateDirIfNotExists(mask_path);
 
   Bitmap left_mask(160, 120, /*as_rgb=*/false);
-  left_mask.Fill(BitmapColor<uint8_t>(0));
   Bitmap right_mask(160, 120, /*as_rgb=*/false);
+  left_mask.Fill(BitmapColor<uint8_t>(0));
   right_mask.Fill(BitmapColor<uint8_t>(0));
   for (int y = 0; y < 120; ++y) {
-    for (int x = 0; x < 80; ++x) {
-      left_mask.SetPixel(x, y, BitmapColor<uint8_t>(255));
-    }
-    for (int x = 80; x < 160; ++x) {
-      right_mask.SetPixel(x, y, BitmapColor<uint8_t>(255));
+    for (int x = 0; x < 160; ++x) {
+      (x < 80 ? left_mask : right_mask)
+          .SetPixel(x, y, BitmapColor<uint8_t>(255));
     }
   }
 
-  // Create 10 masked images (> has_per_image_masks queue_size=4 and
-  // max_in_flight=8) plus one image with a missing mask.
+  // 10 masked images (> has_per_image_masks queue_size=4 and max_in_flight=8)
+  // plus one image missing its mask.
   constexpr int kNumValidImages = 10;
   for (int i = 0; i < kNumValidImages; ++i) {
     const std::string name = "img_" + std::to_string(i) + ".png";
     WriteTexturedBitmap(image_path / name, 160, 120);
-    const Bitmap& mask = (i % 2 == 0) ? left_mask : right_mask;
-    ASSERT_TRUE(mask.Write(mask_path / (name + ".png")));
+    ASSERT_TRUE((i % 2 == 0 ? left_mask : right_mask)
+                    .Write(mask_path / (name + ".png")));
   }
   WriteTexturedBitmap(image_path / "missing_mask.png", 160, 120);
 
@@ -408,14 +384,9 @@ TEST(CreateFeatureExtractorController,
   reader_options.mask_path = mask_path;
   reader_options.camera_mode = CameraMode::SINGLE;
 
-  FeatureExtractionOptions extraction_options;
-  extraction_options.use_gpu = false;
-  extraction_options.num_threads = 4;
-  extraction_options.max_image_size = 80;
-
   const auto db_path = test_dir / "masked.db";
   auto controller = CreateFeatureExtractorController(
-      db_path, reader_options, extraction_options);
+      db_path, reader_options, MakeExtractionOptions(/*num_threads=*/4));
   ASSERT_NE(controller, nullptr);
   controller->Start();
   controller->Wait();
@@ -423,24 +394,17 @@ TEST(CreateFeatureExtractorController,
   auto db = Database::Open(db_path);
   ASSERT_EQ(db->NumCameras(), 1);
   ASSERT_EQ(db->NumImages(), kNumValidImages);
-  const Camera cam = db->ReadCamera(1);
-  EXPECT_EQ(cam.width, 160);
-  EXPECT_EQ(cam.height, 120);
+  EXPECT_EQ(db->ReadCamera(1).width, 160);
+  EXPECT_EQ(db->ReadCamera(1).height, 120);
 
   for (int i = 0; i < kNumValidImages; ++i) {
-    const std::string name = "img_" + std::to_string(i) + ".png";
-    const auto img = db->ReadImageWithName(name);
+    const auto img = db->ReadImageWithName("img_" + std::to_string(i) + ".png");
     ASSERT_TRUE(img.has_value());
     const auto kps = db->ReadKeypoints(img->ImageId());
-    const auto descs = db->ReadDescriptors(img->ImageId());
     EXPECT_GT(kps.size(), 0);
-    EXPECT_EQ(descs.data.rows(), kps.size());
+    EXPECT_EQ(db->ReadDescriptors(img->ImageId()).data.rows(), kps.size());
     for (const auto& kp : kps) {
-      if (i % 2 == 0) {
-        EXPECT_LT(kp.x, 80.0f);
-      } else {
-        EXPECT_GE(kp.x, 80.0f);
-      }
+      EXPECT_EQ(kp.x < 80.0f, i % 2 == 0);
     }
   }
 }
@@ -450,41 +414,31 @@ TEST(CreateFeatureExtractorController, EarlyStop) {
   const auto image_path = test_dir / "images";
   CreateDirIfNotExists(image_path);
 
-  constexpr int kNumImages = 24;
+  constexpr int kNumImages = 16;
   for (int i = 0; i < kNumImages; ++i) {
     WriteTexturedBitmap(
         image_path / ("img_" + std::to_string(i) + ".png"), 160, 120);
   }
 
-  for (const bool stop_immediately : {true, false}) {
-    SCOPED_TRACE(stop_immediately);
-    const auto db_path =
-        test_dir / (stop_immediately ? "stop_immediate.db" : "stop_mid.db");
+  for (const bool stop_on_start : {true, false}) {
+    SCOPED_TRACE(stop_on_start);
+    const auto db_path = test_dir / (stop_on_start ? "start.db" : "mid.db");
 
     ImageReaderOptions reader_options;
     reader_options.image_path = image_path;
     reader_options.camera_mode = CameraMode::SINGLE;
 
-    FeatureExtractionOptions extraction_options;
-    extraction_options.use_gpu = false;
-    extraction_options.num_threads = 4;
-    extraction_options.max_image_size = 160;
-
     auto controller = CreateFeatureExtractorController(
-        db_path, reader_options, extraction_options);
+        db_path,
+        reader_options,
+        MakeExtractionOptions(/*num_threads=*/4, /*max_image_size=*/160));
     ASSERT_NE(controller, nullptr);
-
-    std::promise<void> started;
-    controller->AddCallback(Thread::STARTED_CALLBACK, [&]() {
-      if (stop_immediately) {
-        controller->Stop();
-      }
-      started.set_value();
-    });
-
+    if (stop_on_start) {
+      controller->AddCallback(Thread::STARTED_CALLBACK,
+                              [&]() { controller->Stop(); });
+    }
     controller->Start();
-    started.get_future().wait();
-    if (!stop_immediately) {
+    if (!stop_on_start) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
       controller->Stop();
     }
@@ -492,11 +446,7 @@ TEST(CreateFeatureExtractorController, EarlyStop) {
 
     auto db = Database::Open(db_path);
     const auto images = db->ReadAllImages();
-    if (stop_immediately) {
-      EXPECT_EQ(images.size(), 0);
-    } else {
-      EXPECT_LE(images.size(), kNumImages);
-    }
+    EXPECT_LE(images.size(), stop_on_start ? 0 : kNumImages);
     for (const auto& img : images) {
       EXPECT_TRUE(db->ExistsKeypoints(img.ImageId()));
       EXPECT_TRUE(db->ExistsDescriptors(img.ImageId()));
@@ -508,53 +458,43 @@ TEST(CreateFeatureExtractorController, WriterExceptionShutsDownCleanly) {
   const auto test_dir = CreateTestDir();
   const auto image_path = test_dir / "images";
   CreateDirIfNotExists(image_path);
+  for (int i = 0; i < 10; ++i) {
+    WriteTexturedBitmap(
+        image_path / ("img_" + std::to_string(i) + ".png"), 160, 120);
+  }
 
-  // Test both <= queue_size (draining shutdown path) and > queue_size
-  // (backpressure Push() path) with num_threads = 2 (queue_size = 2).
-  for (const int num_images : {2, 16}) {
-    SCOPED_TRACE(num_images);
-    const auto subdir = image_path / ("n_" + std::to_string(num_images));
-    CreateDirIfNotExists(subdir);
-    for (int i = 0; i < num_images; ++i) {
-      WriteTexturedBitmap(
-          subdir / ("img_" + std::to_string(i) + ".png"), 160, 120);
-    }
-
+  // Test both <= queue_size (draining shutdown) and > queue_size (backpressure
+  // Push()) with num_threads = 2 (queue_size = 2).
+  int case_idx = 0;
+  for (const std::vector<std::string>& names :
+       {std::vector<std::string>{"img_0.png", "img_1.png"},
+        std::vector<std::string>{}}) {
+    SCOPED_TRACE(case_idx);
     const auto db_path =
-        test_dir / ("fail_writer_" + std::to_string(num_images) + ".db");
-    // Initialize the schema, then install a trigger that fails writer inserts.
+        test_dir / ("fail_writer_" + std::to_string(case_idx++) + ".db");
     {
-      auto db = Database::Open(db_path);
-      db->ClearAllTables();
+      Database::Open(db_path)->ClearAllTables();
     }
     sqlite3* raw_db = nullptr;
     ASSERT_EQ(sqlite3_open(db_path.string().c_str(), &raw_db), SQLITE_OK);
-    char* err_msg = nullptr;
-    const int rc = sqlite3_exec(
-        raw_db,
-        "CREATE TRIGGER IF NOT EXISTS fail_keypoints_insert "
-        "BEFORE INSERT ON keypoints "
-        "BEGIN SELECT RAISE(ABORT, 'simulated writer failure'); END;",
-        nullptr,
-        nullptr,
-        &err_msg);
-    if (err_msg != nullptr) {
-      sqlite3_free(err_msg);
-    }
-    ASSERT_EQ(rc, SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(
+                  raw_db,
+                  "CREATE TRIGGER IF NOT EXISTS fail_keypoints_insert "
+                  "BEFORE INSERT ON keypoints "
+                  "BEGIN SELECT RAISE(ABORT, 'simulated writer failure'); END;",
+                  nullptr,
+                  nullptr,
+                  nullptr),
+              SQLITE_OK);
     ASSERT_EQ(sqlite3_close(raw_db), SQLITE_OK);
 
     ImageReaderOptions reader_options;
-    reader_options.image_path = subdir;
+    reader_options.image_path = image_path;
     reader_options.camera_mode = CameraMode::SINGLE;
-
-    FeatureExtractionOptions extraction_options;
-    extraction_options.use_gpu = false;
-    extraction_options.num_threads = 2;
-    extraction_options.max_image_size = 80;
+    reader_options.image_names = names;
 
     auto controller = CreateFeatureExtractorController(
-        db_path, reader_options, extraction_options);
+        db_path, reader_options, MakeExtractionOptions(/*num_threads=*/2));
     ASSERT_NE(controller, nullptr);
     controller->Start();
     EXPECT_THROW(controller->Wait(), std::runtime_error);

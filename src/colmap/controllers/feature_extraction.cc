@@ -651,13 +651,13 @@ class FeatureExtractorController : public Thread {
           ImageData image_data;
           image_data.bitmap = std::make_unique<Bitmap>();
           Bitmap mask;
-          image_data.status = image_reader_.Next(std::move(raw_image),
-                                                 &image_data.rig,
-                                                 &image_data.camera,
-                                                 &image_data.image,
-                                                 &image_data.pose_prior,
-                                                 image_data.bitmap.get(),
-                                                 &mask);
+          image_data.status = image_reader_.ProcessNext(std::move(raw_image),
+                                                        &image_data.rig,
+                                                        &image_data.camera,
+                                                        &image_data.image,
+                                                        &image_data.pose_prior,
+                                                        image_data.bitmap.get(),
+                                                        &mask);
           if (!mask.IsEmpty()) {
             image_data.mask = std::make_unique<Bitmap>(std::move(mask));
           }
@@ -744,15 +744,15 @@ class FeatureImporterController : public Thread {
       Image image;
       PosePrior pose_prior;
       Bitmap bitmap;
-      if (image_reader.Next(image_reader.Read(image_reader.NextIndex(),
-                                              /*max_image_size=*/-1,
-                                              /*read_mask=*/false),
-                            &rig,
-                            &camera,
-                            &image,
-                            &pose_prior,
-                            &bitmap,
-                            nullptr) != ImageReader::Status::SUCCESS) {
+      if (image_reader.ProcessNext(image_reader.Read(image_reader.NextIndex(),
+                                                     /*max_image_size=*/-1,
+                                                     /*read_mask=*/false),
+                                   &rig,
+                                   &camera,
+                                   &image,
+                                   &pose_prior,
+                                   &bitmap,
+                                   nullptr) != ImageReader::Status::SUCCESS) {
         continue;
       }
 

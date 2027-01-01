@@ -143,18 +143,18 @@ class ImageReader {
                 int max_image_size = -1,
                 bool read_mask = true) const;
 
-  // Advances the reader using a RawImage produced by Read(). Must be called
-  // sequentially with `raw_image.image_index == NextIndex()`. All output
+  // Processes a RawImage produced by Read() and advances the reader. Must be
+  // called sequentially with `raw_image.image_index == NextIndex()`. All output
   // pointers except `mask` must be non-null; if `mask` is non-null and
   // `mask_path` is configured, `raw_image` must have been produced with
   // `read_mask = true`.
-  Status Next(RawImage raw_image,
-              Rig* rig,
-              Camera* camera,
-              Image* image,
-              PosePrior* pose_prior,
-              Bitmap* bitmap,
-              Bitmap* mask);
+  Status ProcessNext(RawImage raw_image,
+                     Rig* rig,
+                     Camera* camera,
+                     Image* image,
+                     PosePrior* pose_prior,
+                     Bitmap* bitmap,
+                     Bitmap* mask);
 
   size_t NextIndex() const;
   size_t NumImages() const;

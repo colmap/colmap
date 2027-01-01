@@ -31,15 +31,16 @@ ImageReader::Status ReadNext(ImageReader& image_reader,
                              PosePrior* pose_prior,
                              Bitmap* bitmap,
                              Bitmap* mask) {
-  return image_reader.Next(image_reader.Read(image_reader.NextIndex(),
-                                             /*max_image_size=*/-1,
-                                             /*read_mask=*/mask != nullptr),
-                           rig,
-                           camera,
-                           image,
-                           pose_prior,
-                           bitmap,
-                           mask);
+  return image_reader.ProcessNext(
+      image_reader.Read(image_reader.NextIndex(),
+                        /*max_image_size=*/-1,
+                        /*read_mask=*/mask != nullptr),
+      rig,
+      camera,
+      image,
+      pose_prior,
+      bitmap,
+      mask);
 }
 
 class ParameterizedImageReaderTests
@@ -1149,7 +1150,7 @@ TEST(ImageReaderTest, ReadOutOfOrderAndDownscale) {
 
   // Passing raw1 while NextIndex() == 0 must throw without advancing index.
   EXPECT_THROW(
-      reader.Next(
+      reader.ProcessNext(
           std::move(raw1), &rig, &camera, &image, &pose_prior, &bitmap, &mask),
       std::invalid_argument);
   EXPECT_EQ(reader.NextIndex(), 0);
@@ -1157,7 +1158,7 @@ TEST(ImageReaderTest, ReadOutOfOrderAndDownscale) {
   // Consuming raw0 yields downscaled bitmap (100x50) with full-res camera
   // dimensions (200x100).
   ASSERT_EQ(
-      reader.Next(
+      reader.ProcessNext(
           std::move(raw0), &rig, &camera, &image, &pose_prior, &bitmap, &mask),
       ImageReader::Status::SUCCESS);
   EXPECT_EQ(camera.width, 200);
@@ -1167,7 +1168,8 @@ TEST(ImageReaderTest, ReadOutOfOrderAndDownscale) {
   EXPECT_EQ(reader.NextIndex(), 1);
 
   // Verify skip_pixels fallback: if features exist during Read() but are
-  // removed before Next(), Next() falls back to reading full pixels.
+  // removed before ProcessNext(), ProcessNext() falls back to reading full
+  // pixels.
   image.SetName("1.png");
   image.SetCameraId(camera.camera_id);
   const image_t img1_id = database->WriteImage(image);
@@ -1182,13 +1184,13 @@ TEST(ImageReaderTest, ReadOutOfOrderAndDownscale) {
   EXPECT_EQ(raw1_skip.bitmap, nullptr);
 
   database->ClearKeypoints();
-  ASSERT_EQ(reader.Next(std::move(raw1_skip),
-                        &rig,
-                        &camera,
-                        &image,
-                        &pose_prior,
-                        &bitmap,
-                        &mask),
+  ASSERT_EQ(reader.ProcessNext(std::move(raw1_skip),
+                               &rig,
+                               &camera,
+                               &image,
+                               &pose_prior,
+                               &bitmap,
+                               &mask),
             ImageReader::Status::SUCCESS);
   EXPECT_EQ(camera.width, 200);
   EXPECT_EQ(camera.height, 100);

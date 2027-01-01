@@ -282,13 +282,13 @@ ImageReader::RawImage ImageReader::Read(const size_t image_index,
   return ReadFullImage(image_index, max_image_size, read_mask);
 }
 
-ImageReader::Status ImageReader::Next(RawImage raw_image,
-                                      Rig* rig,
-                                      Camera* camera,
-                                      Image* image,
-                                      PosePrior* pose_prior,
-                                      Bitmap* bitmap,
-                                      Bitmap* mask) {
+ImageReader::Status ImageReader::ProcessNext(RawImage raw_image,
+                                             Rig* rig,
+                                             Camera* camera,
+                                             Image* image,
+                                             PosePrior* pose_prior,
+                                             Bitmap* bitmap,
+                                             Bitmap* mask) {
   THROW_CHECK_NOTNULL(rig);
   THROW_CHECK_NOTNULL(camera);
   THROW_CHECK_NOTNULL(image);
