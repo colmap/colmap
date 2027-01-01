@@ -62,9 +62,10 @@ class MainWindow : public QMainWindow {
   void ProjectEdit();
   void ProjectSave();
   void ProjectSaveAs();
+  void WriteProject(const std::filesystem::path& project_path);
   void Import();
   void ImportFrom();
-  void ImportFrom(const std::string& import_path);
+  void ImportFrom(const std::filesystem::path& import_path);
   void Export();
   void ExportAll();
   void ExportAs();

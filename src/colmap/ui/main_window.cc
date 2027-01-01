@@ -207,7 +207,7 @@ void MainWindow::ImportReconstruction(
     return;
   }
 
-  SetLastOpen(kLastImportExport, QString::fromStdString(import_path.string()));
+  SetLastOpen(kLastImportExport, PathToQString(import_path));
 
   const std::filesystem::path project_path = import_path / "project.ini";
 
@@ -331,16 +331,14 @@ void MainWindow::dropEvent(QDropEvent* event) {
     }
   }
 
-  const std::string drop_path =
-      mime_data->urls().first().toLocalFile().toStdString();
+  const QString drop_path = mime_data->urls().first().toLocalFile();
 
   try {
-    if (QFileInfo(QString::fromStdString(drop_path)).isDir()) {
-      ImportReconstruction(drop_path);
-    } else if (QFileInfo(QString::fromStdString(drop_path))
-                   .suffix()
-                   .compare("ply", Qt::CaseInsensitive) == 0) {
-      ImportFrom(drop_path);
+    if (QFileInfo(drop_path).isDir()) {
+      ImportReconstruction(QStringToPath(drop_path));
+    } else if (QFileInfo(drop_path).suffix().compare(
+                   "ply", Qt::CaseInsensitive) == 0) {
+      ImportFrom(QStringToPath(drop_path));
     } else {
       QMessageBox::critical(
           this, "", tr("Unsupported file type. Only PLY files are supported."));
@@ -978,13 +976,11 @@ bool MainWindow::ProjectOpen() {
     return false;
   }
 
-  const std::string project_path =
-      QFileDialog::getOpenFileName(this,
-                                   tr("Select project file"),
-                                   GetLastOpen(kLastDirProject),
-                                   tr("Project file (*.ini)"))
-          .toUtf8()
-          .constData();
+  const std::filesystem::path project_path =
+      QStringToPath(QFileDialog::getOpenFileName(this,
+                                                 tr("Select project file"),
+                                                 GetLastOpen(kLastDirProject),
+                                                 tr("Project file (*.ini)")));
 
   if (project_path.empty()) {
     // Selection cancelled.
@@ -996,7 +992,7 @@ bool MainWindow::ProjectOpen() {
     project_widget_->SetDatabasePath(*options_.database_path);
     project_widget_->SetImagePath(*options_.image_path);
     UpdateWindowTitle();
-    SetLastOpen(kLastDirProject, QString::fromStdString(project_path));
+    SetLastOpen(kLastDirProject, PathToQString(project_path));
     return true;
   }
 
@@ -1012,79 +1008,81 @@ void MainWindow::ProjectEdit() {
 
 void MainWindow::ProjectSave() {
   if (!ExistsFile(*options_.project_path)) {
-    std::string project_path =
+    QString project_path =
         QFileDialog::getSaveFileName(this,
                                      tr("Select project file"),
                                      GetLastOpen(kLastDirProject),
-                                     tr("Project file (*.ini)"))
-            .toUtf8()
-            .constData();
-    if (!project_path.empty()) {
-      if (!HasFileExtension(project_path, ".ini")) {
+                                     tr("Project file (*.ini)"));
+    if (!project_path.isEmpty()) {
+      if (!project_path.endsWith(".ini", Qt::CaseInsensitive)) {
         project_path += ".ini";
       }
-      *options_.project_path = project_path;
-      options_.Write(*options_.project_path);
-      SetLastOpen(kLastDirProject, QString::fromStdString(project_path));
+      WriteProject(QStringToPath(project_path));
     }
   } else {
     // Project path was chosen previously, either here or via command-line.
-    options_.Write(*options_.project_path);
-    SetLastOpen(kLastDirProject,
-                QString::fromStdString(options_.project_path->string()));
+    WriteProject(*options_.project_path);
   }
 
   UpdateWindowTitle();
 }
 
 void MainWindow::ProjectSaveAs() {
-  const std::string new_project_path =
+  const QString new_project_path =
       QFileDialog::getSaveFileName(this,
                                    tr("Select project file"),
                                    GetLastOpen(kLastDirProject),
-                                   tr("Project file (*.ini)"))
-          .toUtf8()
-          .constData();
-  if (new_project_path != "") {
-    *options_.project_path = new_project_path;
-    options_.Write(*options_.project_path);
-    SetLastOpen(kLastDirProject, QString::fromStdString(new_project_path));
+                                   tr("Project file (*.ini)"));
+  if (!new_project_path.isEmpty()) {
+    WriteProject(QStringToPath(new_project_path));
   }
 
   UpdateWindowTitle();
 }
 
+void MainWindow::WriteProject(const std::filesystem::path& project_path) {
+  // Project files store paths as narrow strings, so writing fails on Windows
+  // for paths that the active code page cannot represent.
+  try {
+    options_.Write(project_path);
+  } catch (const std::exception& e) {
+    QMessageBox::critical(
+        this,
+        "",
+        tr("Failed to save project: ") + QString::fromLocal8Bit(e.what()));
+    return;
+  }
+  *options_.project_path = project_path;
+  SetLastOpen(kLastDirProject, PathToQString(project_path));
+}
+
 void MainWindow::Import() {
-  const std::string import_path =
+  const std::filesystem::path import_path = QStringToPath(
       QFileDialog::getExistingDirectory(this,
                                         tr("Select source..."),
                                         GetLastOpen(kLastImportExport),
-                                        QFileDialog::ShowDirsOnly)
-          .toUtf8()
-          .constData();
+                                        QFileDialog::ShowDirsOnly));
 
   ImportReconstruction(import_path);
 }
 
 void MainWindow::ImportFrom() {
-  const std::string import_path =
-      QFileDialog::getOpenFileName(this,
-                                   tr("Select PLY file..."),
-                                   GetLastOpen(kLastImportExport),
-                                   tr("PLY files (*.ply)"))
-          .toUtf8()
-          .constData();
+  const std::filesystem::path import_path =
+      QStringToPath(QFileDialog::getOpenFileName(this,
+                                                 tr("Select PLY file..."),
+                                                 GetLastOpen(kLastImportExport),
+                                                 tr("PLY files (*.ply)")));
 
   if (import_path.empty()) {
     // Selection cancelled.
     return;
   }
 
-  SetLastOpen(kLastImportExport, QString::fromStdString(import_path));
+  SetLastOpen(kLastImportExport, PathToQString(import_path));
   ImportFrom(import_path);
 }
 
-void MainWindow::ImportFrom(const std::string& import_path) {
+void MainWindow::ImportFrom(const std::filesystem::path& import_path) {
   if (!ExistsFile(import_path)) {
     QMessageBox::critical(this, "", tr("Invalid file"));
     return;
@@ -1105,8 +1103,7 @@ void MainWindow::ImportFrom(const std::string& import_path) {
             // texture file reference.
             if (!textured_mesh.face_uvs.empty() &&
                 !textured_mesh.texture_file.empty()) {
-              const auto ply_dir =
-                  std::filesystem::path(import_path).parent_path();
+              const auto ply_dir = import_path.parent_path();
               const auto texture_path = ply_dir / textured_mesh.texture_file;
               Bitmap bitmap;
               if (bitmap.Read(texture_path, /*as_rgb=*/true)) {
@@ -1145,20 +1142,18 @@ void MainWindow::Export() {
     return;
   }
 
-  const std::filesystem::path export_path =
+  const std::filesystem::path export_path = QStringToPath(
       QFileDialog::getExistingDirectory(this,
                                         tr("Select destination..."),
                                         GetLastOpen(kLastImportExport),
-                                        QFileDialog::ShowDirsOnly)
-          .toUtf8()
-          .constData();
+                                        QFileDialog::ShowDirsOnly));
 
   // Selection cancelled?
   if (export_path.empty()) {
     return;
   }
 
-  SetLastOpen(kLastImportExport, QString::fromStdString(export_path.string()));
+  SetLastOpen(kLastImportExport, PathToQString(export_path));
 
   const std::string cameras_name = "cameras.bin";
   const std::string images_name = "images.bin";
@@ -1200,20 +1195,18 @@ void MainWindow::ExportAll() {
     return;
   }
 
-  const std::filesystem::path export_path =
+  const std::filesystem::path export_path = QStringToPath(
       QFileDialog::getExistingDirectory(this,
                                         tr("Select destination..."),
                                         GetLastOpen(kLastImportExport),
-                                        QFileDialog::ShowDirsOnly)
-          .toUtf8()
-          .constData();
+                                        QFileDialog::ShowDirsOnly));
 
   if (export_path.empty()) {
     // Selection cancelled.
     return;
   }
 
-  SetLastOpen(kLastImportExport, QString::fromStdString(export_path.string()));
+  SetLastOpen(kLastImportExport, PathToQString(export_path));
 
   thread_control_widget_->StartFunction("Exporting...", [this, export_path]() {
     reconstruction_manager_->Write(export_path);
@@ -1228,21 +1221,19 @@ void MainWindow::ExportAs() {
 
   QString filter("NVM (*.nvm)");
   const std::filesystem::path export_path =
-      QFileDialog::getSaveFileName(
+      QStringToPath(QFileDialog::getSaveFileName(
           this,
           tr("Select destination..."),
           GetLastOpen(kLastImportExport),
           "NVM (*.nvm);;Bundler (*.out);;PLY (*.ply);;VRML (*.wrl)",
-          &filter)
-          .toUtf8()
-          .constData();
+          &filter));
 
   if (export_path.empty()) {
     // Selection cancelled.
     return;
   }
 
-  SetLastOpen(kLastImportExport, QString::fromStdString(export_path.string()));
+  SetLastOpen(kLastImportExport, PathToQString(export_path));
 
   thread_control_widget_->StartFunction(
       "Exporting...", [this, export_path, filter]() {
@@ -1272,20 +1263,18 @@ void MainWindow::ExportAsText() {
     return;
   }
 
-  const std::filesystem::path export_path =
+  const std::filesystem::path export_path = QStringToPath(
       QFileDialog::getExistingDirectory(this,
                                         tr("Select destination..."),
                                         GetLastOpen(kLastImportExport),
-                                        QFileDialog::ShowDirsOnly)
-          .toUtf8()
-          .constData();
+                                        QFileDialog::ShowDirsOnly));
 
   if (export_path.empty()) {
     // Selection cancelled.
     return;
   }
 
-  SetLastOpen(kLastImportExport, QString::fromStdString(export_path.string()));
+  SetLastOpen(kLastImportExport, PathToQString(export_path));
 
   const std::string cameras_name = "cameras.txt";
   const std::string images_name = "images.txt";
@@ -1592,8 +1581,8 @@ void MainWindow::GrabImage() {
                                                    GetLastOpen(kLastGrabImage),
                                                    tr("Images (*.png *.jpg)"));
   if (file_name != "") {
-    if (!HasFileExtension(file_name.toUtf8().constData(), ".png") &&
-        !HasFileExtension(file_name.toUtf8().constData(), ".jpg")) {
+    if (!file_name.endsWith(".png", Qt::CaseInsensitive) &&
+        !file_name.endsWith(".jpg", Qt::CaseInsensitive)) {
       file_name += ".png";
     }
     QImage image = model_viewer_widget_->GrabImage();
@@ -1709,7 +1698,7 @@ void MainWindow::SetLogOptions() {
   log_target_box->setToolTip(
       QString("Default output path: system temporary directory "
               "(usually: %1)")
-          .arg(std::filesystem::temp_directory_path().c_str()));
+          .arg(PathToQString(std::filesystem::temp_directory_path())));
   form_layout->addRow("Log target", log_target_box);
 
   // NOTE: glog resolves log file paths during initialization.
@@ -1893,12 +1882,11 @@ void MainWindow::UpdateWindowTitle() {
   if (options_.project_path->empty()) {
     setWindowTitle(QString::fromStdString("COLMAP"));
   } else {
-    std::string project_title = options_.project_path->string();
+    QString project_title = PathToQString(*options_.project_path);
     if (project_title.size() > 80) {
-      project_title =
-          "..." + project_title.substr(project_title.size() - 77, 77);
+      project_title = "..." + project_title.right(77);
     }
-    setWindowTitle(QString::fromStdString("COLMAP - " + project_title));
+    setWindowTitle("COLMAP - " + project_title);
   }
 }
 

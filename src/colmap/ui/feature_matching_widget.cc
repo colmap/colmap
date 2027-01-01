@@ -9,9 +9,11 @@
 #include "colmap/feature/aliked.h"
 #endif
 #include "colmap/ui/options_widget.h"
+#include "colmap/ui/qt_utils.h"
 #include "colmap/ui/thread_control_widget.h"
 #include "colmap/util/file.h"
 
+#include <exception>
 #include <filesystem>
 
 namespace colmap {
@@ -27,7 +29,7 @@ class FeatureMatchingTab : public QWidget {
 
  protected:
   void ReadOptions();
-  void WriteOptions();
+  bool WriteOptions();
   void CreateGeneralOptions();
   void RunMatcher(std::unique_ptr<Thread> matcher);
 
@@ -190,7 +192,11 @@ void FeatureMatchingTab::CreateGeneralOptions() {
 
   QPushButton* run_button = new QPushButton(tr("Run"), this);
   grid_layout_->addWidget(run_button, grid_layout_->rowCount(), 0);
-  connect(run_button, &QPushButton::released, this, &FeatureMatchingTab::Run);
+  connect(run_button, &QPushButton::released, this, [this]() {
+    if (WriteOptions()) {
+      Run();
+    }
+  });
 }
 
 void FeatureMatchingTab::showEvent(QShowEvent* event) { ReadOptions(); }
@@ -205,14 +211,27 @@ void FeatureMatchingTab::ReadOptions() {
   options_widget_->ReadOptions();
 }
 
-void FeatureMatchingTab::WriteOptions() {
+bool FeatureMatchingTab::WriteOptions() {
   options_widget_->WriteOptions();
   options_->feature_matching->type =
       matcher_types_[matcher_type_cb_->currentIndex()];
   // FlexGlue reads the image pixels during matching. The GUI has no field for
   // this option, so always use the image path of the current project.
-  options_->feature_matching->flexglue->image_path =
-      options_->image_path->string();
+  // The option is a narrow string, so the conversion can throw on Windows. Only
+  // convert the path if it is needed to not affect the other matchers.
+  if (options_->feature_matching->type == FeatureMatcherType::FLEXGLUE) {
+    try {
+      options_->feature_matching->flexglue->image_path =
+          options_->image_path->string();
+    } catch (const std::exception& e) {
+      QMessageBox::critical(
+          this,
+          "",
+          tr("Failed to start matching: ") + QString::fromLocal8Bit(e.what()));
+      return false;
+    }
+  }
+  return true;
 }
 
 void FeatureMatchingTab::RunMatcher(std::unique_ptr<Thread> matcher) {
@@ -222,7 +241,8 @@ void FeatureMatchingTab::RunMatcher(std::unique_ptr<Thread> matcher) {
 // An empty path is valid: the matcher then resolves the default vocabulary
 // tree for the database's feature type via GetVocabTreeUriForFeatureType.
 bool CheckVocabTreePath(QWidget* parent, const std::filesystem::path& path) {
-  if (!path.empty() && !ExistsFile(path) && !IsURI(path.string())) {
+  if (!path.empty() && !ExistsFile(path) &&
+      !IsURI(PathToQString(path).toStdString())) {
     QMessageBox::critical(
         parent, "", parent->tr("Invalid vocabulary tree path."));
     return false;
@@ -240,8 +260,6 @@ ExhaustiveMatchingTab::ExhaustiveMatchingTab(QWidget* parent,
 }
 
 void ExhaustiveMatchingTab::Run() {
-  WriteOptions();
-
   RunMatcher(CreateExhaustiveFeatureMatcher(*options_->exhaustive_pairing,
                                             *options_->feature_matching,
                                             *options_->two_view_geometry,
@@ -290,8 +308,6 @@ SequentialMatchingTab::SequentialMatchingTab(QWidget* parent,
 }
 
 void SequentialMatchingTab::Run() {
-  WriteOptions();
-
   if (options_->sequential_pairing->loop_detection &&
       !CheckVocabTreePath(this,
                           options_->sequential_pairing->vocab_tree_path)) {
@@ -327,8 +343,6 @@ VocabTreeMatchingTab::VocabTreeMatchingTab(QWidget* parent,
 }
 
 void VocabTreeMatchingTab::Run() {
-  WriteOptions();
-
   if (!CheckVocabTreePath(this,
                           options_->vocab_tree_pairing->vocab_tree_path)) {
     return;
@@ -355,8 +369,6 @@ SpatialMatchingTab::SpatialMatchingTab(QWidget* parent, OptionManager* options)
 }
 
 void SpatialMatchingTab::Run() {
-  WriteOptions();
-
   RunMatcher(CreateSpatialFeatureMatcher(*options_->spatial_pairing,
                                          *options_->feature_matching,
                                          *options_->two_view_geometry,
@@ -375,8 +387,6 @@ TransitiveMatchingTab::TransitiveMatchingTab(QWidget* parent,
 }
 
 void TransitiveMatchingTab::Run() {
-  WriteOptions();
-
   RunMatcher(CreateTransitiveFeatureMatcher(*options_->transitive_pairing,
                                             *options_->feature_matching,
                                             *options_->two_view_geometry,
@@ -400,8 +410,6 @@ CustomMatchingTab::CustomMatchingTab(QWidget* parent, OptionManager* options)
 }
 
 void CustomMatchingTab::Run() {
-  WriteOptions();
-
   if (!ExistsFile(custom_match_list_path_)) {
     QMessageBox::critical(this, "", tr("Path does not exist!"));
     return;

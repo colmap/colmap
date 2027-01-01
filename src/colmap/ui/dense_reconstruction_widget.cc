@@ -11,6 +11,7 @@
 #include "colmap/mvs/poisson_meshing.h"
 #endif
 #include "colmap/ui/main_window.h"
+#include "colmap/ui/qt_utils.h"
 #include "colmap/util/controller_thread.h"
 
 #include <exception>
@@ -476,17 +477,17 @@ void DenseReconstructionWidget::DelaunayMeshing() {
 }
 
 void DenseReconstructionWidget::SelectWorkspacePath() {
-  std::string workspace_path;
+  QString workspace_path;
   if (workspace_path_text_->text().isEmpty()) {
-    workspace_path = GetParentDir(*options_->project_path).string();
+    workspace_path = PathToQString(GetParentDir(*options_->project_path));
   } else {
-    workspace_path = workspace_path_text_->text().toUtf8().constData();
+    workspace_path = workspace_path_text_->text();
   }
 
   workspace_path_text_->setText(
       QFileDialog::getExistingDirectory(this,
                                         tr("Select workspace path..."),
-                                        QString::fromStdString(workspace_path),
+                                        workspace_path,
                                         QFileDialog::ShowDirsOnly));
 
   RefreshWorkspace();
@@ -494,7 +495,7 @@ void DenseReconstructionWidget::SelectWorkspacePath() {
 
 std::filesystem::path DenseReconstructionWidget::GetWorkspacePath() {
   std::filesystem::path workspace_path =
-      workspace_path_text_->text().toUtf8().constData();
+      QStringToPath(workspace_path_text_->text());
   if (ExistsDir(workspace_path)) {
     return workspace_path;
   } else {
@@ -508,7 +509,7 @@ void DenseReconstructionWidget::RefreshWorkspace() {
   table_widget_->setRowCount(0);
 
   const std::filesystem::path workspace_path =
-      workspace_path_text_->text().toUtf8().constData();
+      QStringToPath(workspace_path_text_->text());
   if (ExistsDir(workspace_path)) {
     undistortion_button_->setEnabled(true);
   } else {

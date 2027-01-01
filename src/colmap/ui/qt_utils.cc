@@ -11,6 +11,22 @@
 
 namespace colmap {
 
+std::filesystem::path QStringToPath(const QString& str) {
+#ifdef _WIN32
+  return std::filesystem::path(str.toStdWString());
+#else
+  return std::filesystem::path(str.toStdString());
+#endif
+}
+
+QString PathToQString(const std::filesystem::path& path) {
+#ifdef _WIN32
+  return QString::fromStdWString(path.wstring());
+#else
+  return QString::fromStdString(path.string());
+#endif
+}
+
 QIcon ThemedIcon(const QString& resource_path) {
   QSvgRenderer renderer(resource_path);
   if (!renderer.isValid()) {
