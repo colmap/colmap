@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <queue>
 #include <variant>
 
@@ -783,20 +784,37 @@ void ApplyGlobalColorCorrection(
   if (seam_edges.empty()) return;
 
   // Build per-region vertex-to-variable mapping.
-  struct RegionVertexMap {
-    NodeHashMap<size_t, size_t> vert_to_var;
-  };
-  std::vector<RegionVertexMap> region_vert_maps(regions.size());
+  std::vector<NodeHashMap<size_t, size_t>> region_vars(regions.size());
 
   std::vector<int> face_to_region(num_faces, -1);
-  size_t total_vars = 0;
   for (size_t ri = 0; ri < regions.size(); ++ri) {
     for (const size_t fi : regions[ri].face_ids) {
       face_to_region[fi] = static_cast<int>(ri);
-      const std::array<size_t, 3> idx = GetFaceIndices(mesh.faces[fi]);
-      for (int vi = 0; vi < 3; ++vi) {
-        if (region_vert_maps[ri].vert_to_var.count(idx[vi]) == 0) {
-          region_vert_maps[ri].vert_to_var[idx[vi]] = total_vars++;
+    }
+  }
+
+  // Vertices off the seams solve independent zero-target equations.
+  constexpr size_t kUnassigned = std::numeric_limits<size_t>::max();
+  for (const SeamEdge& seam : seam_edges) {
+    const int left = face_to_region[seam.face_l];
+    const int right = face_to_region[seam.face_r];
+    if (left < 0 || right < 0) continue;
+    for (const size_t vertex : {seam.vert_a, seam.vert_b}) {
+      region_vars[left].try_emplace(vertex, kUnassigned);
+      region_vars[right].try_emplace(vertex, kUnassigned);
+    }
+  }
+
+  // Retain the stock relative order of the remaining variables.
+  size_t total_vars = 0;
+  for (size_t ri = 0; ri < regions.size(); ++ri) {
+    auto& variables = region_vars[ri];
+    if (variables.empty()) continue;
+    for (const size_t fi : regions[ri].face_ids) {
+      for (const size_t vertex : GetFaceIndices(mesh.faces[fi])) {
+        const auto it = variables.find(vertex);
+        if (it != variables.end() && it->second == kUnassigned) {
+          it->second = total_vars++;
         }
       }
     }
@@ -827,15 +845,8 @@ void ApplyGlobalColorCorrection(
       if (ri_l < 0 || ri_r < 0) continue;
 
       for (const size_t sv : {se.vert_a, se.vert_b}) {
-        const auto it_l = region_vert_maps[ri_l].vert_to_var.find(sv);
-        const auto it_r = region_vert_maps[ri_r].vert_to_var.find(sv);
-        if (it_l == region_vert_maps[ri_l].vert_to_var.end() ||
-            it_r == region_vert_maps[ri_r].vert_to_var.end()) {
-          continue;
-        }
-
-        const size_t var_l = it_l->second;
-        const size_t var_r = it_r->second;
+        const size_t var_l = region_vars[ri_l].at(sv);
+        const size_t var_r = region_vars[ri_r].at(sv);
 
         const Eigen::Vector3f vert = GetVertex(mesh, sv);
         const Image& img_l = images[regions[ri_l].view_id];
@@ -885,7 +896,7 @@ void ApplyGlobalColorCorrection(
 
     for (Eigen::VectorXd& channel : offsets) {
       channel = solver.solve(channel).eval();
-      if (solver.info() != Eigen::Success) {
+      if (solver.info() != Eigen::Success || !channel.allFinite()) {
         LOG(WARNING) << "Color correction: failed to solve system";
         return;
       }
@@ -897,18 +908,24 @@ void ApplyGlobalColorCorrection(
     const FaceRegion& region = regions[ri];
     const RegionProjection& rp = projections[ri];
     const PackRect& placement = layout.placements[ri];
+    const auto& variables = region_vars[ri];
+    if (variables.empty()) continue;
 
     for (size_t i = 0; i < region.face_ids.size(); ++i) {
       const size_t fi = region.face_ids[i];
       const std::array<size_t, 3> idx = GetFaceIndices(mesh.faces[fi]);
 
-      std::array<std::array<double, 3>, 3> vert_offsets;
+      std::array<std::array<double, 3>, 3> vert_offsets{};
+      bool has_offset = false;
       for (int vi = 0; vi < 3; ++vi) {
-        const size_t var_id = region_vert_maps[ri].vert_to_var[idx[vi]];
+        const auto it = variables.find(idx[vi]);
+        if (it == variables.end()) continue;
+        has_offset = true;
         for (size_t ch = 0; ch < offsets.size(); ++ch) {
-          vert_offsets[vi][ch] = offsets[ch](var_id);
+          vert_offsets[vi][ch] = offsets[ch](it->second);
         }
       }
+      if (!has_offset) continue;
 
       const std::array<Eigen::Vector2f, 3> atlas_verts =
           ComputeAtlasVerts(rp, placement, i);
