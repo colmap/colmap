@@ -306,9 +306,15 @@ std::vector<image_t> IncrementalMapperImpl::FindNextImages(
       continue;
     }
 
-    // Only consider images with a sufficient number of visible points.
-    if (obs_manager.NumVisiblePoints3D(image_id) <
-        static_cast<size_t>(options.abs_pose_min_num_inliers)) {
+    // Structure-less registration uses 2D-2D correspondences and requires
+    // twice as many inliers as the 2D-3D registration path.
+    const size_t num_visible =
+        structure_less ? obs_manager.NumVisibleCorrespondences(image_id)
+                       : obs_manager.NumVisiblePoints3D(image_id);
+    const size_t min_num_visible =
+        (structure_less ? 2 : 1) *
+        static_cast<size_t>(options.abs_pose_min_num_inliers);
+    if (num_visible < min_num_visible) {
       continue;
     }
 

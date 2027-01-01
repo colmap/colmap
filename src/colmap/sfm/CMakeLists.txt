@@ -43,3 +43,9 @@ COLMAP_ADD_TEST(
     SRCS incremental_mapper_test.cc
     LINK_LIBS colmap_sfm
 )
+
+COLMAP_ADD_TEST(
+    NAME incremental_mapper_impl_test
+    SRCS incremental_mapper_impl_test.cc
+    LINK_LIBS colmap_sfm
+)
