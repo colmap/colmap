@@ -45,6 +45,7 @@ class ObservationManager {
   // registered and triangulated without rebuilding the ObservationManager.
   // The image must already be added to the Reconstruction and
   // CorrespondenceGraph. Updates statistics along its graph edges.
+  // Use this manager to deregister frames so visibility stays in sync.
   void AddImage(image_t image_id);
 
   // Add new 3D object, and return its unique ID.
@@ -210,6 +211,7 @@ class ObservationManager {
     VisibilityPyramid point3D_visibility_pyramid;
   };
 
+  void SyncRegisteredFrames();
   ImageStat InitImageStat(image_t image_id, const Image& image) const;
 
   class Reconstruction& reconstruction_;

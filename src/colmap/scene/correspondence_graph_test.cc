@@ -203,6 +203,9 @@ TEST_P(CorrespondenceGraphFinalizeTest, ThreeView) {
   EXPECT_EQ(correspondence_graph.NumCorrespondencesForImage(0), 2);
   EXPECT_EQ(correspondence_graph.NumCorrespondencesForImage(1), 3);
   EXPECT_EQ(correspondence_graph.NumCorrespondencesForImage(2), 3);
+  EXPECT_EQ(correspondence_graph.CountCorrespondencesIf(
+                1, [](image_t id) { return id == 2; }),
+            2);
   const image_pair_t pair_id01 = ImagePairToPairId(0, 1);
   const image_pair_t pair_id02 = ImagePairToPairId(0, 2);
   const image_pair_t pair_id12 = ImagePairToPairId(1, 2);

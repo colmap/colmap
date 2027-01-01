@@ -51,8 +51,7 @@ ObservationManager::ObservationManager(
 
   // If an existing model was loaded from disk and there were already images
   // registered previously, we need to initialize the observation bookkeeping.
-  const auto& reg_frame_ids = reconstruction_.RegFrameIds();
-  reg_frame_ids_.insert(reg_frame_ids.begin(), reg_frame_ids.end());
+  SyncRegisteredFrames();
   for (const image_t image_id : reconstruction_.RegImageIds()) {
     const Image& image = reconstruction_.Image(image_id);
     for (point2D_t point2D_idx = 0; point2D_idx < image.NumPoints2D();
@@ -72,6 +71,17 @@ ObservationManager::ObservationManager(
   }
 }
 
+void ObservationManager::SyncRegisteredFrames() {
+  // AddFrame can register a posed frame without going through the manager.
+  // Registration appends IDs and manager deregistration removes the same ID
+  // from both collections, so the set covers a prefix of RegFrameIds().
+  const auto& ids = reconstruction_.RegFrameIds();
+  if (reg_frame_ids_.size() > ids.size()) {
+    reg_frame_ids_.clear();
+  }
+  reg_frame_ids_.insert(ids.begin() + reg_frame_ids_.size(), ids.end());
+}
+
 void ObservationManager::AddImage(const image_t image_id) {
   THROW_CHECK(image_stats_.find(image_id) == image_stats_.end())
       << "Image " << image_id << " already exists in the ObservationManager";
@@ -88,6 +98,9 @@ void ObservationManager::AddImage(const image_t image_id) {
   if (!correspondence_graph_) {
     return;
   }
+
+  SyncRegisteredFrames();
+  const bool already_registered = reg_frame_ids_.contains(image.FrameId());
 
   // Collect neighbor images and catch up visibility from already-registered
   // neighbors (both correspondences and already-triangulated 3D points).
@@ -128,6 +141,19 @@ void ObservationManager::AddImage(const image_t image_id) {
         correspondence_graph_->NumObservationsForImage(neighbor_id);
     neighbor_stats.num_correspondences =
         correspondence_graph_->NumCorrespondencesForImage(neighbor_id);
+    if (!already_registered) {
+      continue;
+    }
+
+    // The pair may already have contributed to this count if the matches
+    // existed when the neighbor was added.
+    neighbor_stats.num_visible_correspondences =
+        correspondence_graph_->CountCorrespondencesIf(
+            neighbor_id, [&](image_t match_id) {
+              const auto match = images.find(match_id);
+              return match != images.end() &&
+                     reg_frame_ids_.contains(match->second.FrameId());
+            });
   }
 }
 
@@ -586,7 +612,7 @@ void ObservationManager::RegisterFrame(const frame_t frame_id) {
     }
   }
   reconstruction_.RegisterFrame(frame_id);
-  reg_frame_ids_.insert(frame_id);
+  SyncRegisteredFrames();
 }
 
 void ObservationManager::DeRegisterFrame(const frame_t frame_id) {
