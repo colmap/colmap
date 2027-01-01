@@ -31,12 +31,18 @@ void ScaleKeypoints(int bitmap_width,
 }
 
 void MaskFeatures(const Bitmap& mask,
+                  size_t camera_width,
+                  size_t camera_height,
                   FeatureKeypoints* keypoints,
                   FeatureDescriptors* descriptors) {
+  // The mask may have a different resolution than the image.
+  const double scale_x = static_cast<double>(mask.Width()) / camera_width;
+  const double scale_y = static_cast<double>(mask.Height()) / camera_height;
   size_t out_index = 0;
   for (size_t i = 0; i < keypoints->size(); ++i) {
-    const auto color = mask.GetPixel(static_cast<int>(keypoints->at(i).x),
-                                     static_cast<int>(keypoints->at(i).y));
+    const auto color =
+        mask.GetPixel(static_cast<int>(scale_x * keypoints->at(i).x),
+                      static_cast<int>(scale_y * keypoints->at(i).y));
     if (!color || color->r == 0) {
       // Delete this keypoint by not copying it to the output.
     } else {
@@ -178,11 +184,15 @@ class FeatureExtractorThread : public Thread {
                            &image_data.keypoints);
             if (camera_mask_) {
               MaskFeatures(*camera_mask_,
+                           image_data.camera.width,
+                           image_data.camera.height,
                            &image_data.keypoints,
                            &image_data.descriptors);
             }
             if (image_data.mask) {
               MaskFeatures(*image_data.mask,
+                           image_data.camera.width,
+                           image_data.camera.height,
                            &image_data.keypoints,
                            &image_data.descriptors);
             }

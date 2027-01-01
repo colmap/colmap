@@ -73,6 +73,93 @@ TEST(CreateFeatureExtractorController, Nominal) {
   }
 }
 
+TEST(CreateFeatureExtractorController, MaskWithDifferentResolution) {
+  const auto test_dir = CreateTestDir();
+  const auto image_path = test_dir / "images";
+  CreateDirIfNotExists(image_path);
+
+  // Regular grid of squares, such that there are features in all regions.
+  constexpr int kWidth = 240;
+  constexpr int kHeight = 160;
+  Bitmap bitmap(kWidth, kHeight, /*as_rgb=*/false);
+  for (int y = 0; y < kHeight; ++y) {
+    for (int x = 0; x < kWidth; ++x) {
+      const bool is_square =
+          x % 40 >= 14 && x % 40 < 26 && y % 40 >= 14 && y % 40 < 26;
+      bitmap.SetPixel(x, y, BitmapColor<uint8_t>(is_square ? 255 : 0));
+    }
+  }
+  bitmap.Write(image_path / "test.png");
+
+  FeatureExtractionOptions extraction_options;
+  extraction_options.use_gpu = false;
+  extraction_options.num_threads = 1;
+  // Extract at a lower resolution than the image, because the mask must be
+  // relative to the original image.
+  extraction_options.max_image_size = 200;
+
+  auto extract_keypoints = [&](const std::string& name,
+                               const std::filesystem::path& mask_path,
+                               const std::filesystem::path& camera_mask_path) {
+    ImageReaderOptions reader_options;
+    reader_options.image_path = image_path;
+    reader_options.mask_path = mask_path;
+    reader_options.camera_mask_path = camera_mask_path;
+    const auto database_path = test_dir / (name + ".db");
+    auto controller = CreateFeatureExtractorController(
+        database_path, reader_options, extraction_options);
+    controller->Start();
+    controller->Wait();
+    auto database = Database::Open(database_path);
+    const std::vector<Image> images = database->ReadAllImages();
+    THROW_CHECK_EQ(images.size(), 1);
+    std::vector<std::pair<float, float>> keypoints;
+    for (const auto& keypoint : database->ReadKeypoints(images[0].ImageId())) {
+      keypoints.emplace_back(keypoint.x, keypoint.y);
+    }
+    return keypoints;
+  };
+
+  // The masks keep the region right of x=80 and above y=120.
+  const auto all_keypoints = extract_keypoints("no_mask", "", "");
+  std::vector<std::pair<float, float>> expected_keypoints;
+  for (const auto& [x, y] : all_keypoints) {
+    if (x >= 80 && y < 120) {
+      expected_keypoints.emplace_back(x, y);
+    }
+  }
+  ASSERT_GT(expected_keypoints.size(), 0);
+  ASSERT_LT(expected_keypoints.size(), all_keypoints.size());
+
+  const std::vector<std::pair<int, int>> mask_sizes = {
+      {kWidth, kHeight},
+      {kWidth / 2, kHeight / 2},
+      {kWidth * 2, kHeight * 2},
+      {kWidth / 2, kHeight / 4},
+  };
+  for (const auto& [mask_width, mask_height] : mask_sizes) {
+    const std::string name =
+        std::to_string(mask_width) + "x" + std::to_string(mask_height);
+    SCOPED_TRACE(name);
+    Bitmap mask(mask_width, mask_height, /*as_rgb=*/false);
+    for (int y = 0; y < mask_height; ++y) {
+      for (int x = 0; x < mask_width; ++x) {
+        const bool keep = x >= mask_width / 3 && y < mask_height * 3 / 4;
+        mask.SetPixel(x, y, BitmapColor<uint8_t>(keep ? 255 : 0));
+      }
+    }
+    const auto mask_path = test_dir / name;
+    CreateDirIfNotExists(mask_path);
+    mask.Write(mask_path / "test.png.png");
+
+    EXPECT_EQ(extract_keypoints(name + "_mask", mask_path, ""),
+              expected_keypoints);
+    EXPECT_EQ(extract_keypoints(
+                  name + "_camera_mask", "", mask_path / "test.png.png"),
+              expected_keypoints);
+  }
+}
+
 TEST(CreateFeatureExtractorController, WithCameraMask) {
   const auto test_dir = CreateTestDir();
   const auto database_path = test_dir / "database.db";
