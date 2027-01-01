@@ -6,10 +6,13 @@
 #include "colmap/scene/database.h"
 #include "colmap/util/cuda.h"
 #include "colmap/util/file.h"
+#include "colmap/util/hash_containers.h"
 #include "colmap/util/misc.h"
 #include "colmap/util/opengl_utils.h"
 #include "colmap/util/timer.h"
 
+#include <algorithm>
+#include <exception>
 #include <numeric>
 
 namespace colmap {
@@ -70,43 +73,48 @@ struct ImageData {
   FeatureDescriptors descriptors;
 };
 
-class ImageResizerThread : public Thread {
+class ImageReaderThread : public Thread {
  public:
-  ImageResizerThread(int max_image_size,
-                     JobQueue<ImageData>* input_queue,
-                     JobQueue<ImageData>* output_queue)
-      : max_image_size_(max_image_size),
+  ImageReaderThread(const ImageReader* image_reader,
+                    int max_image_size,
+                    JobQueue<size_t>* input_queue,
+                    JobQueue<ImageReader::RawImage>* output_queue)
+      : image_reader_(image_reader),
+        max_image_size_(max_image_size),
         input_queue_(input_queue),
-        output_queue_(output_queue) {
-    THROW_CHECK_GT(max_image_size_, 0);
-  }
+        output_queue_(output_queue) {}
 
  private:
   void Run() override {
-    while (true) {
-      if (IsStopped()) {
-        break;
-      }
-
-      auto input_job = input_queue_->Pop();
-      if (input_job.IsValid()) {
-        auto& image_data = input_job.Data();
-
-        if (image_data.status == ImageReader::Status::SUCCESS) {
-          image_data.bitmap->Thumbnail(max_image_size_);
+    try {
+      while (true) {
+        auto input_job = input_queue_->Pop();
+        if (!input_job.IsValid()) {
+          break;
         }
-
-        output_queue_->Push(std::move(image_data));
-      } else {
-        break;
+        const size_t image_index = input_job.Data();
+        ImageReader::RawImage raw_image;
+        raw_image.image_index = image_index;
+        if (!IsStopped()) {
+          raw_image = image_reader_->Read(
+              image_index, max_image_size_, /*read_mask=*/true);
+        }
+        if (!output_queue_->Push(std::move(raw_image))) {
+          input_queue_->Stop();
+          break;
+        }
       }
+    } catch (...) {
+      input_queue_->Stop();
+      output_queue_->Stop();
+      throw;
     }
   }
 
+  const ImageReader* image_reader_;
   const int max_image_size_;
-
-  JobQueue<ImageData>* input_queue_;
-  JobQueue<ImageData>* output_queue_;
+  JobQueue<size_t>* input_queue_;
+  JobQueue<ImageReader::RawImage>* output_queue_;
 };
 
 class FeatureExtractorThread : public Thread {
@@ -142,13 +150,16 @@ class FeatureExtractorThread : public Thread {
 
     SignalValidSetup();
 
-    while (true) {
-      if (IsStopped()) {
-        break;
-      }
+    try {
+      while (true) {
+        auto input_job = input_queue_->Pop();
+        if (!input_job.IsValid()) {
+          break;
+        }
+        if (IsStopped()) {
+          continue;
+        }
 
-      auto input_job = input_queue_->Pop();
-      if (input_job.IsValid()) {
         auto& image_data = input_job.Data();
 
         if (image_data.status == ImageReader::Status::SUCCESS) {
@@ -199,10 +210,15 @@ class FeatureExtractorThread : public Thread {
           *image_data.mask = Bitmap();
         }
 
-        output_queue_->Push(std::move(image_data));
-      } else {
-        break;
+        if (!output_queue_->Push(std::move(image_data))) {
+          input_queue_->Stop();
+          break;
+        }
       }
+    } catch (...) {
+      input_queue_->Stop();
+      output_queue_->Stop();
+      throw;
     }
   }
 
@@ -229,13 +245,16 @@ class FeatureWriterThread : public Thread {
  private:
   void Run() override {
     size_t image_index = 0;
-    while (true) {
-      if (IsStopped()) {
-        break;
-      }
+    try {
+      while (true) {
+        auto input_job = input_queue_->Pop();
+        if (!input_job.IsValid()) {
+          break;
+        }
+        if (IsStopped()) {
+          continue;
+        }
 
-      auto input_job = input_queue_->Pop();
-      if (input_job.IsValid()) {
         auto& image_data = input_job.Data();
 
         image_index += 1;
@@ -311,9 +330,10 @@ class FeatureWriterThread : public Thread {
           database_->WriteDescriptors(image_data.image.ImageId(),
                                       image_data.descriptors);
         }
-      } else {
-        break;
       }
+    } catch (...) {
+      input_queue_->Stop();
+      throw;
     }
   }
 
@@ -353,23 +373,8 @@ class FeatureExtractorController : public Thread {
       }
     }
 
-    const int num_threads =
-        GetEffectiveNumThreads(extraction_options_.num_threads);
-    THROW_CHECK_GT(num_threads, 0);
-
-    // Make sure that we only have limited number of objects in the queue to
-    // avoid excess in memory usage since images and features take lots of
-    // memory.
-    constexpr int kQueueSize = 1;
-    resizer_queue_ = std::make_unique<JobQueue<ImageData>>(kQueueSize);
-    extractor_queue_ = std::make_unique<JobQueue<ImageData>>(kQueueSize);
-    writer_queue_ = std::make_unique<JobQueue<ImageData>>(kQueueSize);
-
-    const int max_image_size = extraction_options_.EffMaxImageSize();
-    for (int i = 0; i < num_threads; ++i) {
-      resizers_.emplace_back(std::make_unique<ImageResizerThread>(
-          max_image_size, resizer_queue_.get(), extractor_queue_.get()));
-    }
+    num_threads_ = GetEffectiveNumThreads(extraction_options_.num_threads);
+    THROW_CHECK_GT(num_threads_, 0);
 
     // Determine if GPU extraction should be used. SIFT GPU extraction is not
     // supported with domain_size_pooling or estimate_affine_shape, which
@@ -381,9 +386,10 @@ class FeatureExtractorController : public Thread {
       worker_extraction_options.use_gpu = false;
     }
 
+    int num_extractors = 0;
+    std::vector<int> gpu_indices;
     if (worker_extraction_options.use_gpu) {
-      std::vector<int> gpu_indices =
-          CSVToVector<int>(extraction_options_.gpu_index);
+      gpu_indices = CSVToVector<int>(extraction_options_.gpu_index);
       THROW_CHECK_GT(gpu_indices.size(), 0);
 
 #if defined(COLMAP_CUDA_ENABLED) || defined(COLMAP_HIP_ENABLED)
@@ -395,18 +401,7 @@ class FeatureExtractorController : public Thread {
       }
 #endif  // COLMAP_CUDA_ENABLED || COLMAP_HIP_ENABLED
 
-      // Prevent nested threading, as we multi-thread at the controller level.
-      worker_extraction_options.num_threads =
-          std::max(num_threads / static_cast<int>(gpu_indices.size()), 1);
-
-      for (const int gpu_index : gpu_indices) {
-        worker_extraction_options.gpu_index = std::to_string(gpu_index);
-        extractors_.emplace_back(
-            std::make_unique<FeatureExtractorThread>(worker_extraction_options,
-                                                     camera_mask,
-                                                     extractor_queue_.get(),
-                                                     writer_queue_.get()));
-      }
+      num_extractors = static_cast<int>(gpu_indices.size());
     } else {
       const static FeatureExtractionOptions kDefaultExtractionOptions;
       if (extraction_options_.num_threads == -1 &&
@@ -425,12 +420,11 @@ class FeatureExtractorController : public Thread {
                "memory for the current settings.";
       }
 
-      int num_extractors = 0;
       switch (extraction_options_.type) {
         case FeatureExtractorType::SIFT:
           // Prevent nested threading, as we multi-thread at the controller
           // level as SIFT extraction doesn't require much RAM per extractor.
-          num_extractors = num_threads;
+          num_extractors = num_threads_;
           worker_extraction_options.num_threads = 1;
           break;
         case FeatureExtractorType::ALIKED_N16ROT:
@@ -442,15 +436,41 @@ class FeatureExtractorController : public Thread {
           // descriptor graph alone is ~1.3GB) and would otherwise OOM with
           // one extractor instance per CPU thread.
           num_extractors = 1;
-          worker_extraction_options.num_threads = num_threads;
+          worker_extraction_options.num_threads = num_threads_;
           break;
         default:
           LOG(FATAL_THROW) << "Unknown feature extractor type: "
                            << FeatureExtractorTypeToString(
                                   extraction_options_.type);
       }
+    }
 
-      THROW_CHECK_GT(num_extractors, 0);
+    THROW_CHECK_GT(num_extractors, 0);
+
+    // Bound queue capacity to keep memory usage modest (especially when
+    // full-resolution per-image masks are loaded) while avoiding single-slot
+    // stalls between decoding, extraction, and writing.
+    const bool has_per_image_masks = !reader_options_.mask_path.empty();
+    const size_t max_queue_size = has_per_image_masks ? 4 : 8;
+    const size_t queue_size =
+        std::min<size_t>(std::max<size_t>(2, num_extractors), max_queue_size);
+    extractor_queue_ = std::make_unique<JobQueue<ImageData>>(queue_size);
+    writer_queue_ = std::make_unique<JobQueue<ImageData>>(queue_size);
+
+    if (worker_extraction_options.use_gpu) {
+      // Prevent nested threading, as we multi-thread at the controller level.
+      worker_extraction_options.num_threads =
+          std::max(num_threads_ / static_cast<int>(gpu_indices.size()), 1);
+
+      for (const int gpu_index : gpu_indices) {
+        worker_extraction_options.gpu_index = std::to_string(gpu_index);
+        extractors_.emplace_back(
+            std::make_unique<FeatureExtractorThread>(worker_extraction_options,
+                                                     camera_mask,
+                                                     extractor_queue_.get(),
+                                                     writer_queue_.get()));
+      }
+    } else {
       for (int i = 0; i < num_extractors; ++i) {
         extractors_.emplace_back(
             std::make_unique<FeatureExtractorThread>(worker_extraction_options,
@@ -472,87 +492,215 @@ class FeatureExtractorController : public Thread {
     Timer run_timer;
     run_timer.Start();
 
-    for (auto& resizer : resizers_) {
-      resizer->Start();
-    }
-
-    for (auto& extractor : extractors_) {
-      extractor->Start();
-    }
-
-    writer_->Start();
-
-    for (auto& extractor : extractors_) {
-      if (!extractor->CheckValidSetup()) {
+    std::exception_ptr first_exception;
+    auto capture_wait = [&](Thread* thread) {
+      if (thread == nullptr) {
         return;
       }
-    }
-
-    while (image_reader_.NextIndex() < image_reader_.NumImages()) {
-      if (IsStopped()) {
-        resizer_queue_->Stop();
-        extractor_queue_->Stop();
-        resizer_queue_->Clear();
-        extractor_queue_->Clear();
-        break;
-      }
-
-      ImageData image_data;
-      image_data.bitmap = std::make_unique<Bitmap>();
-      Bitmap mask;
-      image_data.status = image_reader_.Next(&image_data.rig,
-                                             &image_data.camera,
-                                             &image_data.image,
-                                             &image_data.pose_prior,
-                                             image_data.bitmap.get(),
-                                             &mask);
-      if (!mask.IsEmpty()) {
-        image_data.mask = std::make_unique<Bitmap>(std::move(mask));
-      }
-
-      if (image_data.status != ImageReader::Status::SUCCESS) {
-        // Release the memory, since it is not used afterwards.
-        *image_data.bitmap = Bitmap();
-        if (image_data.mask) {
-          *image_data.mask = Bitmap();
+      try {
+        thread->Wait();
+      } catch (...) {
+        if (!first_exception) {
+          first_exception = std::current_exception();
         }
       }
+    };
 
-      THROW_CHECK(resizer_queue_->Push(std::move(image_data)));
+    const size_t num_images = image_reader_.NumImages();
+    const bool has_per_image_masks = !reader_options_.mask_path.empty();
+    const size_t max_in_flight = std::min<size_t>(
+        static_cast<size_t>(num_threads_) * 2, has_per_image_masks ? 8 : 16);
+    std::unique_ptr<JobQueue<size_t>> read_queue;
+    std::unique_ptr<JobQueue<ImageReader::RawImage>> raw_queue;
+    std::vector<std::unique_ptr<Thread>> readers;
+    bool readers_started = false;
+    bool extractors_started = false;
+    bool writer_started = false;
+
+    auto shutdown = [&](bool drain) {
+      if (!drain) {
+        if (readers_started) {
+          read_queue->Clear();
+          raw_queue->Clear();
+          read_queue->Stop();
+          raw_queue->Stop();
+        }
+        if (extractors_started) {
+          extractor_queue_->Clear();
+          extractor_queue_->Stop();
+        }
+        if (writer_started) {
+          writer_queue_->Clear();
+          writer_queue_->Stop();
+        }
+      }
+      if (readers_started) {
+        if (drain) {
+          read_queue->Wait();
+          read_queue->Stop();
+          raw_queue->Stop();
+        }
+        for (auto& reader : readers) {
+          capture_wait(reader.get());
+        }
+        readers_started = false;
+      }
+      if (extractors_started) {
+        if (drain) {
+          extractor_queue_->Wait();
+          extractor_queue_->Stop();
+        }
+        for (auto& extractor : extractors_) {
+          capture_wait(extractor.get());
+        }
+        extractors_started = false;
+      }
+      if (writer_started) {
+        if (drain) {
+          writer_queue_->Wait();
+          writer_queue_->Stop();
+        }
+        capture_wait(writer_.get());
+        writer_started = false;
+      }
+    };
+
+    bool valid_setup = true;
+    try {
+      extractors_started = true;
+      for (auto& extractor : extractors_) {
+        extractor->Start();
+      }
+
+      writer_started = true;
+      writer_->Start();
+
+      for (auto& extractor : extractors_) {
+        if (!extractor->CheckValidSetup()) {
+          valid_setup = false;
+        }
+      }
+      if (!valid_setup) {
+        shutdown(/*drain=*/false);
+      } else if (num_images > 0) {
+        const int max_image_size = extraction_options_.EffMaxImageSize();
+        const int num_reader_threads =
+            std::min<int>(num_threads_, static_cast<int>(num_images));
+        read_queue = std::make_unique<JobQueue<size_t>>(max_in_flight);
+        raw_queue =
+            std::make_unique<JobQueue<ImageReader::RawImage>>(max_in_flight);
+        readers_started = true;
+        for (int i = 0; i < num_reader_threads; ++i) {
+          readers.emplace_back(
+              std::make_unique<ImageReaderThread>(&image_reader_,
+                                                  max_image_size,
+                                                  read_queue.get(),
+                                                  raw_queue.get()));
+          readers.back()->Start();
+        }
+
+        FlatHashMap<size_t, ImageReader::RawImage> reordered;
+        size_t next_submit = 0;
+        size_t next_consume = 0;
+        size_t in_flight = 0;
+        bool aborted = false;
+
+        // Read, decode, and resize images in parallel across bounded worker
+        // queues while consuming RawImages in strict index order so ImageReader
+        // camera/rig grouping stays deterministic.
+        while (next_consume < num_images) {
+          if (IsStopped()) {
+            aborted = true;
+            break;
+          }
+
+          while (next_submit < num_images && in_flight < max_in_flight) {
+            if (!read_queue->Push(next_submit)) {
+              aborted = true;
+              break;
+            }
+            ++next_submit;
+            ++in_flight;
+          }
+
+          if (aborted) {
+            break;
+          }
+
+          while (reordered.find(next_consume) == reordered.end()) {
+            auto result_job = raw_queue->Pop();
+            if (!result_job.IsValid()) {
+              aborted = true;
+              break;
+            }
+            auto& raw = result_job.Data();
+            reordered.emplace(raw.image_index, std::move(raw));
+          }
+
+          if (aborted || IsStopped()) {
+            aborted = true;
+            break;
+          }
+
+          auto it = reordered.find(next_consume);
+          ImageReader::RawImage raw_image = std::move(it->second);
+          reordered.erase(it);
+          --in_flight;
+          ++next_consume;
+
+          ImageData image_data;
+          image_data.bitmap = std::make_unique<Bitmap>();
+          Bitmap mask;
+          image_data.status = image_reader_.ProcessNext(std::move(raw_image),
+                                                        &image_data.rig,
+                                                        &image_data.camera,
+                                                        &image_data.image,
+                                                        &image_data.pose_prior,
+                                                        image_data.bitmap.get(),
+                                                        &mask);
+          if (!mask.IsEmpty()) {
+            image_data.mask = std::make_unique<Bitmap>(std::move(mask));
+          }
+
+          if (!extractor_queue_->Push(std::move(image_data))) {
+            aborted = true;
+            break;
+          }
+        }
+
+        shutdown(/*drain=*/!aborted && !IsStopped());
+      } else {
+        shutdown(/*drain=*/!IsStopped());
+      }
+    } catch (...) {
+      if (!first_exception) {
+        first_exception = std::current_exception();
+      }
+      shutdown(/*drain=*/false);
     }
 
-    resizer_queue_->Wait();
-    resizer_queue_->Stop();
-    for (auto& resizer : resizers_) {
-      resizer->Wait();
+    if (first_exception) {
+      std::rethrow_exception(first_exception);
     }
-
-    extractor_queue_->Wait();
-    extractor_queue_->Stop();
-    for (auto& extractor : extractors_) {
-      extractor->Wait();
+    if (!valid_setup) {
+      return;
     }
-
-    writer_queue_->Wait();
-    writer_queue_->Stop();
-    writer_->Wait();
 
     run_timer.PrintMinutes();
   }
 
   const ImageReaderOptions reader_options_;
   const FeatureExtractionOptions extraction_options_;
+  int num_threads_ = 1;
 
   std::shared_ptr<Database> database_;
   ImageReader image_reader_;
 
-  std::vector<std::unique_ptr<Thread>> resizers_;
-  std::vector<std::unique_ptr<Thread>> extractors_;
-  std::unique_ptr<Thread> writer_;
-
-  std::unique_ptr<JobQueue<ImageData>> resizer_queue_;
   std::unique_ptr<JobQueue<ImageData>> extractor_queue_;
   std::unique_ptr<JobQueue<ImageData>> writer_queue_;
+
+  std::vector<std::unique_ptr<Thread>> extractors_;
+  std::unique_ptr<Thread> writer_;
 };
 
 // Import features from text files. Each image must have a corresponding text
@@ -596,9 +744,15 @@ class FeatureImporterController : public Thread {
       Image image;
       PosePrior pose_prior;
       Bitmap bitmap;
-      if (image_reader.Next(
-              &rig, &camera, &image, &pose_prior, &bitmap, nullptr) !=
-          ImageReader::Status::SUCCESS) {
+      if (image_reader.ProcessNext(image_reader.Read(image_reader.NextIndex(),
+                                                     /*max_image_size=*/-1,
+                                                     /*read_mask=*/false),
+                                   &rig,
+                                   &camera,
+                                   &image,
+                                   &pose_prior,
+                                   &bitmap,
+                                   nullptr) != ImageReader::Status::SUCCESS) {
         continue;
       }
 

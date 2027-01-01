@@ -8,6 +8,7 @@
 #include "colmap/util/hash_containers.h"
 
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -113,14 +114,48 @@ class ImageReader {
     CAMERA_PARAM_ERROR
   };
 
+  struct RawImage {
+    size_t image_index = 0;
+    int max_image_size = -1;
+    bool skip_pixels = false;
+    bool bitmap_ok = false;
+    std::string mask_error;
+    int orig_width = 0;
+    int orig_height = 0;
+    Bitmap::ExifCameraInfo exif_camera_info;
+    std::optional<double> exif_focal_length;
+    std::optional<double> exif_latitude;
+    std::optional<double> exif_longitude;
+    std::optional<double> exif_altitude;
+    std::optional<int> exif_orientation;
+    std::unique_ptr<Bitmap> bitmap;
+    std::unique_ptr<Bitmap> mask;
+  };
+
   ImageReader(const ImageReaderOptions& options, Database* database);
 
-  Status Next(Rig* rig,
-              Camera* camera,
-              Image* image,
-              PosePrior* pose_prior,
-              Bitmap* bitmap,
-              Bitmap* mask);
+  // Thread-safe: reads image pixels (or header-only metadata when features
+  // already exist in the database) and optional per-image mask for
+  // `image_index` without mutating reader state. When `max_image_size > 0`,
+  // full-resolution dimensions and EXIF metadata are captured before
+  // downscaling the bitmap via Bitmap::Thumbnail(max_image_size).
+  RawImage Read(size_t image_index,
+                int max_image_size = -1,
+                bool read_mask = true) const;
+
+  // Processes a RawImage produced by Read() and advances the reader. Must be
+  // called sequentially with `raw_image.image_index == NextIndex()`. All output
+  // pointers except `mask` must be non-null; if `mask` is non-null and
+  // `mask_path` is configured, `raw_image` must have been produced with
+  // `read_mask = true`.
+  Status ProcessNext(RawImage raw_image,
+                     Rig* rig,
+                     Camera* camera,
+                     Image* image,
+                     PosePrior* pose_prior,
+                     Bitmap* bitmap,
+                     Bitmap* mask);
+
   size_t NextIndex() const;
   size_t NumImages() const;
 
@@ -128,9 +163,20 @@ class ImageReader {
 
  private:
   bool HasExistingCamera() const;
+  bool NeedsBitmapForGroupKey() const;
+  bool HasExistingFeatures(const std::string& image_name) const;
+  RawImage ReadFullImage(size_t image_index,
+                         int max_image_size,
+                         bool read_mask) const;
   std::optional<internal::CameraGroupKey> ComputeCameraGroupKey(
-      const std::string& image_folder, const Bitmap* bitmap) const;
-  Camera CreateCameraFromBitmap(const Bitmap& bitmap) const;
+      const std::string& image_folder,
+      int width,
+      int height,
+      const Bitmap::ExifCameraInfo* exif_camera_info) const;
+  Camera CreateCameraFromMetadata(
+      int width,
+      int height,
+      const std::optional<double>& exif_focal_length) const;
 
   // Image reader options.
   ImageReaderOptions options_;
