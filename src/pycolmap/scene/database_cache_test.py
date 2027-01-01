@@ -2,6 +2,9 @@
 
 import weakref
 
+import numpy as np
+import pytest
+
 import pycolmap
 
 
@@ -69,3 +72,31 @@ def test_find_image_with_name_keeps_cache_alive() -> None:
     del cache
     assert cache_ref() is not None
     assert image.name == "a.jpg"
+
+
+def test_database_cache_image_keypoint_scales() -> None:
+    database = pycolmap.Database.open(":memory:")
+    camera_id = database.write_camera(
+        pycolmap.Camera(
+            model=pycolmap.CameraModelId.SIMPLE_PINHOLE,
+            width=100,
+            height=100,
+            params=[100.0, 50.0, 50.0],
+        )
+    )
+    image_id = database.write_image(
+        pycolmap.Image(name="a.jpg", camera_id=camera_id)
+    )
+    # 6-column affine keypoints: (x, y, a11, a12, a21, a22) -> scale = 3.0.
+    keypoints = np.array(
+        [[10.0, 20.0, 3.0, 0.0, 0.0, 3.0], [30.0, 40.0, 3.0, 0.0, 0.0, 3.0]],
+        dtype=np.float32,
+    )
+    database.write_keypoints(image_id, keypoints)
+
+    options = pycolmap.DatabaseCacheOptions()
+    options.load_all_images = True
+    cache = pycolmap.DatabaseCache.create(database, options)
+    scales = cache.image_keypoint_scales
+    assert isinstance(scales, dict)
+    assert scales[image_id] == pytest.approx(3.0)
