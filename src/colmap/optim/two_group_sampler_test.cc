@@ -162,6 +162,48 @@ TEST(TwoGroupSampler, UniformSecondGroup) {
   EXPECT_NEAR(static_cast<double>(num_group2_draws) / kNumDraws, 0.5, 0.05);
 }
 
+TEST(TwoGroupSampler, SizeWeightedFirstGroup) {
+  // Cover small and large eligible-group lists, with ineligible groups
+  // between eligible groups that must not contribute weight.
+  for (const int num_blocks : {1, 10}) {
+    std::vector<int> group_sizes;
+    for (int block = 0; block < num_blocks; ++block) {
+      group_sizes.insert(group_sizes.end(), {5, 3, 10, 1, 20});
+    }
+    std::vector<int> group_ids;
+    for (size_t group = 0; group < group_sizes.size(); ++group) {
+      group_ids.insert(group_ids.end(), group_sizes[group], group);
+    }
+    TwoGroupSampler sampler(
+        6, group_ids, /*structured_prob=*/1.0, /*num_first_group_samples=*/5);
+    constexpr int kNumDraws = 7000;
+    for (int repeat = 0; repeat < 2; ++repeat) {
+      SetPRNGSeed(0);
+      sampler.Initialize(group_ids.size());
+      std::vector<int> counts(group_sizes.size(), 0);
+      std::vector<size_t> samples;
+      for (int i = 0; i < kNumDraws; ++i) {
+        sampler.Sample(&samples);
+        ++counts[group_ids[samples.front()]];
+      }
+      std::vector<int> counts_per_weight(5, 0);
+      for (size_t group = 0; group < group_sizes.size(); ++group) {
+        if (group_sizes[group] < 5) {
+          EXPECT_EQ(counts[group], 0);
+        } else {
+          EXPECT_GT(counts[group], 0);
+          counts_per_weight[group % 5] += counts[group];
+        }
+      }
+      for (const int group : {0, 2, 4}) {
+        EXPECT_NEAR(static_cast<double>(counts_per_weight[group]) / kNumDraws,
+                    group_sizes[group] / 35.0,
+                    0.03);
+      }
+    }
+  }
+}
+
 TEST(TwoGroupSampler, UniformFallback) {
   SetPRNGSeed(0);
   // No groups: uniform sampling.

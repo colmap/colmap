@@ -64,9 +64,9 @@ class TwoGroupSampler : public Sampler {
   std::vector<size_t> sample_idxs_;
   std::vector<std::vector<size_t>> group_members_;
   // Groups with enough members for the first part of a structured sample and
-  // their total number of members.
+  // their cumulative member counts for size-weighted sampling.
   std::vector<size_t> eligible_first_groups_;
-  size_t eligible_first_total_size_ = 0;
+  std::vector<size_t> eligible_first_cumulative_sizes_;
   // Groups with enough members for the second part of a structured sample,
   // plus for each group its position in that list (kInvalidGroupPos if
   // ineligible).

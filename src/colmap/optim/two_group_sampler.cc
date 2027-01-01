@@ -6,6 +6,7 @@
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/logging.h"
 
+#include <algorithm>
 #include <numeric>
 
 namespace colmap {
@@ -32,7 +33,7 @@ void TwoGroupSampler::Initialize(const size_t total_num_samples) {
 
   group_members_.clear();
   eligible_first_groups_.clear();
-  eligible_first_total_size_ = 0;
+  eligible_first_cumulative_sizes_.clear();
   eligible_second_groups_.clear();
   second_group_pos_.clear();
   if (!group_ids_.empty()) {
@@ -47,11 +48,13 @@ void TwoGroupSampler::Initialize(const size_t total_num_samples) {
       group_members_[it->second].push_back(i);
     }
     second_group_pos_.assign(group_members_.size(), kInvalidGroupPos);
+    size_t first_total_size = 0;
     for (size_t g = 0; g < group_members_.size(); ++g) {
       const size_t group_size = group_members_[g].size();
       if (group_size >= num_first_group_samples_) {
         eligible_first_groups_.push_back(g);
-        eligible_first_total_size_ += group_size;
+        first_total_size += group_size;
+        eligible_first_cumulative_sizes_.push_back(first_total_size);
       }
       if (group_size >= num_second_group_samples_) {
         second_group_pos_[g] = eligible_second_groups_.size();
@@ -73,16 +76,22 @@ void TwoGroupSampler::Sample(std::vector<size_t>* sampled_idxs) {
   // group plus the rest from a uniformly chosen different group.
   if (group_members_.size() >= 2 && !eligible_first_groups_.empty() &&
       RandomUniformReal(0.0, 1.0) < structured_prob_) {
-    size_t first_group = eligible_first_groups_.back();
-    size_t ballot =
-        RandomUniformInteger<size_t>(0, eligible_first_total_size_ - 1);
-    for (const size_t g : eligible_first_groups_) {
-      if (ballot < group_members_[g].size()) {
-        first_group = g;
-        break;
-      }
-      ballot -= group_members_[g].size();
-    }
+    const size_t ballot = RandomUniformInteger<size_t>(
+        0, eligible_first_cumulative_sizes_.back() - 1);
+    // Avoid binary-search overhead for a small number of eligible groups.
+    const auto first_group_it =
+        eligible_first_cumulative_sizes_.size() <= 16
+            ? std::find_if(eligible_first_cumulative_sizes_.begin(),
+                           eligible_first_cumulative_sizes_.end(),
+                           [ballot](size_t cumulative_size) {
+                             return ballot < cumulative_size;
+                           })
+            : std::upper_bound(eligible_first_cumulative_sizes_.begin(),
+                               eligible_first_cumulative_sizes_.end(),
+                               ballot);
+    const size_t first_group_idx =
+        first_group_it - eligible_first_cumulative_sizes_.begin();
+    const size_t first_group = eligible_first_groups_[first_group_idx];
 
     // Uniform second group among the precomputed eligible ones, skipping the
     // first group.
