@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/estimators/bundle_adjustment_cunls_solver.h"
+#include "colmap/sensor/models/projection_kernels.h"
 
 #include <algorithm>
 #include <array>
@@ -37,9 +38,6 @@ constexpr int kThreads = 128;
 // cap below sqrt(FLT_MAX) so J^T J cannot overflow to Inf.
 constexpr float kMinDepth = 1e-6f;
 constexpr float kMaxGrad = 1e15f;
-
-constexpr float kInvPi = 0.31830988618379067154f;
-constexpr float kInvTwoPi = 0.15915494309189533577f;
 
 constexpr bool IsExtendedModel(const CameraModel model) {
   return model == CameraModel::kFullOpenCV ||
@@ -226,56 +224,42 @@ class MaskedCameraStates final
   const float* upper_;
 };
 
-// Perspective chain rule from (u, v) = (x / z, y / z) to camera-frame point.
-__device__ __forceinline__ void PerspectiveGrad(const float u,
-                                                const float v,
-                                                const float inv_z,
-                                                const float dpx_du,
-                                                const float dpx_dv,
-                                                const float dpy_du,
-                                                const float dpy_dv,
-                                                float g[2][3]) {
-  g[0][0] = dpx_du * inv_z;
-  g[0][1] = dpx_dv * inv_z;
-  g[0][2] = -(dpx_du * u + dpx_dv * v) * inv_z;
-  g[1][0] = dpy_du * inv_z;
-  g[1][1] = dpy_dv * inv_z;
-  g[1][2] = -(dpy_du * u + dpy_dv * v) * inv_z;
+template <CameraModel M>
+__device__ __forceinline__ constexpr int CameraModelNumParams() {
+  if constexpr (M == CameraModel::kEquirectangular) {
+    return 2;
+  } else if constexpr (M == CameraModel::kSimplePinhole ||
+                       M == CameraModel::kSimpleFisheye) {
+    return 3;
+  } else if constexpr (M == CameraModel::kPinhole ||
+                       M == CameraModel::kSimpleRadial ||
+                       M == CameraModel::kSimpleRadialFisheye ||
+                       M == CameraModel::kSimpleDivision ||
+                       M == CameraModel::kFisheye) {
+    return 4;
+  } else if constexpr (M == CameraModel::kRadial ||
+                       M == CameraModel::kRadialFisheye ||
+                       M == CameraModel::kDivision || M == CameraModel::kFOV ||
+                       M == CameraModel::kSkewedPinhole) {
+    return 5;
+  } else if constexpr (M == CameraModel::kEUCM) {
+    return 6;
+  } else if constexpr (M == CameraModel::kOpenCV ||
+                       M == CameraModel::kOpenCVFisheye) {
+    return 8;
+  } else if constexpr (M == CameraModel::kFullOpenCV ||
+                       M == CameraModel::kThinPrismFisheye) {
+    return 12;
+  } else if constexpr (M == CameraModel::kRadTanThinPrismFisheye) {
+    return 16;
+  }
+  return 0;
 }
 
-// Equidistant fisheye mapping (a, b) = (x/z, y/z) -> (uu, vv) = atan(r)/r*(a,b)
-// with 2x2 row-major Jacobian J_fish = d(uu, vv) / d(a, b).
-__device__ __forceinline__ void FisheyeFromNormalWithJac(const float a,
-                                                         const float b,
-                                                         float* uu,
-                                                         float* vv,
-                                                         float j_fish[4],
-                                                         const bool need_jac) {
-  const float r2 = a * a + b * b;
-  float s, g;
-  if (r2 < 1e-3f) {
-    const float r4 = r2 * r2;
-    s = 1.0f - r2 / 3.0f + r4 / 5.0f;
-    g = -2.0f / 3.0f + (4.0f / 5.0f) * r2 - (6.0f / 7.0f) * r4;
-  } else {
-    const float r = sqrtf(r2);
-    const float theta = atanf(r);
-    s = theta / r;
-    g = (r / (1.0f + r2) - theta) / (r2 * r);
-  }
-  *uu = s * a;
-  *vv = s * b;
-  if (need_jac) {
-    j_fish[0] = s + a * a * g;
-    j_fish[1] = a * b * g;
-    j_fish[2] = j_fish[1];
-    j_fish[3] = s + b * b * g;
-  }
-}
-
-// Projects camera-frame point `cam` and evaluates pixel residual + analytic
-// Jacobians w.r.t. camera point (`g_cam[2][3]`) and camera params
-// (`j_cam[2][kMaxCameraParams]`). Returns false if the projection is invalid.
+// Projects camera-frame point `cam` using the shared host/device scalar kernels
+// in colmap/sensor/models/projection_kernels.h and computes pixel residual +
+// analytic Jacobians w.r.t. camera point (`g_cam[2][3]`) and camera parameters
+// (`j_cam[2][kMaxCameraParams]`).
 template <CameraModel M>
 __device__ __forceinline__ bool ProjectWithJac(const float* p,
                                                const float cam[3],
@@ -286,577 +270,254 @@ __device__ __forceinline__ bool ProjectWithJac(const float* p,
                                                float g_cam[2][3],
                                                float j_cam[2][kMaxCameraParams],
                                                const bool need_jac) {
+  constexpr int kNumParams = CameraModelNumParams<M>();
+  float j_params_flat[2 * kNumParams];
+  float j_uvw_flat[6];
+  float* j_params_ptr = need_jac ? j_params_flat : nullptr;
+  float* j_uvw_ptr = need_jac ? j_uvw_flat : nullptr;
+  float px = 0.0f;
+  float py = 0.0f;
+  bool ok = false;
+
+  if constexpr (M == CameraModel::kSimplePinhole) {
+    ok = camera_kernels::SimplePinholeImgFromCamWithJac<float>(p,
+                                                               cam[0],
+                                                               cam[1],
+                                                               cam[2],
+                                                               &px,
+                                                               &py,
+                                                               j_params_ptr,
+                                                               j_uvw_ptr,
+                                                               true,
+                                                               kMinDepth);
+  } else if constexpr (M == CameraModel::kPinhole) {
+    ok = camera_kernels::PinholeImgFromCamWithJac<float>(p,
+                                                         cam[0],
+                                                         cam[1],
+                                                         cam[2],
+                                                         &px,
+                                                         &py,
+                                                         j_params_ptr,
+                                                         j_uvw_ptr,
+                                                         true,
+                                                         kMinDepth);
+  } else if constexpr (M == CameraModel::kSimpleRadial) {
+    ok = camera_kernels::SimpleRadialImgFromCamWithJac<float>(p,
+                                                              cam[0],
+                                                              cam[1],
+                                                              cam[2],
+                                                              &px,
+                                                              &py,
+                                                              j_params_ptr,
+                                                              j_uvw_ptr,
+                                                              true,
+                                                              kMinDepth);
+  } else if constexpr (M == CameraModel::kRadial) {
+    ok = camera_kernels::RadialImgFromCamWithJac<float>(p,
+                                                        cam[0],
+                                                        cam[1],
+                                                        cam[2],
+                                                        &px,
+                                                        &py,
+                                                        j_params_ptr,
+                                                        j_uvw_ptr,
+                                                        true,
+                                                        kMinDepth);
+  } else if constexpr (M == CameraModel::kOpenCV) {
+    ok = camera_kernels::OpenCVImgFromCamWithJac<float>(p,
+                                                        cam[0],
+                                                        cam[1],
+                                                        cam[2],
+                                                        &px,
+                                                        &py,
+                                                        j_params_ptr,
+                                                        j_uvw_ptr,
+                                                        true,
+                                                        kMinDepth);
+  } else if constexpr (M == CameraModel::kFullOpenCV) {
+    ok = camera_kernels::FullOpenCVImgFromCamWithJac<float>(p,
+                                                            cam[0],
+                                                            cam[1],
+                                                            cam[2],
+                                                            &px,
+                                                            &py,
+                                                            j_params_ptr,
+                                                            j_uvw_ptr,
+                                                            true,
+                                                            kMinDepth);
+  } else if constexpr (M == CameraModel::kFOV) {
+    ok = camera_kernels::FOVImgFromCamWithJac<float>(p,
+                                                     cam[0],
+                                                     cam[1],
+                                                     cam[2],
+                                                     &px,
+                                                     &py,
+                                                     j_params_ptr,
+                                                     j_uvw_ptr,
+                                                     true,
+                                                     kMinDepth);
+  } else if constexpr (M == CameraModel::kSimpleRadialFisheye) {
+    ok = camera_kernels::SimpleRadialFisheyeImgFromCamWithJac<float>(
+        p,
+        cam[0],
+        cam[1],
+        cam[2],
+        &px,
+        &py,
+        j_params_ptr,
+        j_uvw_ptr,
+        true,
+        kMinDepth);
+  } else if constexpr (M == CameraModel::kRadialFisheye) {
+    ok = camera_kernels::RadialFisheyeImgFromCamWithJac<float>(p,
+                                                               cam[0],
+                                                               cam[1],
+                                                               cam[2],
+                                                               &px,
+                                                               &py,
+                                                               j_params_ptr,
+                                                               j_uvw_ptr,
+                                                               true,
+                                                               kMinDepth);
+  } else if constexpr (M == CameraModel::kOpenCVFisheye) {
+    ok = camera_kernels::OpenCVFisheyeImgFromCamWithJac<float>(p,
+                                                               cam[0],
+                                                               cam[1],
+                                                               cam[2],
+                                                               &px,
+                                                               &py,
+                                                               j_params_ptr,
+                                                               j_uvw_ptr,
+                                                               true,
+                                                               kMinDepth);
+  } else if constexpr (M == CameraModel::kThinPrismFisheye) {
+    ok = camera_kernels::ThinPrismFisheyeImgFromCamWithJac<float>(p,
+                                                                  cam[0],
+                                                                  cam[1],
+                                                                  cam[2],
+                                                                  &px,
+                                                                  &py,
+                                                                  j_params_ptr,
+                                                                  j_uvw_ptr,
+                                                                  true,
+                                                                  kMinDepth);
+  } else if constexpr (M == CameraModel::kRadTanThinPrismFisheye) {
+    ok = camera_kernels::RadTanThinPrismFisheyeImgFromCamWithJac<float>(
+        p,
+        cam[0],
+        cam[1],
+        cam[2],
+        &px,
+        &py,
+        j_params_ptr,
+        j_uvw_ptr,
+        true,
+        kMinDepth);
+  } else if constexpr (M == CameraModel::kSimpleFisheye) {
+    ok = camera_kernels::SimpleFisheyeImgFromCamWithJac<float>(p,
+                                                               cam[0],
+                                                               cam[1],
+                                                               cam[2],
+                                                               &px,
+                                                               &py,
+                                                               j_params_ptr,
+                                                               j_uvw_ptr,
+                                                               true,
+                                                               kMinDepth);
+  } else if constexpr (M == CameraModel::kFisheye) {
+    ok = camera_kernels::FisheyeImgFromCamWithJac<float>(p,
+                                                         cam[0],
+                                                         cam[1],
+                                                         cam[2],
+                                                         &px,
+                                                         &py,
+                                                         j_params_ptr,
+                                                         j_uvw_ptr,
+                                                         true,
+                                                         kMinDepth);
+  } else if constexpr (M == CameraModel::kSimpleDivision) {
+    ok = camera_kernels::SimpleDivisionImgFromCamWithJac<float>(p,
+                                                                cam[0],
+                                                                cam[1],
+                                                                cam[2],
+                                                                &px,
+                                                                &py,
+                                                                j_params_ptr,
+                                                                j_uvw_ptr,
+                                                                true,
+                                                                kMinDepth);
+  } else if constexpr (M == CameraModel::kDivision) {
+    ok = camera_kernels::DivisionImgFromCamWithJac<float>(p,
+                                                          cam[0],
+                                                          cam[1],
+                                                          cam[2],
+                                                          &px,
+                                                          &py,
+                                                          j_params_ptr,
+                                                          j_uvw_ptr,
+                                                          true,
+                                                          kMinDepth);
+  } else if constexpr (M == CameraModel::kEUCM) {
+    ok = camera_kernels::EUCMImgFromCamWithJac<float>(p,
+                                                      cam[0],
+                                                      cam[1],
+                                                      cam[2],
+                                                      &px,
+                                                      &py,
+                                                      j_params_ptr,
+                                                      j_uvw_ptr,
+                                                      true,
+                                                      kMinDepth);
+  } else if constexpr (M == CameraModel::kEquirectangular) {
+    ok = camera_kernels::EquirectangularImgFromCamWithJac<float>(p,
+                                                                 cam[0],
+                                                                 cam[1],
+                                                                 cam[2],
+                                                                 &px,
+                                                                 &py,
+                                                                 j_params_ptr,
+                                                                 j_uvw_ptr,
+                                                                 true,
+                                                                 kMinDepth);
+  } else if constexpr (M == CameraModel::kSkewedPinhole) {
+    ok = camera_kernels::SkewedPinholeImgFromCamWithJac<float>(p,
+                                                               cam[0],
+                                                               cam[1],
+                                                               cam[2],
+                                                               &px,
+                                                               &py,
+                                                               j_params_ptr,
+                                                               j_uvw_ptr,
+                                                               true,
+                                                               kMinDepth);
+  }
+
+  if (!ok) {
+    return false;
+  }
+
+  float dx = px - ox;
+  if constexpr (M == CameraModel::kEquirectangular) {
+    const float w = p[0];
+    dx -= w * floorf(dx / w + 0.5f);
+  }
+  *rx = dx;
+  *ry = py - oy;
+
   if (need_jac) {
     for (int row = 0; row < 2; ++row) {
-      for (int c = 0; c < kMaxCameraParams; ++c) {
+      for (int d = 0; d < 3; ++d) {
+        g_cam[row][d] = j_uvw_flat[row * 3 + d];
+      }
+      for (int c = 0; c < kNumParams; ++c) {
+        j_cam[row][c] = j_params_flat[row * kNumParams + c];
+      }
+      for (int c = kNumParams; c < kMaxCameraParams; ++c) {
         j_cam[row][c] = 0.0f;
       }
     }
   }
-
-  if constexpr (M == CameraModel::kEquirectangular) {
-    const float cx = cam[0], cy = cam[1], cz = cam[2];
-    const float h2 = cx * cx + cz * cz;
-    const float r2 = h2 + cy * cy;
-    const float h = sqrtf(h2);
-    if (!(h >= kMinDepth) || !(r2 >= kMinDepth * kMinDepth)) {
-      return false;
-    }
-    const float w = p[0], height = p[1];
-    const float theta = atan2f(cx, cz);
-    const float phi = atan2f(-cy, h);
-    const float px = (theta * kInvTwoPi + 0.5f) * w;
-    const float py = (0.5f - phi * kInvPi) * height;
-    float dx = px - ox;
-    dx -= w * floorf(dx / w + 0.5f);
-    *rx = dx;
-    *ry = py - oy;
-    if (need_jac) {
-      const float sx = w * kInvTwoPi;
-      const float sy = height * kInvPi;
-      const float inv_h2 = 1.0f / h2;
-      const float inv_r2 = 1.0f / r2;
-      const float inv_hr2 = inv_r2 / h;
-      g_cam[0][0] = sx * cz * inv_h2;
-      g_cam[0][1] = 0.0f;
-      g_cam[0][2] = -sx * cx * inv_h2;
-      g_cam[1][0] = -sy * cx * cy * inv_hr2;
-      g_cam[1][1] = sy * h * inv_r2;
-      g_cam[1][2] = -sy * cz * cy * inv_hr2;
-    }
-    return true;
-  } else if constexpr (M == CameraModel::kSimpleDivision ||
-                       M == CameraModel::kDivision) {
-    constexpr bool kTwoF = (M == CameraModel::kDivision);
-    const float fx = p[0];
-    const float fy = kTwoF ? p[1] : p[0];
-    const float cx_p = kTwoF ? p[2] : p[1];
-    const float cy_p = kTwoF ? p[3] : p[2];
-    const float k = kTwoF ? p[4] : p[3];
-    const float u = cam[0], v = cam[1], w = cam[2];
-    const float rho2 = u * u + v * v;
-    const float disc_sq = w * w - 4.0f * rho2 * k;
-    if (!(disc_sq >= 0.0f)) {
-      return false;
-    }
-    const float disc = sqrtf(disc_sq);
-    const float denom = w + disc;
-    if (!(denom >= kMinDepth) || !(disc >= kMinDepth)) {
-      return false;
-    }
-    const float r = 2.0f / denom;
-    const float ru = r * u;
-    const float rv = r * v;
-    *rx = fx * ru + (cx_p - ox);
-    *ry = fy * rv + (cy_p - oy);
-    if (need_jac) {
-      const float inv_disc = 1.0f / disc;
-      const float r2 = r * r;
-      const float dr_du = 2.0f * r2 * k * u * inv_disc;
-      const float dr_dv = 2.0f * r2 * k * v * inv_disc;
-      const float dr_dw = -0.5f * r2 * (1.0f + w * inv_disc);
-      const float dr_dk = r2 * rho2 * inv_disc;
-      g_cam[0][0] = fx * (r + u * dr_du);
-      g_cam[0][1] = fx * u * dr_dv;
-      g_cam[0][2] = fx * u * dr_dw;
-      g_cam[1][0] = fy * v * dr_du;
-      g_cam[1][1] = fy * (r + v * dr_dv);
-      g_cam[1][2] = fy * v * dr_dw;
-      if constexpr (kTwoF) {
-        j_cam[0][0] = ru;
-        j_cam[1][1] = rv;
-        j_cam[0][2] = 1.0f;
-        j_cam[1][3] = 1.0f;
-        j_cam[0][4] = fx * u * dr_dk;
-        j_cam[1][4] = fy * v * dr_dk;
-      } else {
-        j_cam[0][0] = ru;
-        j_cam[1][0] = rv;
-        j_cam[0][1] = 1.0f;
-        j_cam[1][2] = 1.0f;
-        j_cam[0][3] = fx * u * dr_dk;
-        j_cam[1][3] = fy * v * dr_dk;
-      }
-    }
-    return true;
-  } else if constexpr (M == CameraModel::kEUCM) {
-    const float u = cam[0], v = cam[1], w = cam[2];
-    if (!(w >= kMinDepth)) {
-      return false;
-    }
-    const float fx = p[0], fy = p[1], cx_p = p[2], cy_p = p[3];
-    const float alpha = p[4], beta = p[5];
-    const float u2_v2 = u * u + v * v;
-    const float rho2 = beta * u2_v2 + w * w;
-    if (!(rho2 >= kMinDepth * kMinDepth)) {
-      return false;
-    }
-    const float rho = sqrtf(rho2);
-    const float den = alpha * rho + (1.0f - alpha) * w;
-    if (!(den >= kMinDepth)) {
-      return false;
-    }
-    const float inv_den = 1.0f / den;
-    const float xd = u * inv_den;
-    const float yd = v * inv_den;
-    *rx = fx * xd + (cx_p - ox);
-    *ry = fy * yd + (cy_p - oy);
-    if (need_jac) {
-      const float inv_rho = 1.0f / rho;
-      const float dden_du = alpha * beta * u * inv_rho;
-      const float dden_dv = alpha * beta * v * inv_rho;
-      const float dden_dw = alpha * w * inv_rho + (1.0f - alpha);
-      const float inv_den2 = inv_den * inv_den;
-      g_cam[0][0] = fx * (inv_den - u * inv_den2 * dden_du);
-      g_cam[0][1] = -fx * u * inv_den2 * dden_dv;
-      g_cam[0][2] = -fx * u * inv_den2 * dden_dw;
-      g_cam[1][0] = -fy * v * inv_den2 * dden_du;
-      g_cam[1][1] = fy * (inv_den - v * inv_den2 * dden_dv);
-      g_cam[1][2] = -fy * v * inv_den2 * dden_dw;
-      const float dden_dalpha = rho - w;
-      const float dden_dbeta = 0.5f * alpha * u2_v2 * inv_rho;
-      j_cam[0][0] = xd;
-      j_cam[1][1] = yd;
-      j_cam[0][2] = 1.0f;
-      j_cam[1][3] = 1.0f;
-      j_cam[0][4] = -fx * u * inv_den2 * dden_dalpha;
-      j_cam[1][4] = -fy * v * inv_den2 * dden_dalpha;
-      j_cam[0][5] = -fx * u * inv_den2 * dden_dbeta;
-      j_cam[1][5] = -fy * v * inv_den2 * dden_dbeta;
-    }
-    return true;
-  } else {
-    // All remaining models share positive-depth perspective normalization.
-    const float depth = cam[2];
-    if (!(depth >= kMinDepth)) {
-      return false;
-    }
-    const float inv_z = 1.0f / depth;
-    const float u = cam[0] * inv_z;
-    const float v = cam[1] * inv_z;
-
-    if constexpr (M == CameraModel::kSimplePinhole) {
-      const float f = p[0];
-      *rx = f * u + (p[1] - ox);
-      *ry = f * v + (p[2] - oy);
-      if (need_jac) {
-        PerspectiveGrad(u, v, inv_z, f, 0.0f, 0.0f, f, g_cam);
-        j_cam[0][0] = u;
-        j_cam[1][0] = v;
-        j_cam[0][1] = 1.0f;
-        j_cam[1][2] = 1.0f;
-      }
-    } else if constexpr (M == CameraModel::kPinhole ||
-                         M == CameraModel::kSkewedPinhole) {
-      constexpr bool kSkew = (M == CameraModel::kSkewedPinhole);
-      const float fx = p[0], fy = p[1];
-      const float s = kSkew ? p[4] : 0.0f;
-      *rx = fx * u + s * v + (p[2] - ox);
-      *ry = fy * v + (p[3] - oy);
-      if (need_jac) {
-        PerspectiveGrad(u, v, inv_z, fx, s, 0.0f, fy, g_cam);
-        j_cam[0][0] = u;
-        j_cam[1][1] = v;
-        j_cam[0][2] = 1.0f;
-        j_cam[1][3] = 1.0f;
-        if constexpr (kSkew) {
-          j_cam[0][4] = v;
-        }
-      }
-    } else if constexpr (M == CameraModel::kSimpleRadial ||
-                         M == CameraModel::kRadial) {
-      constexpr bool kHasK2 = (M == CameraModel::kRadial);
-      const float f = p[0], k1 = p[3], k2 = kHasK2 ? p[4] : 0.0f;
-      const float r2 = u * u + v * v;
-      const float r4 = r2 * r2;
-      const float radial = 1.0f + k1 * r2 + (kHasK2 ? k2 * r4 : 0.0f);
-      const float xd = u * radial;
-      const float yd = v * radial;
-      *rx = f * xd + (p[1] - ox);
-      *ry = f * yd + (p[2] - oy);
-      if (need_jac) {
-        const float dr = 2.0f * (k1 + (kHasK2 ? 2.0f * k2 * r2 : 0.0f));
-        const float dpx_du = f * (radial + u * u * dr);
-        const float dpx_dv = f * (u * v * dr);
-        const float dpy_du = dpx_dv;
-        const float dpy_dv = f * (radial + v * v * dr);
-        PerspectiveGrad(u, v, inv_z, dpx_du, dpx_dv, dpy_du, dpy_dv, g_cam);
-        j_cam[0][0] = xd;
-        j_cam[1][0] = yd;
-        j_cam[0][1] = 1.0f;
-        j_cam[1][2] = 1.0f;
-        j_cam[0][3] = f * u * r2;
-        j_cam[1][3] = f * v * r2;
-        if constexpr (kHasK2) {
-          j_cam[0][4] = f * u * r4;
-          j_cam[1][4] = f * v * r4;
-        }
-      }
-    } else if constexpr (M == CameraModel::kOpenCV) {
-      const float fx = p[0], fy = p[1], cx_p = p[2], cy_p = p[3];
-      const float k1 = p[4], k2 = p[5], p1 = p[6], p2 = p[7];
-      const float u2 = u * u, v2 = v * v, uv = u * v;
-      const float r2 = u2 + v2;
-      const float r4 = r2 * r2;
-      const float radial = 1.0f + k1 * r2 + k2 * r4;
-      const float xd = u * radial + 2.0f * p1 * uv + p2 * (r2 + 2.0f * u2);
-      const float yd = v * radial + 2.0f * p2 * uv + p1 * (r2 + 2.0f * v2);
-      *rx = fx * xd + (cx_p - ox);
-      *ry = fy * yd + (cy_p - oy);
-      if (need_jac) {
-        const float dr = 2.0f * (k1 + 2.0f * k2 * r2);
-        const float dxd_du = radial + u2 * dr + 2.0f * p1 * v + 6.0f * p2 * u;
-        const float dxd_dv = uv * dr + 2.0f * p1 * u + 2.0f * p2 * v;
-        const float dyd_dv = radial + v2 * dr + 6.0f * p1 * v + 2.0f * p2 * u;
-        PerspectiveGrad(u,
-                        v,
-                        inv_z,
-                        fx * dxd_du,
-                        fx * dxd_dv,
-                        fy * dxd_dv,
-                        fy * dyd_dv,
-                        g_cam);
-        j_cam[0][0] = xd;
-        j_cam[1][1] = yd;
-        j_cam[0][2] = 1.0f;
-        j_cam[1][3] = 1.0f;
-        j_cam[0][4] = fx * u * r2;
-        j_cam[1][4] = fy * v * r2;
-        j_cam[0][5] = fx * u * r4;
-        j_cam[1][5] = fy * v * r4;
-        j_cam[0][6] = fx * 2.0f * uv;
-        j_cam[1][6] = fy * (r2 + 2.0f * v2);
-        j_cam[0][7] = fx * (r2 + 2.0f * u2);
-        j_cam[1][7] = fy * 2.0f * uv;
-      }
-    } else if constexpr (M == CameraModel::kFullOpenCV) {
-      const float fx = p[0], fy = p[1], cx_p = p[2], cy_p = p[3];
-      const float k1 = p[4], k2 = p[5], p1 = p[6], p2 = p[7];
-      const float k3 = p[8], k4 = p[9], k5 = p[10], k6 = p[11];
-      const float u2 = u * u, v2 = v * v, uv = u * v;
-      const float r2 = u2 + v2;
-      const float r4 = r2 * r2;
-      const float r6 = r4 * r2;
-      const float num = 1.0f + k1 * r2 + k2 * r4 + k3 * r6;
-      const float den = 1.0f + k4 * r2 + k5 * r4 + k6 * r6;
-      if (!(fabsf(den) >= kMinDepth)) {
-        return false;
-      }
-      const float inv_den = 1.0f / den;
-      const float radial = num * inv_den;
-      const float xd = u * radial + 2.0f * p1 * uv + p2 * (r2 + 2.0f * u2);
-      const float yd = v * radial + 2.0f * p2 * uv + p1 * (r2 + 2.0f * v2);
-      *rx = fx * xd + (cx_p - ox);
-      *ry = fy * yd + (cy_p - oy);
-      if (need_jac) {
-        const float dnum_dr2 = k1 + 2.0f * k2 * r2 + 3.0f * k3 * r4;
-        const float dden_dr2 = k4 + 2.0f * k5 * r2 + 3.0f * k6 * r4;
-        const float dr = 2.0f * (dnum_dr2 - radial * dden_dr2) * inv_den;
-        const float dxd_du = radial + u2 * dr + 2.0f * p1 * v + 6.0f * p2 * u;
-        const float dxd_dv = uv * dr + 2.0f * p1 * u + 2.0f * p2 * v;
-        const float dyd_dv = radial + v2 * dr + 6.0f * p1 * v + 2.0f * p2 * u;
-        PerspectiveGrad(u,
-                        v,
-                        inv_z,
-                        fx * dxd_du,
-                        fx * dxd_dv,
-                        fy * dxd_dv,
-                        fy * dyd_dv,
-                        g_cam);
-        j_cam[0][0] = xd;
-        j_cam[1][1] = yd;
-        j_cam[0][2] = 1.0f;
-        j_cam[1][3] = 1.0f;
-        const float fx_u_inv = fx * u * inv_den;
-        const float fy_v_inv = fy * v * inv_den;
-        j_cam[0][4] = fx_u_inv * r2;
-        j_cam[1][4] = fy_v_inv * r2;
-        j_cam[0][5] = fx_u_inv * r4;
-        j_cam[1][5] = fy_v_inv * r4;
-        j_cam[0][6] = fx * 2.0f * uv;
-        j_cam[1][6] = fy * (r2 + 2.0f * v2);
-        j_cam[0][7] = fx * (r2 + 2.0f * u2);
-        j_cam[1][7] = fy * 2.0f * uv;
-        j_cam[0][8] = fx_u_inv * r6;
-        j_cam[1][8] = fy_v_inv * r6;
-        j_cam[0][9] = -fx_u_inv * radial * r2;
-        j_cam[1][9] = -fy_v_inv * radial * r2;
-        j_cam[0][10] = -fx_u_inv * radial * r4;
-        j_cam[1][10] = -fy_v_inv * radial * r4;
-        j_cam[0][11] = -fx_u_inv * radial * r6;
-        j_cam[1][11] = -fy_v_inv * radial * r6;
-      }
-    } else if constexpr (M == CameraModel::kOpenCVFisheye) {
-      float uu, vv, j_fish[4];
-      FisheyeFromNormalWithJac(u, v, &uu, &vv, j_fish, need_jac);
-      const float fx = p[0], fy = p[1], cx_p = p[2], cy_p = p[3];
-      const float k1 = p[4], k2 = p[5], k3 = p[6], k4 = p[7];
-      const float th2 = uu * uu + vv * vv;
-      const float th4 = th2 * th2;
-      const float th6 = th4 * th2;
-      const float th8 = th4 * th4;
-      const float radial = 1.0f + k1 * th2 + k2 * th4 + k3 * th6 + k4 * th8;
-      const float xd = uu * radial;
-      const float yd = vv * radial;
-      *rx = fx * xd + (cx_p - ox);
-      *ry = fy * yd + (cy_p - oy);
-      if (need_jac) {
-        const float dr =
-            2.0f * (k1 + 2.0f * k2 * th2 + 3.0f * k3 * th4 + 4.0f * k4 * th6);
-        const float dpx_duu = fx * (radial + uu * uu * dr);
-        const float dpx_dvv = fx * (uu * vv * dr);
-        const float dpy_duu = fy * (uu * vv * dr);
-        const float dpy_dvv = fy * (radial + vv * vv * dr);
-        const float dpx_du = dpx_duu * j_fish[0] + dpx_dvv * j_fish[2];
-        const float dpx_dv = dpx_duu * j_fish[1] + dpx_dvv * j_fish[3];
-        const float dpy_du = dpy_duu * j_fish[0] + dpy_dvv * j_fish[2];
-        const float dpy_dv = dpy_duu * j_fish[1] + dpy_dvv * j_fish[3];
-        PerspectiveGrad(u, v, inv_z, dpx_du, dpx_dv, dpy_du, dpy_dv, g_cam);
-        j_cam[0][0] = xd;
-        j_cam[1][1] = yd;
-        j_cam[0][2] = 1.0f;
-        j_cam[1][3] = 1.0f;
-        j_cam[0][4] = fx * uu * th2;
-        j_cam[1][4] = fy * vv * th2;
-        j_cam[0][5] = fx * uu * th4;
-        j_cam[1][5] = fy * vv * th4;
-        j_cam[0][6] = fx * uu * th6;
-        j_cam[1][6] = fy * vv * th6;
-        j_cam[0][7] = fx * uu * th8;
-        j_cam[1][7] = fy * vv * th8;
-      }
-    } else if constexpr (M == CameraModel::kThinPrismFisheye) {
-      float uu, vv, j_fish[4];
-      FisheyeFromNormalWithJac(u, v, &uu, &vv, j_fish, need_jac);
-      const float fx = p[0], fy = p[1], cx_p = p[2], cy_p = p[3];
-      const float k1 = p[4], k2 = p[5], p1 = p[6], p2 = p[7];
-      const float k3 = p[8], k4 = p[9], sx1 = p[10], sy1 = p[11];
-      const float u2 = uu * uu, v2 = vv * vv, uv = uu * vv;
-      const float r2 = u2 + v2;
-      const float r4 = r2 * r2;
-      const float r6 = r4 * r2;
-      const float r8 = r4 * r4;
-      const float radial = 1.0f + k1 * r2 + k2 * r4 + k3 * r6 + k4 * r8;
-      const float xd =
-          uu * radial + 2.0f * p1 * uv + p2 * (r2 + 2.0f * u2) + sx1 * r2;
-      const float yd =
-          vv * radial + 2.0f * p2 * uv + p1 * (r2 + 2.0f * v2) + sy1 * r2;
-      *rx = fx * xd + (cx_p - ox);
-      *ry = fy * yd + (cy_p - oy);
-      if (need_jac) {
-        const float dr =
-            2.0f * (k1 + 2.0f * k2 * r2 + 3.0f * k3 * r4 + 4.0f * k4 * r6);
-        const float dpx_duu = fx * (radial + u2 * dr + 2.0f * p1 * vv +
-                                    6.0f * p2 * uu + 2.0f * sx1 * uu);
-        const float dpx_dvv =
-            fx * (uv * dr + 2.0f * p1 * uu + 2.0f * p2 * vv + 2.0f * sx1 * vv);
-        const float dpy_duu =
-            fy * (uv * dr + 2.0f * p1 * uu + 2.0f * p2 * vv + 2.0f * sy1 * uu);
-        const float dpy_dvv = fy * (radial + v2 * dr + 6.0f * p1 * vv +
-                                    2.0f * p2 * uu + 2.0f * sy1 * vv);
-        const float dpx_du = dpx_duu * j_fish[0] + dpx_dvv * j_fish[2];
-        const float dpx_dv = dpx_duu * j_fish[1] + dpx_dvv * j_fish[3];
-        const float dpy_du = dpy_duu * j_fish[0] + dpy_dvv * j_fish[2];
-        const float dpy_dv = dpy_duu * j_fish[1] + dpy_dvv * j_fish[3];
-        PerspectiveGrad(u, v, inv_z, dpx_du, dpx_dv, dpy_du, dpy_dv, g_cam);
-        j_cam[0][0] = xd;
-        j_cam[1][1] = yd;
-        j_cam[0][2] = 1.0f;
-        j_cam[1][3] = 1.0f;
-        j_cam[0][4] = fx * uu * r2;
-        j_cam[1][4] = fy * vv * r2;
-        j_cam[0][5] = fx * uu * r4;
-        j_cam[1][5] = fy * vv * r4;
-        j_cam[0][6] = fx * 2.0f * uv;
-        j_cam[1][6] = fy * (r2 + 2.0f * v2);
-        j_cam[0][7] = fx * (r2 + 2.0f * u2);
-        j_cam[1][7] = fy * 2.0f * uv;
-        j_cam[0][8] = fx * uu * r6;
-        j_cam[1][8] = fy * vv * r6;
-        j_cam[0][9] = fx * uu * r8;
-        j_cam[1][9] = fy * vv * r8;
-        j_cam[0][10] = fx * r2;
-        j_cam[1][11] = fy * r2;
-      }
-    } else if constexpr (M == CameraModel::kRadTanThinPrismFisheye) {
-      float uu, vv, j_fish[4];
-      FisheyeFromNormalWithJac(u, v, &uu, &vv, j_fish, need_jac);
-      const float fx = p[0], fy = p[1], cx_p = p[2], cy_p = p[3];
-      const float p0 = p[10], p1 = p[11];
-      const float s0 = p[12], s1 = p[13], s2 = p[14], s3 = p[15];
-      const float th2 = uu * uu + vv * vv;
-      float th_radial = 1.0f;
-      float dth_radial_dth2 = 0.0f;
-      float th_pow = 1.0f;
-      for (int m = 0; m < 6; ++m) {
-        dth_radial_dth2 += static_cast<float>(m + 1) * p[4 + m] * th_pow;
-        th_pow *= th2;
-        th_radial += p[4 + m] * th_pow;
-      }
-      const float xr = th_radial * uu;
-      const float yr = th_radial * vv;
-      const float x2 = xr * xr, y2 = yr * yr, xy = xr * yr;
-      const float r2 = x2 + y2;
-      const float r4 = r2 * r2;
-      const float xd =
-          xr + 2.0f * p1 * xy + p0 * (r2 + 2.0f * x2) + s0 * r2 + s1 * r4;
-      const float yd =
-          yr + 2.0f * p0 * xy + p1 * (r2 + 2.0f * y2) + s2 * r2 + s3 * r4;
-      *rx = fx * xd + (cx_p - ox);
-      *ry = fy * yd + (cy_p - oy);
-      if (need_jac) {
-        const float dxd_dxr = 1.0f + 2.0f * p1 * yr + 6.0f * p0 * xr +
-                              2.0f * s0 * xr + 4.0f * s1 * r2 * xr;
-        const float dxd_dyr = 2.0f * p1 * xr + 2.0f * p0 * yr + 2.0f * s0 * yr +
-                              4.0f * s1 * r2 * yr;
-        const float dyd_dxr = 2.0f * p0 * yr + 2.0f * p1 * xr + 2.0f * s2 * xr +
-                              4.0f * s3 * r2 * xr;
-        const float dyd_dyr = 1.0f + 2.0f * p0 * xr + 6.0f * p1 * yr +
-                              2.0f * s2 * yr + 4.0f * s3 * r2 * yr;
-        const float dxr_duu = th_radial + 2.0f * uu * uu * dth_radial_dth2;
-        const float dxr_dvv = 2.0f * uu * vv * dth_radial_dth2;
-        const float dyr_dvv = th_radial + 2.0f * vv * vv * dth_radial_dth2;
-        const float dpx_duu = fx * (dxd_dxr * dxr_duu + dxd_dyr * dxr_dvv);
-        const float dpx_dvv = fx * (dxd_dxr * dxr_dvv + dxd_dyr * dyr_dvv);
-        const float dpy_duu = fy * (dyd_dxr * dxr_duu + dyd_dyr * dxr_dvv);
-        const float dpy_dvv = fy * (dyd_dxr * dxr_dvv + dyd_dyr * dyr_dvv);
-        const float dpx_du = dpx_duu * j_fish[0] + dpx_dvv * j_fish[2];
-        const float dpx_dv = dpx_duu * j_fish[1] + dpx_dvv * j_fish[3];
-        const float dpy_du = dpy_duu * j_fish[0] + dpy_dvv * j_fish[2];
-        const float dpy_dv = dpy_duu * j_fish[1] + dpy_dvv * j_fish[3];
-        PerspectiveGrad(u, v, inv_z, dpx_du, dpx_dv, dpy_du, dpy_dv, g_cam);
-        j_cam[0][0] = xd;
-        j_cam[1][1] = yd;
-        j_cam[0][2] = 1.0f;
-        j_cam[1][3] = 1.0f;
-        const float dpx_drad = fx * (dxd_dxr * uu + dxd_dyr * vv);
-        const float dpy_drad = fy * (dyd_dxr * uu + dyd_dyr * vv);
-        float p_th = th2;
-        for (int m = 0; m < 6; ++m) {
-          j_cam[0][4 + m] = dpx_drad * p_th;
-          j_cam[1][4 + m] = dpy_drad * p_th;
-          p_th *= th2;
-        }
-        j_cam[0][10] = fx * (r2 + 2.0f * x2);
-        j_cam[1][10] = fy * 2.0f * xy;
-        j_cam[0][11] = fx * 2.0f * xy;
-        j_cam[1][11] = fy * (r2 + 2.0f * y2);
-        j_cam[0][12] = fx * r2;
-        j_cam[0][13] = fx * r4;
-        j_cam[1][14] = fy * r2;
-        j_cam[1][15] = fy * r4;
-      }
-    } else if constexpr (M == CameraModel::kSimpleFisheye ||
-                         M == CameraModel::kFisheye ||
-                         M == CameraModel::kSimpleRadialFisheye ||
-                         M == CameraModel::kRadialFisheye) {
-      constexpr bool kTwoF = (M == CameraModel::kFisheye);
-      constexpr bool kHasK1 = (M == CameraModel::kSimpleRadialFisheye ||
-                               M == CameraModel::kRadialFisheye);
-      constexpr bool kHasK2 = (M == CameraModel::kRadialFisheye);
-      float uu, vv, j_fish[4];
-      FisheyeFromNormalWithJac(u, v, &uu, &vv, j_fish, need_jac);
-      const float fx = p[0];
-      const float fy = kTwoF ? p[1] : p[0];
-      const float cx_p = kTwoF ? p[2] : p[1];
-      const float cy_p = kTwoF ? p[3] : p[2];
-      const float k1 = kHasK1 ? p[3] : 0.0f;
-      const float k2 = kHasK2 ? p[4] : 0.0f;
-      const float th2 = uu * uu + vv * vv;
-      const float th4 = th2 * th2;
-      const float radial =
-          1.0f + (kHasK1 ? k1 * th2 : 0.0f) + (kHasK2 ? k2 * th4 : 0.0f);
-      const float xd = uu * radial;
-      const float yd = vv * radial;
-      *rx = fx * xd + (cx_p - ox);
-      *ry = fy * yd + (cy_p - oy);
-      if (need_jac) {
-        const float dr =
-            kHasK1 ? 2.0f * (k1 + (kHasK2 ? 2.0f * k2 * th2 : 0.0f)) : 0.0f;
-        const float dpx_duu = fx * (radial + uu * uu * dr);
-        const float dpx_dvv = fx * (uu * vv * dr);
-        const float dpy_duu = fy * (uu * vv * dr);
-        const float dpy_dvv = fy * (radial + vv * vv * dr);
-        const float dpx_du = dpx_duu * j_fish[0] + dpx_dvv * j_fish[2];
-        const float dpx_dv = dpx_duu * j_fish[1] + dpx_dvv * j_fish[3];
-        const float dpy_du = dpy_duu * j_fish[0] + dpy_dvv * j_fish[2];
-        const float dpy_dv = dpy_duu * j_fish[1] + dpy_dvv * j_fish[3];
-        PerspectiveGrad(u, v, inv_z, dpx_du, dpx_dv, dpy_du, dpy_dv, g_cam);
-        if constexpr (kTwoF) {
-          j_cam[0][0] = xd;
-          j_cam[1][1] = yd;
-          j_cam[0][2] = 1.0f;
-          j_cam[1][3] = 1.0f;
-        } else {
-          j_cam[0][0] = xd;
-          j_cam[1][0] = yd;
-          j_cam[0][1] = 1.0f;
-          j_cam[1][2] = 1.0f;
-          if constexpr (kHasK1) {
-            j_cam[0][3] = fx * uu * th2;
-            j_cam[1][3] = fy * vv * th2;
-          }
-          if constexpr (kHasK2) {
-            j_cam[0][4] = fx * uu * th4;
-            j_cam[1][4] = fy * vv * th4;
-          }
-        }
-      }
-    } else if constexpr (M == CameraModel::kFOV) {
-      const float fx = p[0], fy = p[1], cx_p = p[2], cy_p = p[3], omega = p[4];
-      constexpr float kEps = 1e-4f;
-      const float r2 = u * u + v * v;
-      const float w2 = omega * omega;
-      float factor = 1.0f;
-      float dfactor_dr2 = 0.0f;
-      float dfactor_dw = 0.0f;
-      if (w2 < kEps) {
-        factor = w2 / 12.0f - (w2 * r2) / 3.0f + 1.0f;
-        dfactor_dr2 = -w2 / 3.0f;
-        dfactor_dw = omega / 6.0f - (2.0f / 3.0f) * omega * r2;
-      } else if (r2 < kEps) {
-        const float t = tanf(0.5f * omega);
-        const float t2 = t * t;
-        const float t3 = t2 * t;
-        const float num = 2.0f * t - (8.0f / 3.0f) * r2 * t3;
-        factor = num / omega;
-        dfactor_dr2 = -(8.0f / 3.0f) * t3 / omega;
-        const float dt_dw = 0.5f * (1.0f + t2);
-        const float dnum_dt = 2.0f - 8.0f * r2 * t2;
-        dfactor_dw = (dnum_dt * dt_dw * omega - num) / w2;
-      } else {
-        const float r = sqrtf(r2);
-        const float t = tanf(0.5f * omega);
-        const float arg = 2.0f * r * t;
-        const float num = atanf(arg);
-        const float dnum_darg = 1.0f / (1.0f + arg * arg);
-        factor = num / (r * omega);
-        const float dfactor_dr =
-            (dnum_darg * 2.0f * t * r - num) / (r2 * omega);
-        dfactor_dr2 = dfactor_dr / (2.0f * r);
-        const float dt_dw = 0.5f * (1.0f + t * t);
-        dfactor_dw = (dnum_darg * 2.0f * r * dt_dw * omega - num) / (r * w2);
-      }
-      const float xd = u * factor;
-      const float yd = v * factor;
-      *rx = fx * xd + (cx_p - ox);
-      *ry = fy * yd + (cy_p - oy);
-      if (need_jac) {
-        const float dpx_du = fx * (factor + 2.0f * u * u * dfactor_dr2);
-        const float dpx_dv = fx * (2.0f * u * v * dfactor_dr2);
-        const float dpy_du = fy * (2.0f * u * v * dfactor_dr2);
-        const float dpy_dv = fy * (factor + 2.0f * v * v * dfactor_dr2);
-        PerspectiveGrad(u, v, inv_z, dpx_du, dpx_dv, dpy_du, dpy_dv, g_cam);
-        j_cam[0][0] = xd;
-        j_cam[1][1] = yd;
-        j_cam[0][2] = 1.0f;
-        j_cam[1][3] = 1.0f;
-        j_cam[0][4] = fx * u * dfactor_dw;
-        j_cam[1][4] = fy * v * dfactor_dw;
-      }
-    }
-    return true;
-  }
+  return true;
 }
 
 template <CameraModel M, int Tangent, bool Extended>

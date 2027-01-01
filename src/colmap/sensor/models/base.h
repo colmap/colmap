@@ -89,27 +89,28 @@ constexpr std::array<size_t, N> IotaArray() {
 
 // Definitions shared by all camera models (perspective and spherical alike).
 #ifndef CAMERA_MODEL_SHARED_DEFINITIONS
-#define CAMERA_MODEL_SHARED_DEFINITIONS(model_id_val,                  \
-                                        model_name_val,                \
-                                        params_info_val,               \
-                                        num_params_val,                \
-                                        has_img_from_cam_with_jac_val) \
-  static constexpr size_t num_params = num_params_val;                 \
-  static constexpr bool has_img_from_cam_with_jac =                    \
-      has_img_from_cam_with_jac_val;                                   \
-  static constexpr CameraModelId model_id = model_id_val;              \
-  static inline const std::string model_name = model_name_val;         \
-  static inline const std::string params_info = params_info_val;       \
-  template <bool Enable = has_img_from_cam_with_jac,                   \
-            typename std::enable_if<Enable, int>::type = 0>            \
-  static inline bool ImgFromCamWithJac(const double* params,           \
-                                       const double& u,                \
-                                       const double& v,                \
-                                       const double& w,                \
-                                       double* x,                      \
-                                       double* y,                      \
-                                       double* J_params,               \
-                                       double* J_uvw,                  \
+#define CAMERA_MODEL_SHARED_DEFINITIONS(model_id_val,                   \
+                                        model_name_val,                 \
+                                        params_info_val,                \
+                                        num_params_val,                 \
+                                        has_img_from_cam_with_jac_val)  \
+  static constexpr size_t num_params = num_params_val;                  \
+  static constexpr bool has_img_from_cam_with_jac =                     \
+      has_img_from_cam_with_jac_val;                                    \
+  static constexpr CameraModelId model_id = model_id_val;               \
+  static inline const std::string model_name = model_name_val;          \
+  static inline const std::string params_info = params_info_val;        \
+  template <typename T = double,                                        \
+            bool Enable = has_img_from_cam_with_jac,                    \
+            typename std::enable_if<Enable, int>::type = 0>             \
+  static inline bool ImgFromCamWithJac(const T* params,                 \
+                                       const T& u,                      \
+                                       const T& v,                      \
+                                       const T& w,                      \
+                                       T* x,                            \
+                                       T* y,                            \
+                                       std::common_type_t<T>* J_params, \
+                                       std::common_type_t<T>* J_uvw,    \
                                        bool check_cheirality = true);
 #endif
 

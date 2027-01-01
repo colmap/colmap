@@ -18,6 +18,7 @@ COLMAP_ADD_LIBRARY(
         models/jacobian.h
         models/opencv.h
         models/pinhole.h
+        models/projection_kernels.h
         models/radial.h
         models/runtime.h
         models/spherical.h
