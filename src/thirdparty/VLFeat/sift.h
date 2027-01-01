@@ -95,6 +95,13 @@ VL_EXPORT
 VlSiftFilt*  vl_sift_new    (int width, int height,
                              int noctaves, int nlevels,
                              int o_min) ;
+/** Create a filter whose DoG and gradients share storage.
+ ** Computing either invalidates the previously computed values of the other.
+ **/
+VL_EXPORT
+VlSiftFilt*  vl_sift_new_with_shared_workspace
+                            (int width, int height, int noctaves,
+                             int nlevels, int o_min) ;
 VL_EXPORT
 void         vl_sift_delete (VlSiftFilt *f) ;
 /** @} */
