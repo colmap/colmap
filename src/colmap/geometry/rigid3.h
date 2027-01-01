@@ -21,7 +21,8 @@ struct Rigid3d {
   // Parameters stored as [qx, qy, qz, qw, tx, ty, tz].
   Eigen::Vector7d params;
 
-  Rigid3d() : params(0, 0, 0, 1, 0, 0, 0) {}
+  Rigid3d()
+      : Rigid3d(Eigen::Quaterniond::Identity(), Eigen::Vector3d::Zero()) {}
 
   Rigid3d(const Eigen::Quaterniond& rotation,
           const Eigen::Vector3d& translation) {
