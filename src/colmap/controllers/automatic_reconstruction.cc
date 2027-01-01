@@ -122,6 +122,7 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.sequential_pairing->num_threads = options_.num_threads;
   option_manager_.vocab_tree_pairing->num_threads = options_.num_threads;
   option_manager_.mapper->num_threads = options_.num_threads;
+  option_manager_.hierarchical_mapper->num_threads = options_.num_threads;
 #if defined(COLMAP_MVS_ENABLED)
   option_manager_.patch_match_stereo->num_threads = options_.num_threads;
   option_manager_.stereo_fusion->num_threads = options_.num_threads;
@@ -401,12 +402,12 @@ void AutomaticReconstructionController::RunSparseMapper() {
       break;
     }
     case Mapper::HIERARCHICAL: {
-      HierarchicalPipelineOptions options;
+      HierarchicalPipelineOptions options =
+          *option_manager_.hierarchical_mapper;
       options.image_path = *option_manager_.image_path;
       options.incremental_options = *option_manager_.mapper;
       // The pipeline splits its thread budget across the clusters and warns if
       // the incremental mapper options set their own.
-      options.num_threads = options_.num_threads;
       options.incremental_options.num_threads = -1;
       mapper = std::make_unique<HierarchicalPipeline>(
           options, std::move(database), reconstruction_manager_);

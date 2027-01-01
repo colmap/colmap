@@ -3,6 +3,7 @@
 #include "colmap/controllers/automatic_reconstruction.h"
 
 #include "colmap/controllers/global_pipeline.h"
+#include "colmap/controllers/hierarchical_pipeline.h"
 #include "colmap/controllers/option_manager.h"
 #if defined(COLMAP_MVS_ENABLED)
 #include "colmap/mvs/advancing_front_meshing.h"
@@ -189,6 +190,7 @@ TEST(AutomaticReconstructionController, ForwardsThreadAndGpuOptions) {
 
   OptionManager written_options;
   written_options.AddGlobalMapperOptions();
+  written_options.AddHierarchicalMapperOptions();
 #if defined(COLMAP_MVS_ENABLED)
   written_options.AddStereoFusionOptions();
   written_options.AddAdvancingFrontMeshingOptions();
@@ -203,6 +205,7 @@ TEST(AutomaticReconstructionController, ForwardsThreadAndGpuOptions) {
   EXPECT_EQ(global_mapper.ba_gpu_index, "1");
   EXPECT_EQ(global_mapper.bundle_adjustment.backend,
             BundleAdjustmentBackend::CASPAR);
+  EXPECT_EQ(written_options.hierarchical_mapper->num_threads, 2);
 #if defined(COLMAP_MVS_ENABLED)
   EXPECT_EQ(written_options.stereo_fusion->num_threads, 2);
   EXPECT_EQ(written_options.advancing_front_meshing->num_threads, 2);
