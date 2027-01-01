@@ -1208,13 +1208,6 @@ TEST(Reconstruction, TranscribeImageIdsToDatabaseWithFrames) {
   SynthesizeDataset(options, &orig_reconstruction);
   // The database has no keypoints.
   orig_reconstruction.DeleteAllPoints2DAndPoints3D();
-  // Add a frame without images, whose identifier is used by another frame in
-  // the database.
-  Frame empty_frame;
-  empty_frame.SetFrameId(orig_reconstruction.NumFrames() + 1);
-  empty_frame.SetRigId(orig_reconstruction.Rigs().begin()->first);
-  empty_frame.SetRigFromWorld(Rigid3d());
-  orig_reconstruction.AddFrame(empty_frame);
 
   // Shift the image and frame identifiers in the database by one, such that
   // they partially overlap with the ones in the reconstruction.
@@ -1233,9 +1226,6 @@ TEST(Reconstruction, TranscribeImageIdsToDatabaseWithFrames) {
     database->WriteImage(db_image, /*use_image_id=*/true);
   }
   for (const auto& [frame_id, frame] : orig_reconstruction.Frames()) {
-    if (frame_id == empty_frame.FrameId()) {
-      continue;
-    }
     Frame db_frame;
     db_frame.SetFrameId(frame_id + 1);
     db_frame.SetRigId(frame.RigId());
@@ -1266,6 +1256,95 @@ TEST(Reconstruction, TranscribeImageIdsToDatabaseWithFrames) {
   reconstruction.Load(*DatabaseCache::Create(*database, cache_options));
   EXPECT_EQ(reconstruction.NumFrames(), orig_reconstruction.NumFrames());
   EXPECT_EQ(reconstruction.NumImages(), orig_reconstruction.NumImages());
+
+  // Fail if the images of a frame belong to different frames in the database.
+  Reconstruction split_reconstruction = orig_reconstruction;
+  const std::string name = split_reconstruction.Image(1).Name();
+  for (const auto& [image_id, image] : orig_reconstruction.Images()) {
+    if (image.FrameId() != orig_reconstruction.Image(1).FrameId()) {
+      split_reconstruction.Image(1).SetName(image.Name());
+      split_reconstruction.Image(image_id).SetName(name);
+      break;
+    }
+  }
+  EXPECT_THAT(
+      [&]() { split_reconstruction.TranscribeImageIdsToDatabase(*database); },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("belong to different frames in the database")));
+
+  // Fail if different frames belong to the same frame in the database.
+  Reconstruction trivial_reconstruction;
+  for (const auto& [_, camera] : orig_reconstruction.Cameras()) {
+    trivial_reconstruction.AddCameraWithTrivialRig(camera);
+  }
+  for (const auto& [image_id, orig_image] : orig_reconstruction.Images()) {
+    Image image;
+    image.SetImageId(image_id);
+    image.SetName(orig_image.Name());
+    image.SetCameraId(orig_image.CameraId());
+    trivial_reconstruction.AddImageWithTrivialFrame(image, Rigid3d());
+  }
+  EXPECT_THAT(
+      [&]() { trivial_reconstruction.TranscribeImageIdsToDatabase(*database); },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("Multiple frames belong to frame")));
+}
+
+TEST(Reconstruction, TranscribeImageIdsToDatabaseEmptyFrames) {
+  const Camera camera =
+      Camera::CreateFromModelId(1, CameraModelId::kSimplePinhole, 1, 1, 1);
+  Rig rig;
+  rig.SetRigId(1);
+  rig.AddRefSensor(camera.SensorId());
+
+  for (const bool has_database_frames : {true, false}) {
+    // The identifiers of the database frames are 11 and 12, or the image
+    // identifiers 1 and 2 for databases without frames.
+    const frame_t frame_id_offset = has_database_frames ? 10 : 0;
+    auto database = Database::Open(kInMemorySqliteDatabasePath);
+    database->WriteCamera(camera, /*use_camera_id=*/true);
+    database->WriteRig(rig, /*use_rig_id=*/true);
+    for (const image_t image_id : {1, 2}) {
+      Image image;
+      image.SetImageId(image_id);
+      image.SetName(std::to_string(image_id));
+      image.SetCameraId(camera.camera_id);
+      database->WriteImage(image, /*use_image_id=*/true);
+      if (has_database_frames) {
+        Frame frame;
+        frame.SetFrameId(frame_id_offset + image_id);
+        frame.SetRigId(rig.RigId());
+        frame.AddDataId(image.DataId());
+        database->WriteFrame(frame, /*use_frame_id=*/true);
+      }
+    }
+
+    // The reconstruction has the first image and two frames without images. The
+    // first one uses the identifier of the other frame in the database.
+    Reconstruction reconstruction;
+    reconstruction.AddCamera(camera);
+    reconstruction.AddRig(rig);
+    Image image;
+    image.SetImageId(5);
+    image.SetName("1");
+    image.SetCameraId(camera.camera_id);
+    reconstruction.AddImageWithTrivialFrame(image, Rigid3d());
+    for (const frame_t frame_id : {frame_id_offset + 2, frame_id_offset + 3}) {
+      Frame frame;
+      frame.SetFrameId(frame_id);
+      frame.SetRigId(rig.RigId());
+      frame.SetRigFromWorld(Rigid3d());
+      reconstruction.AddFrame(frame);
+    }
+
+    reconstruction.TranscribeImageIdsToDatabase(*database);
+    EXPECT_TRUE(reconstruction.IsValid());
+    EXPECT_THAT(
+        reconstruction.RegFrameIds(),
+        testing::UnorderedElementsAre(
+            frame_id_offset + 1, frame_id_offset + 3, frame_id_offset + 4));
+    EXPECT_EQ(reconstruction.Image(1).FrameId(), frame_id_offset + 1);
+  }
 }
 
 TEST(Reconstruction, IsValid) {
