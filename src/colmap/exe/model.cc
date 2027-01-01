@@ -6,6 +6,7 @@
 #include "colmap/controllers/reconstruction_clustering.h"
 #include "colmap/estimators/alignment.h"
 #include "colmap/estimators/coordinate_frame.h"
+#include "colmap/exe/utils.h"
 #include "colmap/geometry/bbox.h"
 #include "colmap/geometry/gps.h"
 #include "colmap/math/math.h"
@@ -257,6 +258,11 @@ int RunModelAligner(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
+    return EXIT_FAILURE;
+  }
+
   StringToLower(&alignment_type);
   const FlatHashSet<std::string> alignment_options{
       "plane", "ecef", "enu", "enu-plane", "enu-plane-unscaled", "custom"};
@@ -460,13 +466,8 @@ int RunModelClusterer(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (!ExistsDir(input_path)) {
-    LOG(ERROR) << "`input_path` is not a directory";
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory";
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
@@ -619,10 +620,19 @@ int RunModelConverter(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
+  if (!CheckDirExists(input_path, "input_path")) {
+    return EXIT_FAILURE;
+  }
+
+  StringToLower(&output_type);
+  if ((output_type == "bin" || output_type == "txt" || output_type == "cam") &&
+      !CheckDirExists(output_path, "output_path")) {
+    return EXIT_FAILURE;
+  }
+
   Reconstruction reconstruction;
   reconstruction.Read(input_path);
 
-  StringToLower(&output_type);
   if (output_type == "bin") {
     reconstruction.WriteBinary(output_path);
   } else if (output_type == "txt") {
@@ -674,13 +684,8 @@ int RunModelCropper(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (!ExistsDir(input_path)) {
-    LOG(ERROR) << "`input_path` is not a directory";
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory";
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
@@ -748,6 +753,12 @@ int RunModelMerger(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
+  if (!CheckDirExists(input_path1, "input_path1") ||
+      !CheckDirExists(input_path2, "input_path2") ||
+      !CheckDirExists(output_path, "output_path")) {
+    return EXIT_FAILURE;
+  }
+
   Reconstruction reconstruction1;
   reconstruction1.Read(input_path1);
   LOG_HEADING2("Reconstruction 1");
@@ -800,6 +811,11 @@ int RunModelOrientationAligner(int argc, char** argv) {
   options.AddDefaultOption("max_image_size",
                            &frame_estimation_options.max_image_size);
   if (!options.Parse(argc, argv)) {
+    return EXIT_FAILURE;
+  }
+
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
@@ -898,13 +914,8 @@ int RunModelSplitter(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (!ExistsDir(input_path)) {
-    LOG(ERROR) << "`input_path` is not a directory";
-    return EXIT_FAILURE;
-  }
-
-  if (!ExistsDir(output_path)) {
-    LOG(ERROR) << "`output_path` is not a directory";
+  if (!CheckDirExists(input_path, "input_path") ||
+      !CheckDirExists(output_path, "output_path")) {
     return EXIT_FAILURE;
   }
 
@@ -1063,19 +1074,38 @@ int RunModelTransformer(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
+  const bool is_dense = HasFileExtension(input_path, ".ply");
+  if (is_dense) {
+    if (!CheckFileExists(input_path, "input_path")) {
+      return EXIT_FAILURE;
+    }
+    if (ExistsDir(output_path)) {
+      LOG(ERROR) << "`output_path` is a directory, expected a PLY file";
+      return EXIT_FAILURE;
+    }
+    const auto output_parent_path = GetParentDir(output_path);
+    if (!output_parent_path.empty() &&
+        !CheckDirExists(output_parent_path, "output_path parent")) {
+      return EXIT_FAILURE;
+    }
+  } else {
+    if (!ExistsDir(input_path)) {
+      LOG(ERROR)
+          << "Invalid model input; not a PLY file or sparse reconstruction "
+             "directory.";
+      return EXIT_FAILURE;
+    }
+    if (!CheckDirExists(output_path, "output_path")) {
+      return EXIT_FAILURE;
+    }
+  }
+
   LOG(INFO) << "Reading points input: " << input_path;
   Reconstruction recon;
-  bool is_dense = false;
-  if (HasFileExtension(input_path, ".ply")) {
-    is_dense = true;
+  if (is_dense) {
     recon.ImportPLY(input_path);
-  } else if (ExistsDir(input_path)) {
-    recon.Read(input_path);
   } else {
-    LOG(ERROR)
-        << "Invalid model input; not a PLY file or sparse reconstruction "
-           "directory.";
-    return EXIT_FAILURE;
+    recon.Read(input_path);
   }
 
   LOG(INFO) << "Reading transform input: " << transform_path;
