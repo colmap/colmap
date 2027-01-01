@@ -10,6 +10,7 @@
 #include "colmap/controllers/option_manager.h"
 #include "colmap/controllers/single_view_calibration.h"
 #include "colmap/controllers/undistorters.h"
+#include "colmap/estimators/bundle_adjustment_cunls.h"
 #include "colmap/estimators/view_graph_calibration.h"
 #include "colmap/feature/aliked.h"
 #include "colmap/feature/flexglue.h"
@@ -179,10 +180,14 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.feature_extraction->use_gpu = options_.use_gpu;
   option_manager_.feature_matching->use_gpu = options_.use_gpu;
   option_manager_.mapper->ba_use_gpu = options_.use_gpu;
+#ifndef COLMAP_CUNLS_ENABLED
   THROW_CHECK(options_.ba_backend != BundleAdjustmentBackend::CUNLS)
-      << "cuNLS is only available for standalone bundle adjustment";
+      << "cuNLS BA requires a build with -DCUNLS_ENABLED=ON";
+#endif
   option_manager_.mapper->ba_local_backend = options_.ba_backend;
   option_manager_.mapper->ba_global_backend = options_.ba_backend;
+  option_manager_.global_mapper->mapper.bundle_adjustment.backend =
+      options_.ba_backend;
   if (option_manager_.bundle_adjustment->ceres) {
     option_manager_.bundle_adjustment->ceres->use_gpu = options_.use_gpu;
   }
@@ -195,6 +200,13 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.mapper->ba_gpu_index = options_.gpu_index;
   if (option_manager_.bundle_adjustment->ceres) {
     option_manager_.bundle_adjustment->ceres->gpu_index = options_.gpu_index;
+  }
+  if (option_manager_.bundle_adjustment->cunls) {
+    option_manager_.bundle_adjustment->cunls->gpu_index = options_.gpu_index;
+  }
+  if (option_manager_.global_mapper->mapper.bundle_adjustment.cunls) {
+    option_manager_.global_mapper->mapper.bundle_adjustment.cunls->gpu_index =
+        options_.gpu_index;
   }
 }
 

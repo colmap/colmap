@@ -3,6 +3,7 @@
 #pragma once
 
 #include "colmap/estimators/bundle_adjustment_ceres.h"
+#include "colmap/estimators/bundle_adjustment_cunls.h"
 #include "colmap/estimators/global_positioning.h"
 #include "colmap/estimators/rotation_averaging.h"
 #include "colmap/scene/database_cache.h"
@@ -52,6 +53,10 @@ struct GlobalMapperOptions {
       options.ceres->solver_options.parameter_tolerance = 1e-8;
       options.ceres->solver_options.max_num_iterations = 200;
       options.ceres->solver_options.linear_solver_type = ceres::SPARSE_SCHUR;
+    }
+    if (options.cunls) {
+      options.cunls->loss_function_type = CeresLossFunctionType::HUBER;
+      options.cunls->max_num_iterations = 200;
     }
     return options;
   }();

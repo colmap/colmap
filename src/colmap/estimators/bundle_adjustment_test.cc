@@ -1090,6 +1090,79 @@ TEST_P(BundleAdjusterBackendTest, CameraParameterBounds) {
   EXPECT_LE(cam.params[3], bounds.upper[3]);
 }
 
+TEST_P(BundleAdjusterBackendTest, RobustLossFunctions) {
+  if (GetParam() == BundleAdjustmentBackend::CASPAR) {
+    GTEST_SKIP() << "Caspar does not support robust loss functions";
+  }
+
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions data;
+  data.num_rigs = 1;
+  data.num_cameras_per_rig = 1;
+  data.num_frames_per_rig = 8;
+  data.num_points3D = 150;
+  data.camera_model_id = SimpleRadialCameraModel::model_id;
+  data.camera_params = {1280, 512, 384, -0.05};
+  SynthesizeDataset(data, &gt_reconstruction);
+
+  Reconstruction noisy_reconstruction = gt_reconstruction;
+  SyntheticNoiseOptions noise;
+  noise.point2D_stddev = 0.2;
+  noise.point3D_stddev = 0.02;
+  noise.rig_from_world_rotation_stddev = 0.25;
+  noise.rig_from_world_translation_stddev = 0.02;
+  SynthesizeNoise(noise, &noisy_reconstruction);
+
+  // Corrupt ~5% of 2D observations with 80 px outliers.
+  int obs_counter = 0;
+  for (const image_t image_id : noisy_reconstruction.RegImageIds()) {
+    Image& image = noisy_reconstruction.Image(image_id);
+    for (point2D_t idx = 0; idx < image.NumPoints2D(); ++idx) {
+      Point2D& pt2d = image.Point2D(idx);
+      if (!pt2d.HasPoint3D()) {
+        continue;
+      }
+      if (++obs_counter % 20 == 0) {
+        pt2d.xy += Eigen::Vector2d(80.0, -80.0);
+      }
+    }
+  }
+
+  for (const CeresLossFunctionType loss_type :
+       {CeresLossFunctionType::SOFT_L1,
+        CeresLossFunctionType::CAUCHY,
+        CeresLossFunctionType::HUBER,
+        CeresLossFunctionType::GEMAN_MCCLURE}) {
+    SCOPED_TRACE(CeresLossFunctionTypeToString(loss_type));
+    Reconstruction reconstruction = noisy_reconstruction;
+    BundleAdjustmentConfig config;
+    for (const image_t image_id : reconstruction.RegImageIds()) {
+      config.AddImage(image_id);
+    }
+    BundleAdjustmentOptions options;
+    options.backend = GetParam();
+    options.print_summary = false;
+    if (GetParam() == BundleAdjustmentBackend::CERES) {
+      options.ceres->loss_function_type = loss_type;
+      options.ceres->loss_function_scale = 2.0;
+      options.ceres->loss_function_weight = 2.0;
+    } else if (GetParam() == BundleAdjustmentBackend::CUNLS) {
+      options.cunls->loss_function_type = loss_type;
+      options.cunls->loss_function_scale = 2.0;
+      options.cunls->loss_function_weight = 2.0;
+    }
+    const auto summary =
+        CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+    ASSERT_TRUE(summary->IsSolutionUsable());
+    EXPECT_THAT(gt_reconstruction,
+                ReconstructionNear(reconstruction,
+                                   /*max_rotation_error_deg=*/0.25,
+                                   /*max_proj_center_error=*/0.25,
+                                   /*max_scale_error=*/std::nullopt,
+                                   /*num_obs_tolerance=*/0.0));
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(BundleAdjusterBackends,
                          BundleAdjusterBackendTest,
                          ::testing::ValuesIn(BundleAdjustmentBackends()));

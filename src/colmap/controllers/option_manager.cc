@@ -51,15 +51,19 @@ std::string EnumHelpText(const std::vector<T>& values) {
   return "{" + VectorToCSV(values) + "}";
 }
 
-// cuNLS currently requires a complete standalone BA problem.
 bool IsMapperBackend(const BundleAdjustmentBackend backend) {
+#ifdef COLMAP_CUNLS_ENABLED
+  (void)backend;
+  return true;
+#else
   return backend != BundleAdjustmentBackend::CUNLS;
+#endif
 }
 
 BundleAdjustmentBackend MapperBackendFromString(std::string_view value) {
   const auto backend = BundleAdjustmentBackendFromString(value);
   THROW_CHECK(IsMapperBackend(backend))
-      << "cuNLS is only available for standalone bundle adjustment";
+      << "cuNLS BA requires a build with -DCUNLS_ENABLED=ON";
   return backend;
 }
 
@@ -716,6 +720,15 @@ void OptionManager::AddBundleAdjustmentOptions() {
 #endif
                            )));
 #ifdef COLMAP_CUNLS_ENABLED
+  AddDefaultEnumOption("BundleAdjustmentCuNLS.loss_function_type",
+                       &bundle_adjustment->cunls->loss_function_type,
+                       CeresLossFunctionTypeToString,
+                       CeresLossFunctionTypeFromString,
+                       EnumHelpText(CeresLossFunctionTypeStrings()));
+  AddDefaultOption("BundleAdjustmentCuNLS.loss_function_scale",
+                   &bundle_adjustment->cunls->loss_function_scale);
+  AddDefaultOption("BundleAdjustmentCuNLS.loss_function_weight",
+                   &bundle_adjustment->cunls->loss_function_weight);
   AddDefaultOption("BundleAdjustmentCuNLS.gpu_index",
                    &bundle_adjustment->cunls->gpu_index);
   AddDefaultOption("BundleAdjustmentCuNLS.max_num_iterations",

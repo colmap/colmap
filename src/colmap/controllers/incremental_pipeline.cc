@@ -5,6 +5,7 @@
 #include "colmap/estimators/alignment.h"
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
+#include "colmap/estimators/bundle_adjustment_cunls.h"
 #include "colmap/scene/database.h"
 #include "colmap/util/file.h"
 #include "colmap/util/hash_containers.h"
@@ -203,6 +204,14 @@ BundleAdjustmentOptions IncrementalPipelineOptions::LocalBundleAdjustment()
     }
     options.caspar->gpu_index = ba_gpu_index;
   }
+  if (options.cunls) {
+    options.cunls->loss_function_type = CeresLossFunctionType::SOFT_L1;
+    options.cunls->loss_function_scale = 1.0;
+    options.cunls->max_num_iterations =
+        (ba_local_max_num_iterations >= 0) ? ba_local_max_num_iterations
+                                           : kDefaultCeresLocalMaxNumIterations;
+    options.cunls->gpu_index = ba_gpu_index;
+  }
   return options;
 }
 
@@ -270,6 +279,14 @@ BundleAdjustmentOptions IncrementalPipelineOptions::GlobalBundleAdjustment()
     }
     options.caspar->gpu_index = ba_gpu_index;
   }
+  if (options.cunls) {
+    options.cunls->loss_function_type = CeresLossFunctionType::TRIVIAL;
+    options.cunls->max_num_iterations =
+        (ba_global_max_num_iterations >= 0)
+            ? ba_global_max_num_iterations
+            : kDefaultCeresGlobalMaxNumIterations;
+    options.cunls->gpu_index = ba_gpu_index;
+  }
   return options;
 }
 
@@ -329,8 +346,10 @@ bool IncrementalPipelineOptions::Check() const {
   CHECK_OPTION_GE(snapshot_frames_freq, 0);
   CHECK_OPTION_GE(num_threads, -1);
   CHECK_OPTION_GE(random_seed, -1);
+#ifndef COLMAP_CUNLS_ENABLED
   CHECK_OPTION(ba_local_backend != BundleAdjustmentBackend::CUNLS);
   CHECK_OPTION(ba_global_backend != BundleAdjustmentBackend::CUNLS);
+#endif
 #ifndef CASPAR_ENABLED
   CHECK_OPTION(ba_local_backend != BundleAdjustmentBackend::CASPAR);
   CHECK_OPTION(ba_global_backend != BundleAdjustmentBackend::CASPAR);
