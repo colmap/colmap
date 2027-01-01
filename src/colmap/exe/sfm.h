@@ -5,10 +5,12 @@
 #include "colmap/controllers/global_pipeline.h"
 #include "colmap/controllers/hierarchical_pipeline.h"
 #include "colmap/controllers/incremental_pipeline.h"
+#include "colmap/scene/imu.h"
 #include "colmap/scene/reconstruction.h"
 #include "colmap/scene/reconstruction_manager.h"
 
 #include <filesystem>
+#include <vector>
 
 namespace colmap {
 
@@ -37,7 +39,8 @@ bool RunGlobalMapperImpl(
     const std::filesystem::path& image_path,
     const std::filesystem::path& output_path,
     const std::shared_ptr<GlobalPipelineOptions>& mapper_options,
-    std::shared_ptr<ReconstructionManager>& reconstruction_manager);
+    std::shared_ptr<ReconstructionManager>& reconstruction_manager,
+    const std::vector<ImuData>& imu_data = {});
 
 bool RunHierarchicalMapperImpl(
     const std::filesystem::path& database_path,

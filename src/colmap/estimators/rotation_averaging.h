@@ -8,10 +8,15 @@
 #include "colmap/util/enum_utils.h"
 #include "colmap/util/hash_containers.h"
 
+#include <functional>
 #include <memory>
 #include <vector>
 
 #include <Eigen/Core>
+
+namespace ceres {
+class Problem;
+}  // namespace ceres
 
 // Code is adapted from Theia's RobustRotationEstimator
 // (http://www.theia-sfm.org/). For gravity aligned rotation averaging, refer
@@ -109,6 +114,13 @@ struct RotationEstimatorOptions : public RotationEstimatorBackendOptions {
   // (consistent) system yields an identical solution regardless of reweighting.
   RotationAveragingReweighting reweighting =
       RotationAveragingReweighting::UNIFORM;
+
+  // Called on the Ceres problem of every solve of the CERES backend (the
+  // warm-start and the main solve), after the relative-rotation residuals were
+  // added. It may add residuals on the frame rotation blocks that are in the
+  // problem, frame.RigFromWorld().rotation().coeffs().data(), e.g. inertial
+  // rotation residuals. Ignored by the L1_IRLS backend.
+  std::function<void(Reconstruction&, ceres::Problem&)> add_ceres_residuals;
 };
 
 // High-level interface for rotation averaging.

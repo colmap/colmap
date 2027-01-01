@@ -6,6 +6,7 @@
 #include "colmap/scene/correspondence_graph.h"
 #include "colmap/scene/database.h"
 #include "colmap/scene/image.h"
+#include "colmap/scene/imu.h"
 #include "colmap/util/eigen_alignment.h"
 #include "colmap/util/hash_containers.h"
 #include "colmap/util/types.h"
@@ -59,6 +60,7 @@ class DatabaseCache {
   inline size_t NumFrames() const;
   inline size_t NumImages() const;
   inline size_t NumPosePriors() const;
+  inline size_t NumImuData() const;
 
   // Add objects.
   void AddRig(class Rig rig);
@@ -66,6 +68,10 @@ class DatabaseCache {
   void AddFrame(class Frame frame);
   void AddImage(class Image image);
   void AddPosePrior(struct PosePrior pose_prior);
+  // Add the IMU data of a rig. The database does not store IMU data, so it is
+  // only kept in memory: Load() drops it and CreateFromCache() copies it,
+  // restricted to the frames of the new cache. At most one IMU per rig.
+  void AddImuData(struct ImuData imu_data);
 
   // Get specific objects.
   inline class Rig& Rig(rig_t rig_id);
@@ -83,6 +89,7 @@ class DatabaseCache {
   inline const NodeHashMap<frame_t, class Frame>& Frames() const;
   inline const NodeHashMap<image_t, class Image>& Images() const;
   inline const std::vector<struct PosePrior>& PosePriors() const;
+  inline const std::vector<struct ImuData>& ImuData() const;
 
   // Check whether specific object exists.
   inline bool ExistsRig(rig_t rig_id) const;
@@ -104,6 +111,7 @@ class DatabaseCache {
   NodeHashMap<frame_t, class Frame> frames_;
   NodeHashMap<image_t, class Image> images_;
   std::vector<struct PosePrior> pose_priors_;
+  std::vector<struct ImuData> imu_data_;
   std::shared_ptr<class CorrespondenceGraph> correspondence_graph_;
 };
 
@@ -120,6 +128,8 @@ size_t DatabaseCache::NumFrames() const { return frames_.size(); }
 size_t DatabaseCache::NumImages() const { return images_.size(); }
 
 size_t DatabaseCache::NumPosePriors() const { return pose_priors_.size(); }
+
+size_t DatabaseCache::NumImuData() const { return imu_data_.size(); }
 
 class Rig& DatabaseCache::Rig(const rig_t rig_id) { return rigs_.at(rig_id); }
 
@@ -169,6 +179,10 @@ const NodeHashMap<image_t, class Image>& DatabaseCache::Images() const {
 
 const std::vector<struct PosePrior>& DatabaseCache::PosePriors() const {
   return pose_priors_;
+}
+
+const std::vector<struct ImuData>& DatabaseCache::ImuData() const {
+  return imu_data_;
 }
 
 bool DatabaseCache::ExistsRig(const rig_t rig_id) const {

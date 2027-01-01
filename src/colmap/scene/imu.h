@@ -5,7 +5,9 @@
 #include "colmap/geometry/rigid3.h"
 #include "colmap/sensor/imu.h"
 #include "colmap/util/eigen_alignment.h"
+#include "colmap/util/hash_containers.h"
 #include "colmap/util/logging.h"
+#include "colmap/util/timestamp.h"
 #include "colmap/util/types.h"
 
 #include <ostream>
@@ -66,8 +68,54 @@ struct ImuState {
   }
 };
 
+// Raw inertial data of one IMU rigidly mounted on a rig, as input to mapping.
+// It is held in memory only (e.g., in DatabaseCache) and is not stored in the
+// database. Two clocks are involved: the IMU measurements are on the IMU clock
+// and the frame timestamps on the camera clock, related by
+//   t_imu = t_cam + time_offset,
+// which is the sign convention of Kalibr's timeshift_cam_imu.
+struct ImuData {
+  // The rig whose frames are timestamped below.
+  rig_t rig_id = kInvalidRigId;
+
+  // Noise model of the IMU.
+  ImuCalibration calib;
+
+  // Measurements sorted by timestamp, on the IMU clock. [nanoseconds]
+  ImuMeasurements measurements;
+
+  // Metric transformation from the rig frame to the IMU frame.
+  Rigid3d imu_from_rig;
+
+  // Clock offset such that t_imu = t_cam + time_offset. [seconds]
+  double time_offset = 0.0;
+
+  // Capture time of the rig's frames, on the camera clock. Frames without a
+  // timestamp carry no IMU information. [nanoseconds]
+  FlatHashMap<frame_t, timestamp_t> frame_timestamps;
+
+  inline bool HasFrameTimestamp(frame_t frame_id) const;
+
+  // Capture time of a frame on the IMU clock. [nanoseconds]
+  inline timestamp_t FrameImuTimestamp(frame_t frame_id) const;
+};
+
 std::ostream& operator<<(std::ostream& stream, const Imu& imu);
 
 std::ostream& operator<<(std::ostream& stream, const ImuState& state);
+
+std::ostream& operator<<(std::ostream& stream, const ImuData& imu_data);
+
+////////////////////////////////////////////////////////////////////////////////
+// Implementation
+////////////////////////////////////////////////////////////////////////////////
+
+bool ImuData::HasFrameTimestamp(const frame_t frame_id) const {
+  return frame_timestamps.find(frame_id) != frame_timestamps.end();
+}
+
+timestamp_t ImuData::FrameImuTimestamp(const frame_t frame_id) const {
+  return frame_timestamps.at(frame_id) + TimestampFromSeconds(time_offset);
+}
 
 }  // namespace colmap

@@ -20,6 +20,7 @@ set(ESTIMATORS_SRCS
     pose.h pose.cc
     rotation_averaging.h rotation_averaging.cc
     rotation_averaging_ceres.h rotation_averaging_ceres.cc
+    rotation_averaging_imu.h rotation_averaging_imu.cc
     rotation_averaging_l1_irls.h rotation_averaging_l1_irls.cc
     triangulation.h triangulation.cc
     two_view_geometry.h two_view_geometry.cc
@@ -37,6 +38,7 @@ COLMAP_ADD_LIBRARY(
         colmap_geometry
         colmap_sensor
         colmap_image
+        colmap_inertial
         colmap_scene
         colmap_optim
         colmap_estimators_cost_functions
@@ -131,6 +133,12 @@ COLMAP_ADD_TEST(
 COLMAP_ADD_TEST(
     NAME rotation_averaging_ceres_test
     SRCS rotation_averaging_ceres_test.cc
+    LINK_LIBS colmap_estimators
+)
+
+COLMAP_ADD_TEST(
+    NAME rotation_averaging_imu_test
+    SRCS rotation_averaging_imu_test.cc
     LINK_LIBS colmap_estimators
 )
 
