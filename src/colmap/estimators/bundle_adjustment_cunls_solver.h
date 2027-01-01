@@ -80,15 +80,30 @@ struct ExtraParamPrior {
   double target;
 };
 
+struct PositionPrior {
+  int pose;
+  // Index into Scene::sensor_from_rig (0 is identity).
+  int sensor_from_rig = 0;
+  // Prior camera position in local normalized coordinates.
+  std::array<double, 3> position{};
+  // Row-major 3x3 left square-root information matrix scaled to local coords.
+  std::array<double, 9> sqrt_info{};
+};
+
 struct Scene {
   std::vector<Pose> poses;
-  // Constant row-major 3x4 sensor_from_rig transforms (index 0 = identity).
-  std::vector<std::array<double, 12>> sensor_from_rig{
-      {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}};
+  // Row-major 3x4 sensor_from_rig transforms (index 0 = fixed identity).
+  std::vector<Pose> sensor_from_rig{{}};
   std::vector<Camera> cameras;
   std::vector<Point> points;
   std::vector<Observation> observations;
   std::vector<ExtraParamPrior> priors;
+  std::vector<PositionPrior> position_priors;
+
+  Scene() {
+    sensor_from_rig[0].refine_rotation = false;
+    sensor_from_rig[0].refine_translation = false;
+  }
 };
 
 enum class LossFunctionType : int {
@@ -105,6 +120,8 @@ struct SolveOptions {
   LossFunctionType loss_type = LossFunctionType::kTrivial;
   double loss_scale = 1.0;
   double loss_weight = 1.0;
+  LossFunctionType prior_position_loss_type = LossFunctionType::kTrivial;
+  double prior_position_loss_scale = 1.0;
 };
 
 struct SolveResult {

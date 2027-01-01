@@ -284,6 +284,17 @@ class BundleAdjuster {
   BundleAdjustmentConfig config_;
 };
 
+// Converts WGS84 pose priors to ENU, filters them to configured camera images,
+// fills/overwrites position covariances, checks that at least 3 priors and a
+// variable rig_from_world pose exist, and Sim3d-aligns `reconstruction` into
+// the metric prior frame (setting HasMetricScale(true)). Returns the active
+// priors, or empty if disabled or alignment cannot proceed.
+std::vector<PosePrior> AlignReconstructionToPosePositionPriors(
+    const BundleAdjustmentOptions& options,
+    const BundleAdjustmentConfig& config,
+    Reconstruction& reconstruction,
+    std::vector<PosePrior> pose_priors);
+
 // Factory function to create bundle adjusters. When
 // `options.pose_prior.use_position` is enabled with at least 3 valid camera
 // position priors and at least one variable rig_from_world pose (with variable

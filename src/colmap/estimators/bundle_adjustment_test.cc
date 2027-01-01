@@ -127,6 +127,14 @@ TEST(BundleAdjustmentOptions, PriorCheck) {
 
   options.ceres->prior_position_loss_scale = 0.0;
   EXPECT_FALSE(options.Check());
+  options.ceres->prior_position_loss_scale = 1.0;
+
+#ifdef COLMAP_CUNLS_ENABLED
+  options.backend = BundleAdjustmentBackend::CUNLS;
+  EXPECT_TRUE(options.Check());
+  options.cunls->prior_position_loss_scale = 0.0;
+  EXPECT_FALSE(options.Check());
+#endif
 }
 
 TEST(BundleAdjustmentSummary, IsSolutionUsable) {
@@ -1161,6 +1169,142 @@ TEST_P(BundleAdjusterBackendTest, RobustLossFunctions) {
                                    /*max_scale_error=*/std::nullopt,
                                    /*num_obs_tolerance=*/0.0));
   }
+}
+
+TEST_P(BundleAdjusterBackendTest, NominalMultiCameraRig) {
+  if (GetParam() == BundleAdjustmentBackend::CASPAR) {
+    GTEST_SKIP() << "Caspar does not support variable sensor_from_rig";
+  }
+
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 1;
+  synthetic_dataset_options.num_cameras_per_rig = 3;
+  synthetic_dataset_options.num_frames_per_rig = 8;
+  synthetic_dataset_options.num_points3D = 200;
+  SynthesizeDataset(synthetic_dataset_options, &gt_reconstruction);
+
+  Reconstruction reconstruction = gt_reconstruction;
+  SyntheticNoiseOptions synthetic_noise_options;
+  synthetic_noise_options.point2D_stddev = 0.25;
+  synthetic_noise_options.point3D_stddev = 0.02;
+  synthetic_noise_options.rig_from_world_rotation_stddev = 0.5;
+  synthetic_noise_options.rig_from_world_translation_stddev = 0.05;
+  SynthesizeNoise(synthetic_noise_options, &reconstruction);
+  for (const auto& [rig_id, _] : reconstruction.Rigs()) {
+    Rig& rig = reconstruction.Rig(rig_id);
+    for (auto& [sensor_id, sensor_from_rig] : rig.NonRefSensors()) {
+      sensor_from_rig->rotation() =
+          Eigen::AngleAxisd(0.03, Eigen::Vector3d(1, -1, 1).normalized()) *
+          sensor_from_rig->rotation();
+      sensor_from_rig->translation() += Eigen::Vector3d(0.03, -0.02, 0.01);
+    }
+  }
+
+  BundleAdjustmentConfig config;
+  for (const image_t image_id : reconstruction.RegImageIds()) {
+    config.AddImage(image_id);
+  }
+
+  BundleAdjustmentOptions options;
+  options.backend = GetParam();
+  options.refine_sensor_from_rig = true;
+  options.print_summary = false;
+  const auto summary =
+      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
+  ASSERT_TRUE(summary->IsSolutionUsable());
+  EXPECT_EQ(summary->num_reprojection_observations,
+            reconstruction.ComputeNumObservations());
+  EXPECT_THAT(gt_reconstruction,
+              ReconstructionNear(reconstruction,
+                                 /*max_rotation_error_deg=*/0.2,
+                                 /*max_proj_center_error=*/0.2,
+                                 /*max_scale_error=*/std::nullopt,
+                                 /*num_obs_tolerance=*/0.0));
+}
+
+TEST_P(BundleAdjusterBackendTest, PositionPriors) {
+  if (GetParam() == BundleAdjustmentBackend::CASPAR) {
+    GTEST_SKIP() << "Caspar does not support camera position priors";
+  }
+
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions data;
+  data.num_rigs = 1;
+  data.num_cameras_per_rig = 2;
+  data.num_frames_per_rig = 8;
+  data.num_points3D = 150;
+  SynthesizeDataset(data, &gt_reconstruction);
+
+  // Shift ground truth to large metric-like coordinates and collect priors.
+  gt_reconstruction.Transform(Sim3d(
+      2.5, Eigen::Quaterniond::Identity(), Eigen::Vector3d(500, -300, 100)));
+
+  BundleAdjustmentConfig config;
+  BundleAdjustmentPriors priors;
+  for (const image_t image_id : gt_reconstruction.RegImageIds()) {
+    config.AddImage(image_id);
+    const Image& image = gt_reconstruction.Image(image_id);
+    PosePrior prior;
+    prior.corr_data_id = image.DataId();
+    prior.position = image.ProjectionCenter();
+    prior.position_covariance = Eigen::Matrix3d::Identity() * 1e-4;
+    prior.coordinate_system = PosePrior::CoordinateSystem::CARTESIAN;
+    priors.pose_priors.push_back(prior);
+  }
+  // Corrupt one prior with a large 10 m outlier to verify robust loss handling.
+  priors.pose_priors[0].position += Eigen::Vector3d(10.0, -10.0, 5.0);
+
+  Reconstruction reconstruction = gt_reconstruction;
+  // Apply an arbitrary similarity transform + noise before BA.
+  reconstruction.Transform(Sim3d(
+      0.3,
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.4, Eigen::Vector3d::UnitZ())),
+      Eigen::Vector3d(-12.0, 7.0, 3.0)));
+  SyntheticNoiseOptions noise;
+  noise.point2D_stddev = 0.2;
+  noise.point3D_stddev = 0.02;
+  noise.rig_from_world_rotation_stddev = 0.5;
+  noise.rig_from_world_translation_stddev = 0.02;
+  SynthesizeNoise(noise, &reconstruction);
+  for (const auto& [rig_id, _] : reconstruction.Rigs()) {
+    Rig& rig = reconstruction.Rig(rig_id);
+    for (auto& [sensor_id, sensor_from_rig] : rig.NonRefSensors()) {
+      sensor_from_rig->rotation() =
+          Eigen::AngleAxisd(0.02, Eigen::Vector3d(0, 1, 1).normalized()) *
+          sensor_from_rig->rotation();
+      sensor_from_rig->translation() += Eigen::Vector3d(0.02, -0.01, 0.01);
+    }
+  }
+
+  BundleAdjustmentOptions options;
+  options.backend = GetParam();
+  options.refine_sensor_from_rig = true;
+  options.pose_prior.use_position = true;
+  options.pose_prior.position_alignment_ransac.random_seed = 0;
+  options.print_summary = false;
+  if (GetParam() == BundleAdjustmentBackend::CERES) {
+    options.ceres->prior_position_loss_function_type =
+        CeresLossFunctionType::CAUCHY;
+    options.ceres->prior_position_loss_scale = 1.0;
+  } else if (GetParam() == BundleAdjustmentBackend::CUNLS) {
+    options.cunls->prior_position_loss_function_type =
+        CeresLossFunctionType::CAUCHY;
+    options.cunls->prior_position_loss_scale = 1.0;
+  }
+
+  const auto summary =
+      CreateDefaultBundleAdjuster(options, config, reconstruction, priors)
+          ->Solve();
+  ASSERT_TRUE(summary->IsSolutionUsable());
+  EXPECT_TRUE(reconstruction.HasMetricScale());
+  EXPECT_THAT(gt_reconstruction,
+              ReconstructionNear(reconstruction,
+                                 /*max_rotation_error_deg=*/0.2,
+                                 /*max_proj_center_error=*/0.2,
+                                 /*max_scale_error=*/0.02,
+                                 /*num_obs_tolerance=*/0.0,
+                                 /*align=*/false));
 }
 
 INSTANTIATE_TEST_SUITE_P(BundleAdjusterBackends,

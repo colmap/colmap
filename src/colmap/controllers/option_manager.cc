@@ -729,6 +729,14 @@ void OptionManager::AddBundleAdjustmentOptions() {
                    &bundle_adjustment->cunls->loss_function_scale);
   AddDefaultOption("BundleAdjustmentCuNLS.loss_function_weight",
                    &bundle_adjustment->cunls->loss_function_weight);
+  AddDefaultEnumOption(
+      "BundleAdjustmentCuNLS.prior_position_loss_function_type",
+      &bundle_adjustment->cunls->prior_position_loss_function_type,
+      CeresLossFunctionTypeToString,
+      CeresLossFunctionTypeFromString,
+      EnumHelpText(CeresLossFunctionTypeStrings()));
+  AddDefaultOption("BundleAdjustmentCuNLS.prior_position_loss_scale",
+                   &bundle_adjustment->cunls->prior_position_loss_scale);
   AddDefaultOption("BundleAdjustmentCuNLS.gpu_index",
                    &bundle_adjustment->cunls->gpu_index);
   AddDefaultOption("BundleAdjustmentCuNLS.max_num_iterations",

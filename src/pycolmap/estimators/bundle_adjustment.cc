@@ -336,6 +336,13 @@ void BindBundleAdjuster(py::module& m) {
           .def_readwrite("loss_function_weight",
                          &CuNLSBAOpts::loss_function_weight,
                          "Multiplier applied to the loss function output.")
+          .def_readwrite("prior_position_loss_function_type",
+                         &CuNLSBAOpts::prior_position_loss_function_type,
+                         "Loss function applied to camera position priors.")
+          .def_readwrite("prior_position_loss_scale",
+                         &CuNLSBAOpts::prior_position_loss_scale,
+                         "Scaling factor for the camera position prior loss "
+                         "function.")
           .def_readwrite(
               "gpu_index",
               &CuNLSBAOpts::gpu_index,

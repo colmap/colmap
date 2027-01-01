@@ -19,6 +19,13 @@ struct CuNLSBundleAdjustmentOptions {
   // Multiplier applied to the loss function output.
   double loss_function_weight = 1.0;
 
+  // Loss function applied to camera position priors.
+  CeresLossFunctionType prior_position_loss_function_type =
+      CeresLossFunctionType::TRIVIAL;
+
+  // Scaling factor for the camera position prior loss function.
+  double prior_position_loss_scale = 1.0;
+
   // CUDA device index ("-1" selects the best available CUDA device).
   std::string gpu_index = "-1";
   int max_num_iterations = 50;
@@ -27,11 +34,12 @@ struct CuNLSBundleAdjustmentOptions {
 };
 
 // GPU bundle adjustment backed by NVIDIA cuNLS. Supports all COLMAP camera
-// models, constant sensor_from_rig extrinsics, camera parameter bounds, and
-// all COLMAP robust loss functions.
+// models, variable and constant sensor_from_rig extrinsics, camera parameter
+// bounds, camera position priors, and all COLMAP robust loss functions.
 std::unique_ptr<BundleAdjuster> CreateDefaultCuNLSBundleAdjuster(
     const BundleAdjustmentOptions& options,
     const BundleAdjustmentConfig& config,
-    Reconstruction& reconstruction);
+    Reconstruction& reconstruction,
+    const BundleAdjustmentPriors& priors = {});
 
 }  // namespace colmap

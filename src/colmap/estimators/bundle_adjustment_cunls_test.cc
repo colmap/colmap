@@ -48,7 +48,10 @@ TEST(CuNLSBundleAdjuster, RejectsUnsupportedOptions) {
   options.cunls->gpu_index = "0";
   EXPECT_TRUE(options.Check());
   options.pose_prior.use_position = true;
+  EXPECT_TRUE(options.Check());
+  options.cunls->prior_position_loss_scale = 0.0;
   EXPECT_FALSE(options.Check());
+  options.cunls->prior_position_loss_scale = 1.0;
   options.pose_prior.use_position = false;
   options.camera_bounds.mode = CameraParamBoundsMode::ON;
   EXPECT_TRUE(options.Check());

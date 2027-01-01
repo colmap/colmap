@@ -11,6 +11,7 @@
 #include "colmap/estimators/bundle_adjustment_cunls_solver.h"
 #include "colmap/estimators/cost_functions/bounds.h"
 #include "colmap/estimators/cost_functions/camera_prior.h"
+#include "colmap/estimators/cost_functions/utils.h"
 #include "colmap/sensor/models.h"
 #include "colmap/util/cuda.h"
 #include "colmap/util/hash_containers.h"
@@ -34,6 +35,9 @@ bool CuNLSBundleAdjustmentOptions::Check() const {
     CHECK_OPTION(std::isfinite(loss_function_scale) &&
                  loss_function_scale > 0.0);
   }
+  CHECK_OPTION_GT(prior_position_loss_scale, 0.0);
+  CHECK_OPTION(IsValidCeresLossFunction(prior_position_loss_function_type,
+                                        prior_position_loss_scale));
   return true;
 }
 
@@ -130,9 +134,17 @@ struct LocalFrame {
 
 struct CandidateState {
   std::vector<Rigid3d> poses;
+  std::vector<Rigid3d> sensor_from_rig;
   std::vector<Eigen::Vector3d> points;
   double cost = std::numeric_limits<double>::infinity();
   size_t num_invalid = 0;
+};
+
+struct WorldPositionPrior {
+  int pose;
+  int sensor_from_rig;
+  Eigen::Vector3d position;
+  Eigen::Matrix3d sqrt_info;
 };
 
 // Computes a percentile-based bounding span and median center so that a single
@@ -174,15 +186,14 @@ LocalFrame ComputeRobustLocalFrame(const std::vector<Eigen::Vector3d*>& points,
   };
 
   double extent = 0.0;
-  if (!compute_span([&](size_t i, int d) { return (*points[i])[d]; },
-                    points.size(),
-                    &frame.center,
-                    &extent)) {
-    return frame;
-  }
-  if (extent > 1e-6) {
-    frame.radius = extent;
-    return frame;
+  if (compute_span([&](size_t i, int d) { return (*points[i])[d]; },
+                   points.size(),
+                   &frame.center,
+                   &extent)) {
+    if (extent > 1e-6) {
+      frame.radius = extent;
+      return frame;
+    }
   }
   Eigen::Vector3d cam_center = Eigen::Vector3d::Zero();
   double cam_extent = 0.0;
@@ -190,21 +201,27 @@ LocalFrame ComputeRobustLocalFrame(const std::vector<Eigen::Vector3d*>& points,
           [&](size_t i, int d) { return poses[i]->TgtOriginInSrc()[d]; },
           poses.size(),
           &cam_center,
-          &cam_extent) &&
-      cam_extent > 1e-6) {
-    frame.radius = cam_extent;
+          &cam_extent)) {
+    if (points.empty()) {
+      frame.center = cam_center;
+    }
+    if (cam_extent > 1e-6) {
+      frame.radius = cam_extent;
+    }
   }
   return frame;
 }
 
 // Only commit after evaluating the proposed parameters in COLMAP's original
-// double precision, including camera extra-parameter priors.
+// double precision, including camera extra-parameter and position priors.
 struct Problem {
   cunls_solver::Scene scene;
   std::vector<Rigid3d*> poses;
-  std::vector<Rigid3d> sensor_from_rig{Rigid3d()};
+  // Index 0 is nullptr (fixed identity for reference sensors).
+  std::vector<Rigid3d*> sensor_from_rig_ptrs{nullptr};
   std::vector<Camera*> cameras;
   std::vector<Eigen::Vector3d*> points;
+  std::vector<WorldPositionPrior> position_priors;
   LocalFrame frame;
 
   void Normalize() {
@@ -217,9 +234,20 @@ struct Problem {
       Eigen::Map<Matrix34>(scene.poses[i].matrix.data()) =
           frame.LocalPose(*poses[i]);
     }
-    for (size_t i = 0; i < sensor_from_rig.size(); ++i) {
-      Eigen::Map<Matrix34>(scene.sensor_from_rig[i].data()) =
-          frame.LocalSensorFromRig(sensor_from_rig[i]);
+    for (size_t i = 1; i < sensor_from_rig_ptrs.size(); ++i) {
+      Eigen::Map<Matrix34>(scene.sensor_from_rig[i].matrix.data()) =
+          frame.LocalSensorFromRig(*sensor_from_rig_ptrs[i]);
+    }
+    scene.position_priors.resize(position_priors.size());
+    for (size_t i = 0; i < position_priors.size(); ++i) {
+      const auto& src = position_priors[i];
+      auto& dst = scene.position_priors[i];
+      dst.pose = src.pose;
+      dst.sensor_from_rig = src.sensor_from_rig;
+      Eigen::Map<Eigen::Vector3d>(dst.position.data()) =
+          frame.LocalPoint(src.position);
+      Eigen::Map<Eigen::Matrix<double, 3, 3, Eigen::RowMajor>>(
+          dst.sqrt_info.data()) = frame.radius * src.sqrt_info;
     }
   }
 
@@ -240,6 +268,26 @@ struct Problem {
     return result;
   }
 
+  Rigid3d WorldSensorFromRig(const size_t i) const {
+    if (i == 0) {
+      return Rigid3d();
+    }
+    const auto& sfr = scene.sensor_from_rig[i];
+    const Eigen::Map<const Matrix34> matrix(sfr.matrix.data());
+    const Matrix34 original =
+        frame.LocalSensorFromRig(*sensor_from_rig_ptrs[i]);
+    if (matrix == original) {
+      return *sensor_from_rig_ptrs[i];
+    }
+    Rigid3d result = Rigid3d::FromMatrix(matrix);
+    if (!sfr.refine_rotation ||
+        matrix.leftCols<3>() == original.leftCols<3>()) {
+      result.rotation() = sensor_from_rig_ptrs[i]->rotation();
+    }
+    result.translation() = frame.radius * matrix.col(3);
+    return result;
+  }
+
   Eigen::Vector3d WorldPoint(const size_t i) const {
     const Eigen::Map<const Eigen::Vector3d> xyz(scene.points[i].xyz.data());
     if (scene.points[i].fixed || xyz == frame.LocalPoint(*points[i])) {
@@ -249,11 +297,16 @@ struct Problem {
   }
 
   CandidateState EvaluateCandidate(
-      const ceres::LossFunction* reprojection_loss) const {
+      const ceres::LossFunction* reprojection_loss,
+      const ceres::LossFunction* position_prior_loss) const {
     CandidateState state;
     state.poses.reserve(poses.size());
     for (size_t i = 0; i < poses.size(); ++i) {
       state.poses.push_back(WorldPose(i));
+    }
+    state.sensor_from_rig.reserve(sensor_from_rig_ptrs.size());
+    for (size_t i = 0; i < sensor_from_rig_ptrs.size(); ++i) {
+      state.sensor_from_rig.push_back(WorldSensorFromRig(i));
     }
     state.points.reserve(points.size());
     for (size_t i = 0; i < points.size(); ++i) {
@@ -287,12 +340,29 @@ struct Problem {
           (cam_params[prior.camera][prior.param_idx] - prior.target);
       cost += residual * residual;
     }
+    for (const auto& prior : position_priors) {
+      const Rigid3d cam_from_world =
+          prior.sensor_from_rig > 0
+              ? (state.sensor_from_rig[prior.sensor_from_rig] *
+                 state.poses[prior.pose])
+              : state.poses[prior.pose];
+      const Eigen::Vector3d err =
+          prior.position - cam_from_world.TgtOriginInSrc();
+      const double sq_err = (prior.sqrt_info * err).squaredNorm();
+      if (position_prior_loss != nullptr) {
+        double rho[3];
+        position_prior_loss->Evaluate(sq_err, rho);
+        cost += rho[0];
+      } else {
+        cost += sq_err;
+      }
+    }
     for (const auto& obs : scene.observations) {
       const Eigen::Vector3d rig_xyz =
           state.poses[obs.pose] * state.points[obs.point];
       const Eigen::Vector3d cam_xyz =
           obs.sensor_from_rig > 0
-              ? (sensor_from_rig[obs.sensor_from_rig] * rig_xyz)
+              ? (state.sensor_from_rig[obs.sensor_from_rig] * rig_xyz)
               : rig_xyz;
       const CameraModelId model_id = cameras[obs.camera]->model_id;
       const std::vector<double>& params = cam_params[obs.camera];
@@ -326,6 +396,12 @@ struct Problem {
   void Commit(const CandidateState& candidate) const {
     for (size_t i = 0; i < poses.size(); ++i) {
       *poses[i] = candidate.poses[i];
+    }
+    for (size_t i = 1; i < sensor_from_rig_ptrs.size(); ++i) {
+      if (scene.sensor_from_rig[i].refine_rotation ||
+          scene.sensor_from_rig[i].refine_translation) {
+        *sensor_from_rig_ptrs[i] = candidate.sensor_from_rig[i];
+      }
     }
     for (size_t i = 0; i < cameras.size(); ++i) {
       const auto& cam = scene.cameras[i];
@@ -398,13 +474,15 @@ bool HasSufficientTrackLength(const Point3D& point,
 
 Problem BuildProblem(const BundleAdjustmentOptions& options,
                      const BundleAdjustmentConfig& config,
-                     Reconstruction& reconstruction) {
+                     Reconstruction& reconstruction,
+                     const std::vector<PosePrior>& active_pose_priors) {
   Problem problem;
   auto& scene = problem.scene;
 
   // Count active observations per 3D point across configured images and
   // external track observations of explicitly added variable/constant points.
   FlatHashMap<point3D_t, size_t> point_num_observations;
+  FlatHashSet<sensor_t> active_sensor_ids;
   std::vector<image_t> image_ids(config.Images().begin(),
                                  config.Images().end());
   std::sort(image_ids.begin(), image_ids.end());
@@ -418,12 +496,7 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
       throw std::invalid_argument("Unsupported camera model for cuNLS: " +
                                   camera.ModelName());
     }
-    if (options.refine_sensor_from_rig && !image.IsRefInFrame() &&
-        !config.HasConstantSensorFromRigPose(image.DataId().sensor_id)) {
-      throw std::invalid_argument(
-          "cuNLS does not support refine_sensor_from_rig=true for "
-          "non-reference rig sensors");
-    }
+    bool image_has_obs = false;
     for (const Point2D& observation : image.Points2D()) {
       if (!observation.HasPoint3D() ||
           config.IsIgnoredPoint(observation.point3D_id)) {
@@ -436,7 +509,15 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
         continue;
       }
       point_num_observations[observation.point3D_id] += 1;
+      image_has_obs = true;
     }
+    if (image_has_obs) {
+      active_sensor_ids.insert(image.CameraPtr()->SensorId());
+    }
+  }
+  for (const PosePrior& pose_prior : active_pose_priors) {
+    const Image& image = reconstruction.Image(pose_prior.corr_data_id.id);
+    active_sensor_ids.insert(image.CameraPtr()->SensorId());
   }
 
   auto count_external = [&](const point3D_t point_id) {
@@ -527,19 +608,40 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
     return it->second;
   };
 
-  auto get_or_create_sfr = [&](const Image& image) -> int {
+  auto is_variable_sfr = [&](const Image& image) -> bool {
+    if (image.IsRefInFrame() || !options.refine_sensor_from_rig) {
+      return false;
+    }
+    const sensor_t sensor_id = image.CameraPtr()->SensorId();
+    if (config.HasConstantSensorFromRigPose(sensor_id)) {
+      return false;
+    }
+    // Keep sensor_from_rig constant when the rig's reference sensor is not
+    // part of the problem, matching ParameterizeRigsAndFrames in Ceres BA.
+    const Rig& rig = *image.FramePtr()->RigPtr();
+    return active_sensor_ids.count(rig.RefSensorId()) != 0;
+  };
+
+  auto get_or_create_sfr = [&](Image& image, const bool variable_sfr) -> int {
     if (image.IsRefInFrame()) {
       return 0;
     }
-    const Frame& frame = *image.FramePtr();
-    const sensor_t sensor_id = image.DataId().sensor_id;
+    Frame& frame = *image.FramePtr();
+    const sensor_t sensor_id = image.CameraPtr()->SensorId();
     const auto [it, inserted] = sfr_indices.try_emplace(
         {frame.RigId(), sensor_id},
-        static_cast<int>(problem.sensor_from_rig.size()));
+        static_cast<int>(problem.sensor_from_rig_ptrs.size()));
     if (inserted) {
-      problem.sensor_from_rig.push_back(
-          frame.RigPtr()->SensorFromRig(sensor_id));
-      scene.sensor_from_rig.emplace_back();
+      Rigid3d& sfr = frame.RigPtr()->SensorFromRig(sensor_id);
+      sfr.rotation().normalize();
+      problem.sensor_from_rig_ptrs.push_back(&sfr);
+      auto& pose = scene.sensor_from_rig.emplace_back();
+      pose.refine_rotation = variable_sfr;
+      pose.refine_translation = variable_sfr;
+    } else if (variable_sfr) {
+      auto& pose = scene.sensor_from_rig[it->second];
+      pose.refine_rotation = true;
+      pose.refine_translation = true;
     }
     return it->second;
   };
@@ -570,10 +672,12 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
   for (const image_t id : image_ids) {
     Image& image = reconstruction.Image(id);
     Frame& frame = *image.FramePtr();
+    frame.RigFromWorld().rotation().normalize();
     Camera& camera = *image.CameraPtr();
     const bool variable_pose =
         options.refine_rig_from_world &&
         !config.HasConstantRigFromWorldPose(frame.FrameId());
+    const bool variable_sfr = is_variable_sfr(image);
     const bool constant_camera =
         config.HasConstantCamIntrinsics(camera.camera_id);
     const auto refine = BuildRefineMask(options, camera, constant_camera);
@@ -593,13 +697,13 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
         continue;
       }
       const bool fixed_point = is_point_fixed(point_id);
-      if (fixed_point && !variable_pose && fixed_camera) {
+      if (fixed_point && !variable_pose && fixed_camera && !variable_sfr) {
         continue;
       }
       if (pose_index < 0) {
         pose_index = get_or_create_pose(frame, variable_pose);
         camera_index = get_or_create_camera(camera, constant_camera);
-        sfr_index = get_or_create_sfr(image);
+        sfr_index = get_or_create_sfr(image, variable_sfr);
       }
       const int point_index = get_or_create_point(point_id, point, fixed_point);
       scene.observations.push_back({pose_index,
@@ -633,11 +737,14 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
           std::none_of(scene.cameras[camera_index].refine.begin(),
                        scene.cameras[camera_index].refine.end(),
                        [](bool active) { return active; });
-      if (fixed_point && camera_is_fixed) {
+      const int sfr_index = get_or_create_sfr(image, /*variable_sfr=*/false);
+      const bool sfr_is_fixed =
+          !scene.sensor_from_rig[sfr_index].refine_rotation &&
+          !scene.sensor_from_rig[sfr_index].refine_translation;
+      if (fixed_point && camera_is_fixed && sfr_is_fixed) {
         continue;
       }
       const int pose_index = get_or_create_pose(frame, /*variable_pose=*/false);
-      const int sfr_index = get_or_create_sfr(image);
       const int point_index = get_or_create_point(point_id, point, fixed_point);
       const Point2D& point2D = image.Point2D(el.point2D_idx);
       scene.observations.push_back({pose_index,
@@ -653,6 +760,27 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
   }
   for (const point3D_t point_id : config.ConstantPoints()) {
     add_external_observations(point_id);
+  }
+
+  // Add camera position priors (including images without visual observations).
+  for (const PosePrior& pose_prior : active_pose_priors) {
+    Image& image = reconstruction.Image(pose_prior.corr_data_id.id);
+    Frame& frame = *image.FramePtr();
+    frame.RigFromWorld().rotation().normalize();
+    const bool variable_pose =
+        options.refine_rig_from_world &&
+        !config.HasConstantRigFromWorldPose(frame.FrameId());
+    const bool variable_sfr = is_variable_sfr(image);
+    if (!variable_pose && !variable_sfr) {
+      continue;
+    }
+    const int pose_index = get_or_create_pose(frame, variable_pose);
+    const int sfr_index = get_or_create_sfr(image, variable_sfr);
+    problem.position_priors.push_back({pose_index,
+                                       sfr_index,
+                                       pose_prior.position,
+                                       internal::ComputeLeftSqrtInformation<3>(
+                                           pose_prior.position_covariance)});
   }
 
   // Add soft Gaussian priors on variable perspective extra parameters using
@@ -695,8 +823,15 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
  public:
   CuNLSBundleAdjuster(const BundleAdjustmentOptions& options,
                       const BundleAdjustmentConfig& config,
-                      Reconstruction& reconstruction)
-      : BundleAdjuster(options, config), reconstruction_(reconstruction) {}
+                      Reconstruction& reconstruction,
+                      const BundleAdjustmentPriors& priors)
+      : BundleAdjuster(options, config), reconstruction_(reconstruction) {
+    for (const image_t image_id : config_.Images()) {
+      CheckImageConsistency(image_id, reconstruction_);
+    }
+    active_pose_priors_ = AlignReconstructionToPosePositionPriors(
+        options_, config_, reconstruction_, priors.pose_priors);
+  }
 
   std::shared_ptr<BundleAdjustmentSummary> Solve() override {
     auto summary = std::make_shared<BundleAdjustmentSummary>();
@@ -704,24 +839,31 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
       summary->termination_type = BundleAdjustmentTerminationType::USER_FAILURE;
       return summary;
     }
-    Problem problem = BuildProblem(options_, config_, reconstruction_);
+    Problem problem =
+        BuildProblem(options_, config_, reconstruction_, active_pose_priors_);
     const auto& scene = problem.scene;
-    if (scene.observations.empty()) {
+    if (scene.observations.empty() && problem.position_priors.empty()) {
       summary->termination_type = BundleAdjustmentTerminationType::CONVERGENCE;
       return summary;
     }
     summary->num_reprojection_observations =
         static_cast<int>(scene.observations.size());
-    summary->num_residuals = 2 * summary->num_reprojection_observations +
-                             static_cast<int>(scene.priors.size());
+    summary->num_residuals =
+        2 * summary->num_reprojection_observations +
+        static_cast<int>(scene.priors.size()) +
+        3 * static_cast<int>(problem.position_priors.size());
 
     problem.Normalize();
     const std::unique_ptr<ceres::LossFunction> reprojection_loss =
         CreateCeresLossFunction(options_.cunls->loss_function_type,
                                 options_.cunls->loss_function_scale,
                                 options_.cunls->loss_function_weight);
-    const CandidateState initial =
-        problem.EvaluateCandidate(reprojection_loss.get());
+    const std::unique_ptr<ceres::LossFunction> position_prior_loss =
+        CreateCeresLossFunction(
+            options_.cunls->prior_position_loss_function_type,
+            options_.cunls->prior_position_loss_scale);
+    const CandidateState initial = problem.EvaluateCandidate(
+        reprojection_loss.get(), position_prior_loss.get());
     const double initial_cost = initial.cost;
     THROW_CHECK(std::isfinite(initial_cost))
         << "Invalid initial cuNLS projection";
@@ -739,6 +881,10 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
         ToCuNLSLossType(options_.cunls->loss_function_type);
     solve_options.loss_scale = options_.cunls->loss_function_scale;
     solve_options.loss_weight = options_.cunls->loss_function_weight;
+    solve_options.prior_position_loss_type =
+        ToCuNLSLossType(options_.cunls->prior_position_loss_function_type);
+    solve_options.prior_position_loss_scale =
+        options_.cunls->prior_position_loss_scale;
     const auto result = cunls_solver::Solve(solve_options, problem.scene);
     if (options_.check_if_stopped && options_.check_if_stopped()) {
       summary->termination_type = BundleAdjustmentTerminationType::USER_FAILURE;
@@ -750,8 +896,8 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
       return summary;
     }
 
-    const CandidateState candidate =
-        problem.EvaluateCandidate(reprojection_loss.get());
+    const CandidateState candidate = problem.EvaluateCandidate(
+        reprojection_loss.get(), position_prior_loss.get());
     const double final_cost = candidate.cost;
     // At or near a stationary point, rounding to FP32 can make a step slightly
     // worse in FP64. Never commit a non-improving step or one that creates more
@@ -782,6 +928,7 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
 
  private:
   Reconstruction& reconstruction_;
+  std::vector<PosePrior> active_pose_priors_;
 };
 
 }  // namespace
@@ -790,11 +937,14 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
 std::unique_ptr<BundleAdjuster> CreateDefaultCuNLSBundleAdjuster(
     const BundleAdjustmentOptions& options,
     const BundleAdjustmentConfig& config,
-    Reconstruction& reconstruction) {
+    Reconstruction& reconstruction,
+    const BundleAdjustmentPriors& priors) {
   THROW_CHECK(options.backend == BundleAdjustmentBackend::CUNLS);
 #ifdef COLMAP_CUNLS_ENABLED
-  return std::make_unique<CuNLSBundleAdjuster>(options, config, reconstruction);
+  return std::make_unique<CuNLSBundleAdjuster>(
+      options, config, reconstruction, priors);
 #else
+  (void)priors;
   LOG(FATAL_THROW)
       << "cuNLS BA backend selected but COLMAP was built without "
          "CUNLS_ENABLED; rebuild with -DCUNLS_ENABLED=ON to use it";

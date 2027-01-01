@@ -2,11 +2,16 @@
 
 #include "colmap/estimators/bundle_adjustment.h"
 
+#include "colmap/estimators/alignment.h"
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 #include "colmap/estimators/bundle_adjustment_cunls.h"
+#include "colmap/math/math.h"
 #include "colmap/sensor/models.h"
 #include "colmap/util/hash_containers.h"
+
+#include <algorithm>
+#include <cmath>
 
 namespace colmap {
 
@@ -325,7 +330,6 @@ bool BundleAdjustmentOptions::Check() const {
 #else
     CHECK_OPTION(cunls != nullptr);
     CHECK_OPTION(cunls->Check());
-    CHECK_OPTION(!pose_prior.use_position);
     return true;
 #endif
   }
@@ -334,6 +338,82 @@ bool BundleAdjustmentOptions::Check() const {
   CHECK_OPTION(camera_bounds.mode != CameraParamBoundsMode::ON ||
                backend != BundleAdjustmentBackend::CASPAR);
   return THROW_CHECK_NOTNULL(ceres)->Check();
+}
+
+std::vector<PosePrior> AlignReconstructionToPosePositionPriors(
+    const BundleAdjustmentOptions& options,
+    const BundleAdjustmentConfig& config,
+    Reconstruction& reconstruction,
+    std::vector<PosePrior> pose_priors) {
+  if (!options.pose_prior.use_position) {
+    return {};
+  }
+
+  // Convert WGS84 priors to ENU before filtering so that the ENU origin does
+  // not depend on which subset of images is optimized.
+  ConvertPosePriorsToENU(pose_priors);
+  pose_priors.erase(
+      std::remove_if(pose_priors.begin(),
+                     pose_priors.end(),
+                     [&](const PosePrior& pose_prior) {
+                       return !pose_prior.HasPosition() ||
+                              pose_prior.corr_data_id.sensor_id.type !=
+                                  SensorType::CAMERA ||
+                              !config.HasImage(pose_prior.corr_data_id.id);
+                     }),
+      pose_priors.end());
+  SetPosePriorPositionCovariances(
+      options.pose_prior.position_stddev,
+      options.pose_prior.overwrite_position_covariance,
+      pose_priors);
+  if (pose_priors.size() < 3) {
+    return {};
+  }
+
+  const bool has_variable_rig_from_world =
+      options.refine_rig_from_world &&
+      !options.constant_rig_from_world_rotation &&
+      std::any_of(config.Images().begin(),
+                  config.Images().end(),
+                  [&](const image_t image_id) {
+                    return !config.HasConstantRigFromWorldPose(
+                        reconstruction.Image(image_id).FrameId());
+                  });
+  if (!has_variable_rig_from_world) {
+    LOG_IF(WARNING,
+           options.refine_rig_from_world &&
+               options.constant_rig_from_world_rotation)
+        << "Position priors require variable rig_from_world rotations; "
+           "ignoring position priors.";
+    return {};
+  }
+
+  Sim3d metric_from_orig;
+  if (!AlignReconstructionToPosePriors(
+          reconstruction,
+          pose_priors,
+          options.pose_prior.position_alignment_ransac,
+          &metric_from_orig)) {
+    LOG(WARNING) << "Alignment w.r.t. prior positions failed";
+    return {};
+  }
+  reconstruction.Transform(metric_from_orig);
+  reconstruction.SetHasMetricScale(true);
+
+  if (VLOG_IS_ON(2)) {
+    std::vector<double> verr2_wrt_prior;
+    verr2_wrt_prior.reserve(pose_priors.size());
+    for (const auto& pose_prior : pose_priors) {
+      const auto& image = reconstruction.Image(pose_prior.corr_data_id.id);
+      verr2_wrt_prior.push_back(
+          (image.ProjectionCenter() - pose_prior.position).squaredNorm());
+    }
+    VLOG(2) << "Alignment error w.r.t. prior positions:\n"
+            << "  - rmse:   " << std::sqrt(Mean(verr2_wrt_prior)) << '\n'
+            << "  - median: " << std::sqrt(Median(verr2_wrt_prior)) << '\n';
+  }
+
+  return pose_priors;
 }
 
 std::unique_ptr<BundleAdjuster> CreateDefaultBundleAdjuster(
@@ -348,7 +428,8 @@ std::unique_ptr<BundleAdjuster> CreateDefaultBundleAdjuster(
     case BundleAdjustmentBackend::CASPAR:
       return CreateDefaultCasparBundleAdjuster(options, config, reconstruction);
     case BundleAdjustmentBackend::CUNLS:
-      return CreateDefaultCuNLSBundleAdjuster(options, config, reconstruction);
+      return CreateDefaultCuNLSBundleAdjuster(
+          options, config, reconstruction, priors);
   }
   LOG(FATAL_THROW) << "Unknown bundle adjustment backend: "
                    << static_cast<int>(options.backend);

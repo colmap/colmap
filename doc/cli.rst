@@ -478,12 +478,12 @@ available as ``colmap [command]``:
           --BundleAdjustmentCuNLS.max_num_iterations 50
 
   cuNLS supports standalone and mapper (local and global) bundle adjustment of
-  models with all COLMAP camera models, constant ``sensor_from_rig`` extrinsics,
-  camera parameter bounds, and all COLMAP robust loss functions (``TRIVIAL``,
-  ``SOFT_L1``, ``CAUCHY``, ``HUBER``, ``GEMAN_MCCLURE``). Position priors are
-  unsupported. The solver works in single precision in a centered and scaled
-  coordinate system. COLMAP checks the objective in double precision before
-  applying an update.
+  models with all COLMAP camera models, variable and constant
+  ``sensor_from_rig`` extrinsics, camera parameter bounds, camera position
+  priors, and all COLMAP robust loss functions (``TRIVIAL``, ``SOFT_L1``,
+  ``CAUCHY``, ``HUBER``, ``GEMAN_MCCLURE``). The solver works in single
+  precision in a centered and scaled coordinate system. COLMAP checks the
+  objective in double precision before applying an update.
 
 - ``database_cleaner``: Clean specific or all database tables.
 
