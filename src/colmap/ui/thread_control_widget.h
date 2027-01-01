@@ -16,7 +16,8 @@ class ThreadControlWidget : public QWidget {
 
   void StartThread(const QString& progress_text,
                    bool stoppable,
-                   std::unique_ptr<Thread> thread);
+                   std::unique_ptr<Thread> thread,
+                   const QString& notification_message = {});
   void StartFunction(const QString& progress_text,
                      const std::function<void()>& func);
 
@@ -24,6 +25,7 @@ class ThreadControlWidget : public QWidget {
   QProgressDialog* progress_bar_;
   QAction* destructor_;
   std::unique_ptr<Thread> thread_;
+  QString notification_message_;
 };
 
 }  // namespace colmap

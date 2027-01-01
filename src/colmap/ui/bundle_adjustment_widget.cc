@@ -185,7 +185,10 @@ void BundleAdjustmentWidget::Run() {
   }
 
   thread_control_widget_->StartThread(
-      "Bundle adjusting...", true, std::move(thread));
+      "Bundle adjusting...",
+      true,
+      std::move(thread),
+      tr("Bundle adjustment finished. Check COLMAP for results."));
 }
 
 void BundleAdjustmentWidget::Render() { main_window_->RenderNow(); }

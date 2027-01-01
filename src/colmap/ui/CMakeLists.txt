@@ -32,6 +32,7 @@ COLMAP_ADD_LIBRARY(
         mesh_painter.h mesh_painter.cc
         model_viewer_widget.h model_viewer_widget.cc
         movie_grabber_widget.h movie_grabber_widget.cc
+        notification.h
         options_widget.h options_widget.cc
         painter_base.h painter_base.cc
         point_painter.h point_painter.cc
@@ -54,6 +55,13 @@ COLMAP_ADD_LIBRARY(
         colmap_controllers
         ${COLMAP_UI_QT_LIBS}
 )
+if(APPLE)
+    # CMake versions before 3.16 do not have a dedicated OBJCXX language.
+    set_source_files_properties(notification_mac.mm PROPERTIES
+        LANGUAGE CXX COMPILE_FLAGS "-x objective-c++ -fobjc-arc")
+    target_sources(colmap_ui PRIVATE notification_mac.mm)
+    target_link_libraries(colmap_ui PRIVATE "-framework Foundation" "-framework UserNotifications")
+endif()
 if(MVS_ENABLED)
     target_link_libraries(colmap_ui PUBLIC colmap_mvs)
 endif()

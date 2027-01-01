@@ -94,6 +94,8 @@ class Thread {
   bool IsPaused();
   bool IsRunning();
   bool IsFinished();
+  // Whether an exception has been captured and not yet rethrown by Wait().
+  bool HasError();
 
   // To be called from inside the main run function. This blocks the main
   // caller, if the thread is paused, until the thread is resumed.

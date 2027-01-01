@@ -77,6 +77,13 @@ def test_incremental_pipeline_callback_last_image() -> None:
     )
 
 
+def test_incremental_pipeline_callback_successful_reconstruction() -> None:
+    assert (
+        pycolmap.IncrementalPipelineCallback.SUCCESSFUL_RECONSTRUCTION_CALLBACK
+        is not None
+    )
+
+
 def test_incremental_pipeline_status_success() -> None:
     assert pycolmap.IncrementalPipelineStatus.SUCCESS is not None
 
