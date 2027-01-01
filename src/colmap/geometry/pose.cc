@@ -174,8 +174,8 @@ Eigen::Quaterniond AverageQuaternions(
     const std::vector<double>& weights) {
   THROW_CHECK_EQ(quats.size(), weights.size());
 
-  // Convert quaternions to coefficient matrix (each column is a quaternion).
-  Eigen::Matrix4Xd qmat(4, quats.size());
+  // Match AverageUnitVectors' input type to avoid a copy.
+  Eigen::MatrixXd qmat(4, quats.size());
   for (size_t i = 0; i < quats.size(); ++i) {
     qmat.col(i) = quats[i].normalized().coeffs();
   }
