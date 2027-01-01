@@ -27,9 +27,6 @@ void BuildParentsFromAdjacencyList(
   parents.assign(num_nodes, -1);
   parents[root] = root;
 
-  std::vector<char> visited(num_nodes, false);
-  visited[root] = true;
-
   std::queue<int> queue;
   queue.push(root);
 
@@ -38,8 +35,7 @@ void BuildParentsFromAdjacencyList(
     queue.pop();
 
     for (const int neighbor : adjacency_list[current]) {
-      if (!visited[neighbor]) {
-        visited[neighbor] = true;
+      if (parents[neighbor] == -1) {
         parents[neighbor] = current;
         queue.push(neighbor);
       }
