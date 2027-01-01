@@ -40,6 +40,11 @@ struct LomaExtractionOptions {
   // Descriptor for FeatureExtractorType::LOMA_B128 (dedode_b, VGG-only).
   std::string descriptor_b128_model_path = kDefaultLomaB128DescriptorUri;
 
+  // Release unused CUDA memory after each LOMA_B detector and descriptor run.
+  // This can reduce peak memory use but reallocation may slow down extraction.
+  // Ignored on CPU, CoreML and LOMA_B128.
+  bool shrink_cuda_arenas = false;
+
   bool Check() const;
 };
 

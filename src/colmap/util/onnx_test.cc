@@ -93,13 +93,17 @@ TEST(ONNXModelTest, MetadataAndInference) {
   const std::vector<int64_t> input_shape{1, 2};
   std::vector<Ort::Value> inputs;
   inputs.push_back(MakeTensor(&input_data, input_shape));
-  const std::vector<Ort::Value> outputs = model.Run(inputs);
+  // Requests to release CUDA memory must be harmless on CPU sessions.
+  for (const bool shrink_cuda_arena : {false, true}) {
+    const std::vector<Ort::Value> outputs =
+        model.Run(inputs, shrink_cuda_arena);
 
-  ASSERT_EQ(outputs.size(), 1);
-  EXPECT_EQ(outputs[0].GetTensorTypeAndShapeInfo().GetShape(), input_shape);
-  const float* output_data = outputs[0].GetTensorData<float>();
-  EXPECT_FLOAT_EQ(output_data[0], input_data[0]);
-  EXPECT_FLOAT_EQ(output_data[1], input_data[1]);
+    ASSERT_EQ(outputs.size(), 1);
+    EXPECT_EQ(outputs[0].GetTensorTypeAndShapeInfo().GetShape(), input_shape);
+    const float* output_data = outputs[0].GetTensorData<float>();
+    EXPECT_FLOAT_EQ(output_data[0], input_data[0]);
+    EXPECT_FLOAT_EQ(output_data[1], input_data[1]);
+  }
 }
 
 TEST(ONNXModelTest, RunWithOutputMemoryInfo) {

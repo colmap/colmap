@@ -197,7 +197,13 @@ class LomaFeatureExtractor : public FeatureExtractor {
                                          ? det_inputs_unordered[0]
                                          : det_inputs_unordered[1]));
     }
-    const std::vector<Ort::Value> det_outputs = detector_.Run(det_inputs);
+    // The two sessions run sequentially but retain separate CUDA arenas.
+    // Release unused memory before the next stage, even on the first image.
+    const bool shrink_cuda_arenas =
+        options_.type == FeatureExtractorType::LOMA_B &&
+        options_.loma->shrink_cuda_arenas;
+    const std::vector<Ort::Value> det_outputs =
+        detector_.Run(det_inputs, shrink_cuda_arenas);
     THROW_CHECK_EQ(det_outputs.size(), 2);
 
     const int64_t num_kpts =
@@ -229,7 +235,8 @@ class LomaFeatureExtractor : public FeatureExtractor {
                                           ? desc_inputs_unordered[0]
                                           : desc_inputs_unordered[1]));
     }
-    const std::vector<Ort::Value> desc_outputs = descriptor_.Run(desc_inputs);
+    const std::vector<Ort::Value> desc_outputs =
+        descriptor_.Run(desc_inputs, shrink_cuda_arenas);
     THROW_CHECK_EQ(desc_outputs.size(), 1);
     const float* desc_data = desc_outputs[0].GetTensorData<float>();
 

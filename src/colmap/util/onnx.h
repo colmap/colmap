@@ -130,8 +130,10 @@ class ONNXModel {
             bool allow_session_replicas = true,
             bool shrink_arena_when_memory_low = false);
 
-  std::vector<Ort::Value> Run(
-      const std::vector<Ort::Value>& input_tensors) const;
+  // Optionally release unused CUDA arena memory after this run, regardless
+  // of the amount of free memory before the run. Ignored by other providers.
+  std::vector<Ort::Value> Run(const std::vector<Ort::Value>& input_tensors,
+                              bool shrink_cuda_arena = false) const;
 
   // Same as above, but the outputs are allocated in the given memory, e.g., on
   // the GPU or in page-locked host memory, so that they can be passed to
@@ -175,10 +177,7 @@ class ONNXModel {
   template <typename RunFn>
   std::vector<Ort::Value> RunWithLimiter(RunFn&& run_fn) const;
 
-  // Run options that release the session's unused GPU arena memory after the
-  // run, when shrink_arena_when_memory_low is set and the device is running
-  // low on memory.
-  Ort::RunOptions CreateRunOptions() const;
+  Ort::RunOptions CreateRunOptions(bool shrink_cuda_arena = false) const;
 
   std::string model_path_;
   int num_eff_threads_ = 1;
