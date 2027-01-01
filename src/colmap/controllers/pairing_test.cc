@@ -79,27 +79,121 @@ TEST(VocabTreePairGenerator, Nominal) {
   {
     options.num_images = 3;
     VocabTreePairGenerator generator(options, database);
-    for (int i = 0; i < kNumImages; ++i) {
+    std::vector<std::pair<image_t, image_t>> all_pairs;
+    while (!generator.HasFinished()) {
       const auto pairs = generator.Next();
-      EXPECT_EQ(pairs.size(), options.num_images);
-      EXPECT_EQ(
-          (std::set<std::pair<image_t, image_t>>(pairs.begin(), pairs.end())
-               .size()),
-          pairs.size());
+      all_pairs.insert(all_pairs.end(), pairs.begin(), pairs.end());
     }
     EXPECT_TRUE(generator.Next().empty());
     EXPECT_TRUE(generator.HasFinished());
+    EXPECT_GT(all_pairs.size(), 0u);
+    EXPECT_LE(all_pairs.size(),
+              static_cast<size_t>(kNumImages * (kNumImages - 1) / 2));
+    // All pairs are non-self and globally unique as unordered pairs.
+    FlatHashSet<image_pair_t> unique_pairs;
+    for (const auto& [id1, id2] : all_pairs) {
+      EXPECT_NE(id1, id2);
+      EXPECT_TRUE(unique_pairs.insert(ImagePairToPairId(id1, id2)).second);
+    }
+
+    // Reset() cleanly replays the same generator.
+    generator.Reset();
+    EXPECT_FALSE(generator.HasFinished());
+    EXPECT_EQ(generator.AllPairs().size(), all_pairs.size());
   }
 
   {
     options.num_images = 100;
     VocabTreePairGenerator generator(options, database);
-    for (int i = 0; i < kNumImages; ++i) {
-      const auto pairs = generator.Next();
-      EXPECT_EQ(pairs.size(), kNumImages);
-    }
+    const auto all_pairs = generator.AllPairs();
+    EXPECT_EQ(all_pairs.size(),
+              static_cast<size_t>(kNumImages * (kNumImages - 1) / 2));
     EXPECT_TRUE(generator.Next().empty());
     EXPECT_TRUE(generator.HasFinished());
+  }
+
+  // Zero-thread config normalizes queue capacity and does not deadlock.
+  {
+    options.num_images = 3;
+    options.num_threads = 0;
+    VocabTreePairGenerator generator(options, database);
+    EXPECT_GT(generator.AllPairs().size(), 0u);
+  }
+}
+
+TEST(VocabTreePairGenerator, BatchesRespectCacheSizeAndMidStreamReset) {
+  constexpr int kNumImages = 12;
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  CreateSyntheticDatabase(kNumImages, *database);
+
+  VocabTreePairingOptions options;
+  options.num_images = 2;  // CacheSize() == 10 < kNumImages -> multiple batches
+  options.num_threads = 1;
+  options.vocab_tree_path = CreateTestDir() / "vocab_tree.bin";
+  // NOLINTNEXTLINE(clang-analyzer-optin.cplusplus.VirtualCall)
+  CreateSyntheticVisualIndex()->Write(options.vocab_tree_path);
+
+  VocabTreePairGenerator generator(options, database);
+  size_t num_batches = 0;
+  FlatHashSet<image_pair_t> full_pairs;
+  while (!generator.HasFinished()) {
+    const auto batch = generator.Next();
+    ++num_batches;
+    FlatHashSet<image_t> batch_images;
+    for (const auto& [id1, id2] : batch) {
+      batch_images.insert(id1);
+      batch_images.insert(id2);
+      EXPECT_TRUE(full_pairs.insert(ImagePairToPairId(id1, id2)).second);
+    }
+    EXPECT_LE(batch_images.size(), options.CacheSize());
+  }
+  EXPECT_GE(num_batches, 2u);
+
+  // Mid-stream Reset() drains in-flight work and reproduces the full pair set.
+  generator.Reset();
+  EXPECT_FALSE(generator.Next().empty());
+  EXPECT_FALSE(generator.HasFinished());
+  generator.Reset();
+  FlatHashSet<image_pair_t> replayed_pairs;
+  for (const auto& [id1, id2] : generator.AllPairs()) {
+    replayed_pairs.insert(ImagePairToPairId(id1, id2));
+  }
+  EXPECT_EQ(replayed_pairs, full_pairs);
+
+  // Destroying a partially consumed generator tears down workers cleanly.
+  generator.Reset();
+  EXPECT_FALSE(generator.Next().empty());
+}
+
+TEST(VocabTreePairGenerator, SkipsImagesWithoutDescriptors) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  CreateSyntheticDatabase(/*num_images=*/4, *database);
+  Image missing_desc_image;
+  missing_desc_image.SetName("missing_desc.jpg");
+  missing_desc_image.SetCameraId(database->ReadAllImages().front().CameraId());
+  const image_t missing_id = database->WriteImage(missing_desc_image);
+
+  VocabTreePairingOptions options;
+  options.num_images = 3;
+  options.vocab_tree_path = CreateTestDir() / "vocab_tree.bin";
+  // NOLINTNEXTLINE(clang-analyzer-optin.cplusplus.VirtualCall)
+  CreateSyntheticVisualIndex()->Write(options.vocab_tree_path);
+
+  {
+    VocabTreePairGenerator generator(options, database);
+    const auto pairs = generator.AllPairs();
+    EXPECT_GT(pairs.size(), 0u);
+    for (const auto& [id1, id2] : pairs) {
+      EXPECT_NE(id1, missing_id);
+      EXPECT_NE(id2, missing_id);
+    }
+  }
+
+  database->ClearDescriptors();
+  {
+    VocabTreePairGenerator generator(options, database);
+    EXPECT_TRUE(generator.HasFinished());
+    EXPECT_TRUE(generator.Next().empty());
   }
 }
 
@@ -152,21 +246,25 @@ TEST(VocabTreePairGenerator, DoesNotDeadlockOnFailedQuery) {
   CreateSyntheticVisualIndex()->Write(options.vocab_tree_path);
   options.num_images = 3;
 
-  // Query a set of images that includes an invalid image identifier. Querying
-  // the invalid image fails inside the worker thread. Even so, the generator
-  // must not deadlock and must produce one result per query image. Regression
-  // test for a hang where a failing query never pushed a result and the
-  // consumer blocked indefinitely on the result queue (GH #4456).
+  // Query a set of images where the pair filter throws on one image. Even so,
+  // the generator must not deadlock and must finish cleanly (GH #4456).
   std::vector<image_t> query_image_ids;
-  query_image_ids.reserve(images.size() + 1);
+  query_image_ids.reserve(images.size());
   for (const auto& image : images) {
     query_image_ids.push_back(image.ImageId());
   }
-  const image_t kInvalidQueryImageId = 1000;
-  query_image_ids.push_back(kInvalidQueryImageId);
-
-  VocabTreePairGenerator generator(options, database, query_image_ids);
-  for (size_t i = 0; i < query_image_ids.size(); ++i) {
+  const image_t failing_image_id = images.back().ImageId();
+  VocabTreePairGenerator generator(
+      options,
+      database,
+      query_image_ids,
+      [failing_image_id](const image_t id1, const image_t /*id2*/) {
+        if (id1 == failing_image_id) {
+          throw std::runtime_error("simulated query failure");
+        }
+        return true;
+      });
+  while (!generator.HasFinished()) {
     generator.Next();
   }
   EXPECT_TRUE(generator.Next().empty());
@@ -362,12 +460,10 @@ TEST(SequentialPairGenerator, LoopDetectionMinIndexDistance) {
     image_id_to_idx.emplace(images[i].ImageId(), i);
   }
 
-  const int num_loop_detection_queries =
-      (kNumImages + options.loop_detection_period - 1) /
-      options.loop_detection_period;
-  for (int i = 0; i < num_loop_detection_queries; ++i) {
+  size_t total_loop_pairs = 0;
+  while (!generator.HasFinished()) {
     const auto pairs = generator.Next();
-    ASSERT_EQ(pairs.size(), options.loop_detection_num_images);
+    total_loop_pairs += pairs.size();
     for (const auto& [image_id1, image_id2] : pairs) {
       const size_t image_idx1 = image_id_to_idx.at(image_id1);
       const size_t image_idx2 = image_id_to_idx.at(image_id2);
@@ -377,6 +473,7 @@ TEST(SequentialPairGenerator, LoopDetectionMinIndexDistance) {
       EXPECT_GE(image_idx_distance, options.loop_detection_min_index_distance);
     }
   }
+  EXPECT_GT(total_loop_pairs, 0u);
   EXPECT_TRUE(generator.Next().empty());
   EXPECT_TRUE(generator.HasFinished());
 }
