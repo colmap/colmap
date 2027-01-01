@@ -20,6 +20,11 @@ struct ManhattanWorldFrameEstimationOptions {
   double max_line_vp_distance = 0.5;
   // The maximum cosine distance between estimated axes to be inliers.
   double max_axis_distance = 0.05;
+  // The number of threads that read, undistort and detect lines in the images
+  // in parallel (-1: all cores). Each thread holds one full-resolution image.
+  // The vanishing point estimation remains sequential in image order, so the
+  // result does not depend on the number of threads.
+  int num_threads = -1;
 };
 
 // Estimate gravity vector by assuming gravity-aligned image orientation, i.e.

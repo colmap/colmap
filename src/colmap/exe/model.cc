@@ -799,6 +799,8 @@ int RunModelOrientationAligner(int argc, char** argv) {
 #endif
   options.AddDefaultOption("max_image_size",
                            &frame_estimation_options.max_image_size);
+  options.AddDefaultOption("num_threads",
+                           &frame_estimation_options.num_threads);
   if (!options.Parse(argc, argv)) {
     return EXIT_FAILURE;
   }
