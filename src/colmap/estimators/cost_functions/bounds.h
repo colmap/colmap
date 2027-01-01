@@ -15,6 +15,25 @@
 
 namespace colmap {
 
+// Clamps refined camera parameters into validated bounds, freezing any
+// parameter whose feasible interval is a singleton (lower == upper).
+inline void ClampAndFreezeCameraParamBounds(const CameraParamBounds& bounds,
+                                            double* params,
+                                            std::vector<bool>& is_const) {
+  const size_t num_params = bounds.lower.size();
+  THROW_CHECK_EQ(bounds.upper.size(), num_params);
+  THROW_CHECK_EQ(is_const.size(), num_params);
+  for (size_t idx = 0; idx < num_params; ++idx) {
+    if (is_const[idx]) {
+      continue;
+    }
+    params[idx] = std::clamp(params[idx], bounds.lower[idx], bounds.upper[idx]);
+    if (bounds.lower[idx] == bounds.upper[idx]) {
+      is_const[idx] = true;
+    }
+  }
+}
+
 // One-sided linear buffer residual on the outer margins of bounded camera
 // parameters (typically b = kBufferFrac * (u - l) with weight kWeight, capped
 // asymmetrically relative to the neutral default so neutral/valid interior
