@@ -104,8 +104,8 @@ class AutomaticReconstructionController : public Thread {
     // The random seed to use in all stages.
     int random_seed = -1;
 
-    // Whether to use the GPU in feature extraction, feature matching, and
-    // bundle adjustment.
+    // Whether to use the GPU in feature extraction, feature matching, global
+    // positioning, and bundle adjustment.
     bool use_gpu = true;
 
     // Index of the GPU used for GPU stages. For multi-GPU computation in

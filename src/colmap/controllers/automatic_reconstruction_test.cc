@@ -2,6 +2,13 @@
 
 #include "colmap/controllers/automatic_reconstruction.h"
 
+#include "colmap/controllers/global_pipeline.h"
+#include "colmap/controllers/hierarchical_pipeline.h"
+#include "colmap/controllers/option_manager.h"
+#if defined(COLMAP_MVS_ENABLED)
+#include "colmap/mvs/advancing_front_meshing.h"
+#include "colmap/mvs/fusion.h"
+#endif
 #include "colmap/scene/database.h"
 #include "colmap/scene/reconstruction_manager.h"
 #include "colmap/scene/reconstruction_matchers.h"
@@ -153,6 +160,57 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(AutomaticReconstructionController::Mapper::INCREMENTAL,
                       AutomaticReconstructionController::Mapper::HIERARCHICAL,
                       AutomaticReconstructionController::Mapper::GLOBAL));
+
+TEST(AutomaticReconstructionController, ForwardsThreadAndGpuOptions) {
+  const auto test_dir = CreateTestDir();
+  const auto workspace_path = test_dir / "workspace";
+  const auto image_path = test_dir / "images";
+  CreateDirIfNotExists(workspace_path);
+  CreateDirIfNotExists(image_path);
+
+  AutomaticReconstructionController::Options options;
+  options.workspace_path = workspace_path;
+  options.image_path = image_path;
+  options.extraction = false;
+  options.matching = false;
+  options.dense = false;
+  options.mapper = AutomaticReconstructionController::Mapper::GLOBAL;
+  options.num_threads = 2;
+  options.use_gpu = false;
+  options.gpu_index = "1";
+  options.ba_backend = BundleAdjustmentBackend::CASPAR;
+
+  // The database is empty, so the mapper returns without solving anything and
+  // the controller only writes its options.
+  AutomaticReconstructionController controller(
+      options, std::make_shared<ReconstructionManager>());
+  controller.Setup();
+  controller.Start();
+  controller.Wait();
+
+  OptionManager written_options;
+  written_options.AddGlobalMapperOptions();
+  written_options.AddHierarchicalMapperOptions();
+#if defined(COLMAP_MVS_ENABLED)
+  written_options.AddStereoFusionOptions();
+  written_options.AddAdvancingFrontMeshingOptions();
+#endif
+  ASSERT_TRUE(written_options.Read(workspace_path / "sparse/project.ini"));
+
+  const GlobalMapperOptions& global_mapper =
+      written_options.global_mapper->mapper;
+  EXPECT_FALSE(global_mapper.global_positioning.use_gpu);
+  EXPECT_EQ(global_mapper.global_positioning.gpu_index, "1");
+  EXPECT_FALSE(global_mapper.bundle_adjustment.ceres->use_gpu);
+  EXPECT_EQ(global_mapper.ba_gpu_index, "1");
+  EXPECT_EQ(global_mapper.bundle_adjustment.backend,
+            BundleAdjustmentBackend::CASPAR);
+  EXPECT_EQ(written_options.hierarchical_mapper->num_threads, 2);
+#if defined(COLMAP_MVS_ENABLED)
+  EXPECT_EQ(written_options.stereo_fusion->num_threads, 2);
+  EXPECT_EQ(written_options.advancing_front_meshing->num_threads, 2);
+#endif
+}
 
 }  // namespace
 }  // namespace colmap

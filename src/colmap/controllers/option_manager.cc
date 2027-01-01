@@ -228,6 +228,7 @@ void OptionManager::AddAllOptions() {
   AddBundleAdjustmentOptions();
   AddMapperOptions();
   AddGlobalMapperOptions();
+  AddHierarchicalMapperOptions();
 #if defined(COLMAP_MVS_ENABLED)
   AddPatchMatchStereoOptions();
   AddStereoFusionOptions();
