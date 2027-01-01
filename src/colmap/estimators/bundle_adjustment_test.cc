@@ -869,6 +869,7 @@ TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
   std::vector<CameraModelId> models;
   switch (GetParam()) {
     case BundleAdjustmentBackend::CERES:
+    case BundleAdjustmentBackend::CUNLS:
       models = {CameraModelId::kSimplePinhole,
                 CameraModelId::kPinhole,
                 CameraModelId::kSimpleRadial,
@@ -888,23 +889,6 @@ TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
     case BundleAdjustmentBackend::CASPAR:
       models = {CameraModelId::kPinhole, CameraModelId::kSimpleRadial};
       break;
-    case BundleAdjustmentBackend::CUNLS:
-      models = {CameraModelId::kSimplePinhole,
-                CameraModelId::kPinhole,
-                CameraModelId::kSimpleRadial,
-                CameraModelId::kRadial,
-                CameraModelId::kOpenCV,
-                CameraModelId::kOpenCVFisheye,
-                CameraModelId::kSimpleFisheye,
-                CameraModelId::kFisheye,
-                CameraModelId::kSimpleRadialFisheye,
-                CameraModelId::kRadialFisheye,
-                CameraModelId::kSimpleDivision,
-                CameraModelId::kDivision,
-                CameraModelId::kFOV,
-                CameraModelId::kSkewedPinhole,
-                CameraModelId::kEquirectangular};
-      break;
   }
 
   for (const CameraModelId model_id : models) {
@@ -921,7 +905,8 @@ TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
     if (model_id == CameraModelId::kSimpleRadial ||
         model_id == CameraModelId::kRadial ||
         model_id == CameraModelId::kSimpleRadialFisheye ||
-        model_id == CameraModelId::kRadialFisheye) {
+        model_id == CameraModelId::kRadialFisheye ||
+        model_id == CameraModelId::kSimpleDivision) {
       data.camera_params[3] = -0.05;
     } else if (model_id == CameraModelId::kOpenCV) {
       data.camera_params[4] = -0.05;
@@ -931,8 +916,6 @@ TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
     } else if (model_id == CameraModelId::kOpenCVFisheye) {
       data.camera_params[4] = -0.05;
       data.camera_params[5] = 0.01;
-    } else if (model_id == CameraModelId::kSimpleDivision) {
-      data.camera_params[3] = -0.05;
     } else if (model_id == CameraModelId::kDivision) {
       data.camera_params[4] = -0.05;
     } else if (model_id == CameraModelId::kFOV) {
