@@ -10,12 +10,79 @@
 
 #include <algorithm>
 #include <fstream>
+#include <string>
 
 #include <gtest/gtest.h>
 
 namespace colmap {
 namespace mvs {
 namespace {
+
+TEST(StereoFusion, ParallelTraversalsShareTargetPixels) {
+  const auto dir = CreateTestDir();
+  CreateDirIfNotExists(dir / "sparse");
+  CreateDirIfNotExists(dir / "images");
+  CreateDirIfNotExists(dir / "stereo" / "depth_maps", true);
+  CreateDirIfNotExists(dir / "stereo" / "normal_maps", true);
+
+  // A fronto-parallel plane with one pixel of horizontal disparity.
+  // Several row tasks in the first view project to the same target row.
+  constexpr int kWidth = 512;
+  constexpr int kTargetHeight = 32;
+  constexpr int kHeight = 40 * kTargetHeight;
+  constexpr double kFocalLength = 1024;
+  Reconstruction reconstruction;
+  colmap::Camera camera;
+  camera.camera_id = 1;
+  camera.model_id = CameraModelId::kPinhole;
+  camera.width = kWidth;
+  camera.height = kHeight;
+  camera.params = {kFocalLength, kFocalLength, kWidth / 2., kHeight / 2.};
+  reconstruction.AddCameraWithTrivialRig(camera);
+
+  std::ofstream config(dir / "stereo" / "fusion.cfg");
+  Track track;
+  for (int i = 0; i < 2; ++i) {
+    colmap::Image image;
+    image.SetImageId(i + 1);
+    image.SetName(std::to_string(i) + ".png");
+    image.SetCameraId(camera.camera_id);
+    image.SetPoints2D(
+        std::vector<Eigen::Vector2d>{{kWidth / 2. - i, kHeight / 2.}});
+    Rigid3d pose;
+    pose.translation().x() = -i / kFocalLength;
+    reconstruction.AddImageWithTrivialFrame(image, pose);
+    track.AddElement(image.ImageId(), 0);
+    config << image.Name() << "\n";
+
+    Bitmap bitmap(kWidth, kHeight, true);
+    bitmap.Fill(BitmapColor<uint8_t>(64, 64, 64));
+    bitmap.Write(dir / "images" / image.Name());
+    const int height = i == 0 ? kHeight : kTargetHeight;
+    const auto filename = image.Name() + ".geometric.bin";
+    Mat<float> depths(kWidth, height, 1);
+    depths.Fill(1.0f);
+    depths.Write(dir / "stereo" / "depth_maps" / filename);
+    Mat<float> normals(kWidth, height, 3);
+    normals.Fill(0.0f);
+    std::fill_n(normals.GetPtr() + 2 * kWidth * height, kWidth * height, 1.0f);
+    normals.Write(dir / "stereo" / "normal_maps" / filename);
+  }
+  config.close();
+  reconstruction.AddPoint3D(Eigen::Vector3d(0, 0, 1), track);
+  reconstruction.Write(dir / "sparse");
+
+  StereoFusionOptions options;
+  options.num_threads = 4;
+  options.min_num_pixels = 2;
+  options.max_num_pixels = 2;
+  StereoFusion fusion(options, dir, "COLMAP", "", "geometric");
+  fusion.Run();
+
+  // Each point needs one pixel from each view. Only the last target
+  // column is unreachable, and no target pixel can support two points.
+  EXPECT_EQ(fusion.GetFusedPoints().size(), (kWidth - 1) * kTargetHeight);
+}
 
 TEST(StereoFusion, Integration) {
   const auto temp_dir = CreateTestDir();

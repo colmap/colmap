@@ -477,8 +477,10 @@ void StereoFusion::Fuse(const int thread_id,
                                         row / bitmap_scale.second)
             .value_or(BitmapColor<uint8_t>(0));
 
-    // Set the current pixel as visited.
-    fused_pixel.store(1, std::memory_order_relaxed);
+    // Another traversal may have claimed this pixel during the checks above.
+    if (fused_pixel.exchange(1, std::memory_order_relaxed) != 0) {
+      continue;
+    }
 
     // Pixels out of bounds are filtered
     if (xyz(0) < options_.bounding_box.first(0) ||
