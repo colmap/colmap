@@ -11,6 +11,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <optional>
 
 namespace colmap {
 
@@ -264,6 +265,8 @@ class VocabTreePairGenerator : public PairGenerator {
       const std::vector<image_t>& query_image_ids = {},
       std::function<bool(image_t, image_t)> image_pair_filter = {});
 
+  ~VocabTreePairGenerator() override;
+
   void Reset() override;
 
   bool HasFinished() const override;
@@ -280,6 +283,8 @@ class VocabTreePairGenerator : public PairGenerator {
 
   void Query(image_t image_id);
 
+  Retrieval PopNextRetrieval();
+
   const VocabTreePairingOptions options_;
   const std::shared_ptr<FeatureMatcherCache> cache_;
   ThreadPool thread_pool_;
@@ -289,6 +294,8 @@ class VocabTreePairGenerator : public PairGenerator {
   std::function<bool(image_t, image_t)> image_pair_filter_;
   std::vector<image_t> query_image_ids_;
   std::vector<std::pair<image_t, image_t>> image_pairs_;
+  std::optional<Retrieval> pending_retrieval_;
+  FlatHashSet<image_pair_t> emitted_pair_ids_;
   size_t query_idx_ = 0;
   size_t result_idx_ = 0;
 };
