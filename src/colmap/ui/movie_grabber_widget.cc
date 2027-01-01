@@ -170,6 +170,7 @@ void MovieGrabberWidget::Assemble() {
   const float frame_rate = frame_rate_sb_->value();
   const float frame_time = 1.0f / frame_rate;
   size_t frame_number = 0;
+  QString failed_path;
 
   // Data of first view.
   const Eigen::Matrix4d prev_model_view_matrix =
@@ -179,7 +180,7 @@ void MovieGrabberWidget::Assemble() {
       Rigid3d(Eigen::Quaterniond(prev_model_view_matrix.topLeftCorner<3, 3>()),
               prev_model_view_matrix.topRightCorner<3, 1>()));
 
-  for (int row = 1; row < table_->rowCount(); ++row) {
+  for (int row = 1; row < table_->rowCount() && failed_path.isEmpty(); ++row) {
     const auto logical_idx = table_->verticalHeader()->logicalIndex(row);
     QTableWidgetItem* prev_table_item = table_->item(logical_idx - 1, 0);
     QTableWidgetItem* table_item = table_->item(logical_idx, 0);
@@ -228,8 +229,12 @@ void MovieGrabberWidget::Assemble() {
                                          dimage_size * tt);
 
       QImage image = model_viewer_widget_->GrabImage();
-      image.save(dir.filePath(
-          "frame" + QString().asprintf("%06zu", frame_number) + ".png"));
+      const QString frame_path = dir.filePath(
+          "frame" + QString().asprintf("%06zu", frame_number) + ".png");
+      if (!SaveImage(image, frame_path)) {
+        failed_path = frame_path;
+        break;
+      }
       frame_number += 1;
     }
 
@@ -242,6 +247,10 @@ void MovieGrabberWidget::Assemble() {
   model_viewer_widget_->UpdateMovieGrabber();
   model_viewer_widget_->EnableCoordinateGrid();
   model_viewer_widget_->SetModelViewMatrix(model_view_matrix_cached);
+  if (!failed_path.isEmpty()) {
+    QMessageBox::critical(
+        this, tr("Error"), tr("Failed to write image: %1").arg(failed_path));
+  }
 }
 
 void MovieGrabberWidget::TimeChanged(QTableWidgetItem* item) {

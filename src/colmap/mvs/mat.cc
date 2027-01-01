@@ -57,6 +57,7 @@ void Mat<float>::Write(const std::filesystem::path& path) const {
     WriteBinaryLittleEndian<float>(&file, {data_.data(), data_.size()});
   }
   file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 }  // namespace mvs

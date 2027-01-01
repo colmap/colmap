@@ -101,6 +101,8 @@ bool ExportNVM(const Reconstruction& reconstruction,
     file << line_string << '\n';
   }
 
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
   return true;
 }
 
@@ -167,6 +169,8 @@ bool ExportCam(const Reconstruction& reconstruction,
     file << focal_length << " " << k1 << " " << k2 << " " << fy / fx << " "
          << camera.PrincipalPointX() / camera.width << " "
          << camera.PrincipalPointY() / camera.height << '\n';
+    file.close();
+    THROW_CHECK(file.good()) << "Failed to write " << name_path;
   }
 
   return true;
@@ -238,7 +242,9 @@ bool ExportRecon3D(const Reconstruction& reconstruction,
     image_idx += 1;
   }
   image_list_file.close();
+  THROW_CHECK(image_list_file.good()) << "Failed to write " << image_list_path;
   image_map_file.close();
+  THROW_CHECK(image_map_file.good()) << "Failed to write " << image_map_path;
 
   // Write point info
   for (const auto& point3D : reconstruction.Points3D()) {
@@ -280,6 +286,7 @@ bool ExportRecon3D(const Reconstruction& reconstruction,
     synth_file << line_string << '\n';
   }
   synth_file.close();
+  THROW_CHECK(synth_file.good()) << "Failed to write " << synth_path;
 
   return true;
 }
@@ -382,6 +389,10 @@ bool ExportBundler(const Reconstruction& reconstruction,
     file << line_string << '\n';
   }
 
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
+  list_file.close();
+  THROW_CHECK(list_file.good()) << "Failed to write " << list_path;
   return true;
 }
 
@@ -479,6 +490,8 @@ void ExportVRML(const Reconstruction& reconstruction,
     images_file << " ] }\n";
     images_file << "} }\n";
   }
+  images_file.close();
+  THROW_CHECK(images_file.good()) << "Failed to write " << images_path;
 
   // Write 3D points
 
@@ -510,6 +523,8 @@ void ExportVRML(const Reconstruction& reconstruction,
   }
 
   points3D_file << " ] } } }\n";
+  points3D_file.close();
+  THROW_CHECK(points3D_file.good()) << "Failed to write " << points3D_path;
 }
 
 }  // namespace colmap

@@ -29,6 +29,9 @@ QMatrix4x4 EigenToQMatrix(const Eigen::Matrix4f& matrix);
 
 QImage BitmapToQImageRGB(const Bitmap& bitmap);
 
+// Saves an image and checks file completion, using the filename's format.
+bool SaveImage(const QImage& image, const QString& path);
+
 void DrawKeypoints(QPixmap* image,
                    const FeatureKeypoints& points,
                    const QColor& color = Qt::red);

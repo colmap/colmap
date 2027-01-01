@@ -300,6 +300,11 @@ void ImportPMVSWorkspace(const Workspace& workspace,
       }
       fusion_file << ref_image_name << '\n';
     }
+    patch_match_file.close();
+    THROW_CHECK(patch_match_file.good())
+        << "Failed to write " << patch_match_path;
+    fusion_file.close();
+    THROW_CHECK(fusion_file.good()) << "Failed to write " << fusion_path;
   }
 }
 

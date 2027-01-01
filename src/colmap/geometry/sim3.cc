@@ -16,6 +16,8 @@ void Sim3d::ToFile(const std::filesystem::path& path) const {
   file << scale() << " " << rotation().w() << " " << rotation().x() << " "
        << rotation().y() << " " << rotation().z() << " " << translation().x()
        << " " << translation().y() << " " << translation().z() << '\n';
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 Sim3d Sim3d::FromFile(const std::filesystem::path& path) {

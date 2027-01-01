@@ -305,6 +305,8 @@ void WriteRigsBinary(const Reconstruction& reconstruction,
   std::ofstream file(path, std::ios::trunc | std::ios::binary);
   THROW_CHECK_FILE_OPEN(file, path);
   WriteRigsBinary(reconstruction, file);
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void WriteCamerasBinary(const Reconstruction& reconstruction,
@@ -330,6 +332,8 @@ void WriteCamerasBinary(const Reconstruction& reconstruction,
   std::ofstream file(path, std::ios::trunc | std::ios::binary);
   THROW_CHECK_FILE_OPEN(file, path);
   WriteCamerasBinary(reconstruction, file);
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void WriteFramesBinary(const Reconstruction& reconstruction,
@@ -366,6 +370,8 @@ void WriteFramesBinary(const Reconstruction& reconstruction,
   std::ofstream file(path, std::ios::trunc | std::ios::binary);
   THROW_CHECK_FILE_OPEN(file, path);
   WriteFramesBinary(reconstruction, file);
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void WriteImagesBinary(const Reconstruction& reconstruction,
@@ -400,6 +406,8 @@ void WriteImagesBinary(const Reconstruction& reconstruction,
   std::ofstream file(path, std::ios::trunc | std::ios::binary);
   THROW_CHECK_FILE_OPEN(file, path);
   WriteImagesBinary(reconstruction, file);
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 void WritePoints3DBinary(const Reconstruction& reconstruction,
@@ -434,6 +442,8 @@ void WritePoints3DBinary(const Reconstruction& reconstruction,
   std::ofstream file(path, std::ios::trunc | std::ios::binary);
   THROW_CHECK_FILE_OPEN(file, path);
   WritePoints3DBinary(reconstruction, file);
+  file.close();
+  THROW_CHECK(file.good()) << "Failed to write " << path;
 }
 
 }  // namespace colmap

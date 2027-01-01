@@ -831,9 +831,8 @@ void SynthesizeImages(const SyntheticImageOptions& options,
     }
 
     const auto output_image_path = image_path / image.Name();
-    if (!bitmap.Write(output_image_path)) {
-      LOG(ERROR) << "Failed to write image to " << output_image_path;
-    }
+    THROW_CHECK(bitmap.Write(output_image_path))
+        << "Failed to write image to " << output_image_path;
   }
 }
 

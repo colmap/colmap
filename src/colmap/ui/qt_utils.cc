@@ -3,6 +3,8 @@
 #include "colmap/ui/qt_utils.h"
 
 #include <QApplication>
+#include <QFile>
+#include <QImageWriter>
 #include <QPainter>
 #include <QPalette>
 #include <QPixmap>
@@ -64,6 +66,15 @@ QImage BitmapToQImageRGB(const Bitmap& bitmap) {
     }
   }
   return image;
+}
+
+bool SaveImage(const QImage& image, const QString& path) {
+  QFile file(path);
+  QImageWriter writer(&file, QByteArray());
+  const bool written = writer.write(image) && file.error() == QFile::NoError;
+  const bool flushed = file.isOpen() && file.flush();
+  file.close();
+  return written && flushed && file.error() == QFile::NoError;
 }
 
 QPixmap ShowImagesSideBySide(const QPixmap& image1, const QPixmap& image2) {

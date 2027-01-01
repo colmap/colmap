@@ -124,7 +124,11 @@ void ImageViewerWidget::Save() {
     return;
   }
 
-  graphics_scene_.ImagePixmapItem()->pixmap().save(save_path);
+  if (!SaveImage(graphics_scene_.ImagePixmapItem()->pixmap().toImage(),
+                 save_path)) {
+    QMessageBox::critical(
+        this, "", tr("Failed to write image: %1").arg(save_path));
+  }
 }
 
 FeatureImageViewerWidget::FeatureImageViewerWidget(
