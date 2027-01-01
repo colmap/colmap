@@ -5,6 +5,8 @@
 #include "colmap/util/logging.h"
 #include "colmap/util/misc.h"
 
+#include <cmath>
+
 #ifdef COLMAP_CUNLS_ENABLED
 #include "colmap/estimators/bundle_adjustment_cunls_solver.h"
 #include "colmap/sensor/models.h"
@@ -12,7 +14,6 @@
 #include "colmap/util/hash_containers.h"
 
 #include <algorithm>
-#include <cmath>
 #include <limits>
 #include <optional>
 #include <stdexcept>

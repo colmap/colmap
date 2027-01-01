@@ -53,6 +53,7 @@ std::string EnumHelpText(const std::vector<T>& values) {
 
 bool IsMapperBackend(const BundleAdjustmentBackend backend) {
 #ifdef COLMAP_CUNLS_ENABLED
+  (void)backend;
   return true;
 #else
   return backend != BundleAdjustmentBackend::CUNLS;
