@@ -24,12 +24,11 @@ namespace colmap::cunls_solver {
 namespace {
 
 // cuNLS Schur requires the same tangent size for every retained block
-// connected to a point. All <=6-parameter camera models fit directly into the
-// 6-DOF pose tangent size with zero padding overhead on poses.
+// connected to a point. Select 6-DOF blocks whenever all variable camera
+// parameters fit in 6 columns, and 9-DOF blocks only when a variable camera
+// needs 7-8 columns (OPENCV / OPENCV_FISHEYE).
 constexpr int kPoseSize = 13;
 constexpr int kCameraSize = kMaxCameraParams + 1;
-constexpr int kTangentSize = 6;
-constexpr int kJacobianCols = 2 * kTangentSize + 3;
 constexpr int kThreads = 128;
 
 // FP32-safe depth floor in normalized scene coordinates and gradient magnitude
@@ -101,7 +100,7 @@ __device__ void PosePlus(const float* pose, const float* delta, float* out) {
   out[12] = pose[12];
 }
 
-template <int Size>
+template <int Size, int Tangent>
 __global__ void PlusKernel(const float* states,
                            const float* deltas,
                            float* output,
@@ -111,23 +110,26 @@ __global__ void PlusKernel(const float* states,
     return;
   }
   const float* state = states + i * Size;
-  const float* delta = deltas + i * kTangentSize;
+  const float* delta = deltas + i * Tangent;
   float* out = output + i * Size;
   if constexpr (Size == kPoseSize) {
     PosePlus(state, delta, out);
   } else {
     const int mask = static_cast<int>(state[kMaxCameraParams]);
+    constexpr int kActiveCols =
+        Tangent < kMaxCameraParams ? Tangent : kMaxCameraParams;
     for (int j = 0; j < kMaxCameraParams; ++j) {
-      out[j] = state[j] + ((mask & (1 << j)) ? delta[j] : 0);
+      out[j] =
+          state[j] + ((j < kActiveCols && (mask & (1 << j))) ? delta[j] : 0.0f);
     }
     out[kMaxCameraParams] = state[kMaxCameraParams];
   }
 }
 
-template <int Size>
-class MaskedStates final : public cunls::SizedStateBatch<Size, kTangentSize> {
+template <int Size, int Tangent>
+class MaskedStates final : public cunls::SizedStateBatch<Size, Tangent> {
  public:
-  using cunls::SizedStateBatch<Size, kTangentSize>::SizedStateBatch;
+  using cunls::SizedStateBatch<Size, Tangent>::SizedStateBatch;
 
   void Plus(const float* states,
             const float* deltas,
@@ -136,7 +138,7 @@ class MaskedStates final : public cunls::SizedStateBatch<Size, kTangentSize> {
             const size_t replicas) override {
     const size_t count = this->NumActiveStates() * replicas;
     if (count > 0) {
-      PlusKernel<Size><<<NumBlocks(count), kThreads, 0, stream>>>(
+      PlusKernel<Size, Tangent><<<NumBlocks(count), kThreads, 0, stream>>>(
           states, deltas, output, count);
       CheckCuda(cudaGetLastError());
     }
@@ -365,6 +367,82 @@ __device__ __forceinline__ bool ProjectWithJac(const float* p,
           j_cam[1][4] = f * v * r4;
         }
       }
+    } else if constexpr (M == CameraModel::kOpenCV) {
+      const float fx = p[0], fy = p[1], cx_p = p[2], cy_p = p[3];
+      const float k1 = p[4], k2 = p[5], p1 = p[6], p2 = p[7];
+      const float u2 = u * u, v2 = v * v, uv = u * v;
+      const float r2 = u2 + v2;
+      const float r4 = r2 * r2;
+      const float radial = 1.0f + k1 * r2 + k2 * r4;
+      const float xd = u * radial + 2.0f * p1 * uv + p2 * (r2 + 2.0f * u2);
+      const float yd = v * radial + 2.0f * p2 * uv + p1 * (r2 + 2.0f * v2);
+      *rx = fx * xd + (cx_p - ox);
+      *ry = fy * yd + (cy_p - oy);
+      if (need_jac) {
+        const float dr = 2.0f * (k1 + 2.0f * k2 * r2);
+        const float dxd_du = radial + u2 * dr + 2.0f * p1 * v + 6.0f * p2 * u;
+        const float dxd_dv = uv * dr + 2.0f * p1 * u + 2.0f * p2 * v;
+        const float dyd_dv = radial + v2 * dr + 6.0f * p1 * v + 2.0f * p2 * u;
+        PerspectiveGrad(u,
+                        v,
+                        inv_z,
+                        fx * dxd_du,
+                        fx * dxd_dv,
+                        fy * dxd_dv,
+                        fy * dyd_dv,
+                        g_cam);
+        j_cam[0][0] = xd;
+        j_cam[1][1] = yd;
+        j_cam[0][2] = 1.0f;
+        j_cam[1][3] = 1.0f;
+        j_cam[0][4] = fx * u * r2;
+        j_cam[1][4] = fy * v * r2;
+        j_cam[0][5] = fx * u * r4;
+        j_cam[1][5] = fy * v * r4;
+        j_cam[0][6] = fx * 2.0f * uv;
+        j_cam[1][6] = fy * (r2 + 2.0f * v2);
+        j_cam[0][7] = fx * (r2 + 2.0f * u2);
+        j_cam[1][7] = fy * 2.0f * uv;
+      }
+    } else if constexpr (M == CameraModel::kOpenCVFisheye) {
+      float uu, vv, j_fish[4];
+      FisheyeFromNormalWithJac(u, v, &uu, &vv, j_fish, need_jac);
+      const float fx = p[0], fy = p[1], cx_p = p[2], cy_p = p[3];
+      const float k1 = p[4], k2 = p[5], k3 = p[6], k4 = p[7];
+      const float th2 = uu * uu + vv * vv;
+      const float th4 = th2 * th2;
+      const float th6 = th4 * th2;
+      const float th8 = th4 * th4;
+      const float radial = 1.0f + k1 * th2 + k2 * th4 + k3 * th6 + k4 * th8;
+      const float xd = uu * radial;
+      const float yd = vv * radial;
+      *rx = fx * xd + (cx_p - ox);
+      *ry = fy * yd + (cy_p - oy);
+      if (need_jac) {
+        const float dr =
+            2.0f * (k1 + 2.0f * k2 * th2 + 3.0f * k3 * th4 + 4.0f * k4 * th6);
+        const float dpx_duu = fx * (radial + uu * uu * dr);
+        const float dpx_dvv = fx * (uu * vv * dr);
+        const float dpy_duu = fy * (uu * vv * dr);
+        const float dpy_dvv = fy * (radial + vv * vv * dr);
+        const float dpx_du = dpx_duu * j_fish[0] + dpx_dvv * j_fish[2];
+        const float dpx_dv = dpx_duu * j_fish[1] + dpx_dvv * j_fish[3];
+        const float dpy_du = dpy_duu * j_fish[0] + dpy_dvv * j_fish[2];
+        const float dpy_dv = dpy_duu * j_fish[1] + dpy_dvv * j_fish[3];
+        PerspectiveGrad(u, v, inv_z, dpx_du, dpx_dv, dpy_du, dpy_dv, g_cam);
+        j_cam[0][0] = xd;
+        j_cam[1][1] = yd;
+        j_cam[0][2] = 1.0f;
+        j_cam[1][3] = 1.0f;
+        j_cam[0][4] = fx * uu * th2;
+        j_cam[1][4] = fy * vv * th2;
+        j_cam[0][5] = fx * uu * th4;
+        j_cam[1][5] = fy * vv * th4;
+        j_cam[0][6] = fx * uu * th6;
+        j_cam[1][6] = fy * vv * th6;
+        j_cam[0][7] = fx * uu * th8;
+        j_cam[1][7] = fy * vv * th8;
+      }
     } else if constexpr (M == CameraModel::kSimpleFisheye ||
                          M == CameraModel::kFisheye ||
                          M == CameraModel::kSimpleRadialFisheye ||
@@ -478,7 +556,7 @@ __device__ __forceinline__ bool ProjectWithJac(const float* p,
   }
 }
 
-template <CameraModel M>
+template <CameraModel M, int Tangent>
 __global__ void ReprojectionKernel(const float* xy,
                                    const int* sfr_indices,
                                    const float* sensor_from_rig,
@@ -488,6 +566,7 @@ __global__ void ReprojectionKernel(const float* xy,
                                    const float* const* states,
                                    float* residuals,
                                    float* jacobians) {
+  constexpr int kJacCols = 2 * Tangent + 3;
   const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= count) {
     return;
@@ -497,8 +576,8 @@ __global__ void ReprojectionKernel(const float* xy,
       residuals[2 * i] = residuals[2 * i + 1] = 0.0f;
     }
     if (jacobians) {
-      for (int j = 0; j < 2 * kJacobianCols; ++j) {
-        jacobians[2 * i * kJacobianCols + j] = 0.0f;
+      for (int j = 0; j < 2 * kJacCols; ++j) {
+        jacobians[2 * i * kJacCols + j] = 0.0f;
       }
     }
   };
@@ -559,8 +638,10 @@ __global__ void ReprojectionKernel(const float* xy,
   const int camera_mask = static_cast<int>(camera[kMaxCameraParams]);
   const bool refine_rot = (pose_mask & 1) != 0;
   const bool refine_trans = (pose_mask & 2) != 0;
+  constexpr int kCamCols =
+      Tangent < kMaxCameraParams ? Tangent : kMaxCameraParams;
   for (int row = 0; row < 2; ++row) {
-    float* jac = jacobians + (2 * i + row) * kJacobianCols;
+    float* jac = jacobians + (2 * i + row) * kJacCols;
     float g[3];
     if (sfr) {
       for (int d = 0; d < 3; ++d) {
@@ -574,7 +655,7 @@ __global__ void ReprojectionKernel(const float* xy,
     }
     const float max_g = fmaxf(fabsf(g[0]), fmaxf(fabsf(g[1]), fabsf(g[2])));
     if (!isfinite(max_g) || max_g > kMaxGrad) {
-      for (int j = 0; j < kJacobianCols; ++j) {
+      for (int j = 0; j < kJacCols; ++j) {
         jac[j] = 0.0f;
       }
       continue;
@@ -583,34 +664,41 @@ __global__ void ReprojectionKernel(const float* xy,
       const int a = (d + 1) % 3, b = (d + 2) % 3;
       jac[d] = refine_rot ? rotated[a] * g[b] - rotated[b] * g[a] : 0.0f;
       jac[d + 3] = refine_trans ? g[d] : 0.0f;
-      jac[2 * kTangentSize + d] =
+      jac[2 * Tangent + d] =
           g[0] * pose[d] + g[1] * pose[d + 4] + g[2] * pose[d + 8];
     }
-    float* intrinsics = jac + kTangentSize;
-    for (int c = 0; c < kMaxCameraParams; ++c) {
+    for (int c = 6; c < Tangent; ++c) {
+      jac[c] = 0.0f;
+    }
+    float* intrinsics = jac + Tangent;
+    for (int c = 0; c < kCamCols; ++c) {
       const float val = j_cam[row][c];
       intrinsics[c] =
           ((camera_mask & (1 << c)) && isfinite(val) && fabsf(val) <= kMaxGrad)
               ? val
               : 0.0f;
     }
+    for (int c = kCamCols; c < Tangent; ++c) {
+      intrinsics[c] = 0.0f;
+    }
   }
 }
 
+template <int Tangent>
 class Reprojections final
-    : public cunls::SizedFactorBatch<2, kTangentSize, kTangentSize, 3> {
+    : public cunls::SizedFactorBatch<2, Tangent, Tangent, 3> {
  public:
   Reprojections(const CameraModel model,
                 const float* xy,
                 const int* sfr_indices,
                 const float* sensor_from_rig,
                 const size_t count)
-      : SizedFactorBatch(count),
+      : cunls::SizedFactorBatch<2, Tangent, Tangent, 3>(count),
         model_(model),
         xy_(xy),
         sfr_indices_(sfr_indices),
         sensor_from_rig_(sensor_from_rig) {
-    SetNumActiveFactors(count);
+    this->SetNumActiveFactors(count);
   }
 
   bool Evaluate(float* residuals,
@@ -620,15 +708,15 @@ class Reprojections final
                 const int* ids,
                 size_t count) const override {
     if (!count) {
-      count = NumActiveFactors();
+      count = this->NumActiveFactors();
     }
     if (!count) {
       return true;
     }
-    const size_t num_obs = NumActiveFactors();
+    const size_t num_obs = this->NumActiveFactors();
 #define COLMAP_CUNLS_LAUNCH(MODEL)                                    \
   case CameraModel::MODEL:                                            \
-    ReprojectionKernel<CameraModel::MODEL>                            \
+    ReprojectionKernel<CameraModel::MODEL, Tangent>                   \
         <<<NumBlocks(count), kThreads, 0, stream>>>(xy_,              \
                                                     sfr_indices_,     \
                                                     sensor_from_rig_, \
@@ -644,6 +732,8 @@ class Reprojections final
       COLMAP_CUNLS_LAUNCH(kPinhole);
       COLMAP_CUNLS_LAUNCH(kSimpleRadial);
       COLMAP_CUNLS_LAUNCH(kRadial);
+      COLMAP_CUNLS_LAUNCH(kOpenCV);
+      COLMAP_CUNLS_LAUNCH(kOpenCVFisheye);
       COLMAP_CUNLS_LAUNCH(kSimpleRadialFisheye);
       COLMAP_CUNLS_LAUNCH(kRadialFisheye);
       COLMAP_CUNLS_LAUNCH(kSimpleDivision);
@@ -670,6 +760,7 @@ class Reprojections final
 
 // One Gaussian prior residual per variable camera extra parameter:
 // r_i = weight_i * (param[param_idx_i] - target_i).
+template <int Tangent>
 __global__ void PriorKernel(const int* param_idxs,
                             const float* weights,
                             const float* targets,
@@ -690,23 +781,24 @@ __global__ void PriorKernel(const int* param_idxs,
     residuals[i] = weight * (states[i][param_idx] - targets[p]);
   }
   if (jacobians) {
-    for (int j = 0; j < kTangentSize; ++j) {
-      jacobians[i * kTangentSize + j] = (j == param_idx) ? weight : 0.0f;
+    for (int j = 0; j < Tangent; ++j) {
+      jacobians[i * Tangent + j] = (j == param_idx) ? weight : 0.0f;
     }
   }
 }
 
-class ExtraParamPriors final : public cunls::SizedFactorBatch<1, kTangentSize> {
+template <int Tangent>
+class ExtraParamPriors final : public cunls::SizedFactorBatch<1, Tangent> {
  public:
   ExtraParamPriors(const int* param_idxs,
                    const float* weights,
                    const float* targets,
                    const size_t count)
-      : SizedFactorBatch(count),
+      : cunls::SizedFactorBatch<1, Tangent>(count),
         param_idxs_(param_idxs),
         weights_(weights),
         targets_(targets) {
-    SetNumActiveFactors(count);
+    this->SetNumActiveFactors(count);
   }
 
   bool Evaluate(float* residuals,
@@ -716,20 +808,21 @@ class ExtraParamPriors final : public cunls::SizedFactorBatch<1, kTangentSize> {
                 const int* ids,
                 size_t count) const override {
     if (!count) {
-      count = NumActiveFactors();
+      count = this->NumActiveFactors();
     }
     if (!count) {
       return true;
     }
-    PriorKernel<<<NumBlocks(count), kThreads, 0, stream>>>(param_idxs_,
-                                                           weights_,
-                                                           targets_,
-                                                           NumActiveFactors(),
-                                                           ids,
-                                                           count,
-                                                           states,
-                                                           residuals,
-                                                           jacobians);
+    PriorKernel<Tangent>
+        <<<NumBlocks(count), kThreads, 0, stream>>>(param_idxs_,
+                                                    weights_,
+                                                    targets_,
+                                                    this->NumActiveFactors(),
+                                                    ids,
+                                                    count,
+                                                    states,
+                                                    residuals,
+                                                    jacobians);
     CheckCuda(cudaGetLastError());
     return true;
   }
@@ -787,6 +880,7 @@ struct ModelBucket {
   std::vector<int> sfr_indices;
 };
 
+template <int Tangent>
 struct DeviceModelBucket {
   DeviceModelBucket(const ModelBucket& host, const float* sensor_from_rig)
       : indices(host.indices),
@@ -801,7 +895,7 @@ struct DeviceModelBucket {
   cunls::DeviceVector<int> indices;
   cunls::DeviceVector<float> xy;
   cunls::DeviceVector<int> sfr_indices;
-  Reprojections batch;
+  Reprojections<Tangent> batch;
 };
 
 // Preserve the original doubles for unchanged values. A rotation must be
@@ -850,17 +944,18 @@ void Unpack(const std::vector<float>& poses,
   }
 }
 
-void SolveImpl(const SolveOptions& options, Scene& scene, SolveResult& result) {
+template <int Tangent>
+void SolveWithTangent(const SolveOptions& options,
+                      Scene& scene,
+                      SolveResult& result) {
+  constexpr int kJacCols = 2 * Tangent + 3;
   const size_t np = scene.poses.size();
   const size_t nc = scene.cameras.size();
   const size_t nx = scene.points.size();
   const size_t no = scene.observations.size();
   const size_t nsfr = scene.sensor_from_rig.size();
-  if (!np || !nc || !nx || !no || !nsfr || options.max_iterations <= 0) {
-    throw std::invalid_argument("Invalid cuNLS graph or solver options");
-  }
-  if (np > INT_MAX / kPoseSize || nc > INT_MAX / kTangentSize ||
-      nx > INT_MAX / 3 || no > INT_MAX / (2 * kJacobianCols)) {
+  if (np > INT_MAX / kPoseSize || nc > INT_MAX / Tangent || nx > INT_MAX / 3 ||
+      no > INT_MAX / (2 * kJacCols)) {
     throw std::invalid_argument("Graph exceeds cuNLS 32-bit indexing");
   }
 
@@ -954,8 +1049,9 @@ void SolveImpl(const SolveOptions& options, Scene& scene, SolveResult& result) {
 
   DeviceGuard guard(options.device);
   cunls::CudaStream stream(true);
-  StateStorage<MaskedStates<kPoseSize>> pose_states(poses, fixed_poses, np);
-  StateStorage<MaskedStates<kCameraSize>> camera_states(
+  StateStorage<MaskedStates<kPoseSize, Tangent>> pose_states(
+      poses, fixed_poses, np);
+  StateStorage<MaskedStates<kCameraSize, Tangent>> camera_states(
       cameras, fixed_cameras, nc);
   StateStorage<cunls::VectorStateBatch<3>> point_states(
       points, fixed_points, nx);
@@ -966,11 +1062,11 @@ void SolveImpl(const SolveOptions& options, Scene& scene, SolveResult& result) {
   problem.AddStateBatch(&camera_states.batch);
   problem.AddStateBatch(&point_states.batch);
 
-  std::vector<std::unique_ptr<DeviceModelBucket>> device_buckets;
+  std::vector<std::unique_ptr<DeviceModelBucket<Tangent>>> device_buckets;
   device_buckets.reserve(host_buckets.size());
   for (const auto& bucket : host_buckets) {
-    device_buckets.push_back(
-        std::make_unique<DeviceModelBucket>(bucket, device_sfr.data()));
+    device_buckets.push_back(std::make_unique<DeviceModelBucket<Tangent>>(
+        bucket, device_sfr.data()));
     auto& dev = *device_buckets.back();
     problem.AddFactorBatch(
         &dev.batch,
@@ -982,10 +1078,10 @@ void SolveImpl(const SolveOptions& options, Scene& scene, SolveResult& result) {
   cunls::DeviceVector<int> dev_prior_param_idxs(prior_param_idxs);
   cunls::DeviceVector<float> dev_prior_weights(prior_weights);
   cunls::DeviceVector<float> dev_prior_targets(prior_targets);
-  ExtraParamPriors extra_param_priors(dev_prior_param_idxs.data(),
-                                      dev_prior_weights.data(),
-                                      dev_prior_targets.data(),
-                                      prior_cameras.size());
+  ExtraParamPriors<Tangent> extra_param_priors(dev_prior_param_idxs.data(),
+                                               dev_prior_weights.data(),
+                                               dev_prior_targets.data(),
+                                               prior_cameras.size());
   if (!prior_cameras.empty()) {
     problem.AddFactorBatch(
         &extra_param_priors,
@@ -1032,6 +1128,31 @@ void SolveImpl(const SolveOptions& options, Scene& scene, SolveResult& result) {
   point_states.Download(points);
   Unpack(poses, cameras, points, scene);
   result.success = true;
+}
+
+void SolveImpl(const SolveOptions& options, Scene& scene, SolveResult& result) {
+  if (scene.poses.empty() || scene.cameras.empty() || scene.points.empty() ||
+      scene.observations.empty() || scene.sensor_from_rig.empty() ||
+      options.max_iterations <= 0) {
+    throw std::invalid_argument("Invalid cuNLS graph or solver options");
+  }
+  bool need_tangent9 = false;
+  for (const Camera& camera : scene.cameras) {
+    for (int j = 6; j < camera.num_params && j < kMaxCameraParams; ++j) {
+      if (camera.refine[j]) {
+        need_tangent9 = true;
+        break;
+      }
+    }
+    if (need_tangent9) {
+      break;
+    }
+  }
+  if (need_tangent9) {
+    SolveWithTangent<9>(options, scene, result);
+  } else {
+    SolveWithTangent<6>(options, scene, result);
+  }
 }
 
 }  // namespace

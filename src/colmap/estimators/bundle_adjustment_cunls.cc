@@ -44,6 +44,10 @@ std::optional<cunls_solver::CameraModel> ToCuNLSCameraModel(
       return cunls_solver::CameraModel::kSimpleRadial;
     case CameraModelId::kRadial:
       return cunls_solver::CameraModel::kRadial;
+    case CameraModelId::kOpenCV:
+      return cunls_solver::CameraModel::kOpenCV;
+    case CameraModelId::kOpenCVFisheye:
+      return cunls_solver::CameraModel::kOpenCVFisheye;
     case CameraModelId::kSimpleRadialFisheye:
       return cunls_solver::CameraModel::kSimpleRadialFisheye;
     case CameraModelId::kRadialFisheye:
