@@ -40,13 +40,16 @@ class UnionFind {
   }
 
   // Find the root of x only if x already exists in the structure, otherwise
-  // returns std::nullopt. Does not insert new elements.
+  // returns std::nullopt. Does not insert new elements or compress paths.
   std::optional<T> FindIfExists(const T& x) const {
     auto it = parent_.find(x);
     if (it == parent_.end()) {
       return std::nullopt;
     }
-    return it->second;
+    while (it->second != it->first) {
+      it = parent_.find(it->second);
+    }
+    return it->first;
   }
 
   // Unite the sets containing x and y.
