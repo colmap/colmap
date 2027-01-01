@@ -268,6 +268,19 @@ TEST(MemoryConstrainedLRUCache, Clear) {
   EXPECT_TRUE(cache.Exists(1));
 }
 
+TEST(MemoryConstrainedLRUCache, UpdateNumBytesIgnoresReplacedOwner) {
+  MemoryConstrainedLRUCache<int, SizedElem> cache(
+      16, [](int) { return std::make_shared<SizedElem>(1); });
+  const auto old = cache.Get(0);
+  cache.Clear();
+  const auto current = cache.Get(0);
+  current->num_bytes = 3;
+  EXPECT_FALSE(cache.UpdateNumBytes(0, old));
+  EXPECT_EQ(cache.NumBytes(), 1);
+  EXPECT_TRUE(cache.UpdateNumBytes(0, current));
+  EXPECT_EQ(cache.NumBytes(), 3);
+}
+
 TEST(MemoryConstrainedLRUCache, UpdateNumBytes) {
   MemoryConstrainedLRUCache<int, SizedElem> cache(
       50, [](const int key) { return std::make_shared<SizedElem>(key); });

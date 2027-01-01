@@ -88,6 +88,24 @@ TEST_F(WorkspaceTest, ReleaseEagerInputsAllowsReload) {
   EXPECT_GT(workspace.GetNormalMap(0).GetNumBytes(), 0);
 }
 
+TEST_F(WorkspaceTest, CacheHandlesSurviveReplacement) {
+  CachedWorkspace workspace(GetOptions());
+  const auto bitmap = workspace.GetBitmapLease(0);
+  const auto depth = workspace.GetDepthMapLease(0);
+  const auto normal = workspace.GetNormalMapLease(0);
+  EXPECT_EQ(bitmap.get(), &workspace.GetBitmap(0));
+  EXPECT_EQ(depth.get(), &workspace.GetDepthMap(0));
+  EXPECT_EQ(normal.get(), &workspace.GetNormalMap(0));
+
+  workspace.ClearCache();
+  EXPECT_NE(bitmap.get(), &workspace.GetBitmap(0));
+  EXPECT_NE(depth.get(), &workspace.GetDepthMap(0));
+  EXPECT_NE(normal.get(), &workspace.GetNormalMap(0));
+  EXPECT_EQ(bitmap->Width(), 10);
+  EXPECT_FLOAT_EQ(depth->Get(0, 0), 1.0f);
+  EXPECT_FLOAT_EQ(normal->Get(0, 0, 0), 1.0f);
+}
+
 TEST_P(ParameterizedWorkspaceTests, GetData) {
   auto workspace = GetParam()(GetOptions());
   const auto& model = workspace->GetModel();
