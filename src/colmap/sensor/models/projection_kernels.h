@@ -1411,6 +1411,12 @@ COLMAP_PROJECTION_KERNEL_HD inline bool EUCMImgFromCamWithJac(
 }
 
 template <typename T>
+COLMAP_PROJECTION_KERNEL_HD inline T WrapEquirectangularHorizontalSeam(
+    const T width, const T dx) {
+  return dx - width * std::floor(dx / width + T(0.5));
+}
+
+template <typename T>
 COLMAP_PROJECTION_KERNEL_HD inline bool EquirectangularImgFromCamWithJac(
     const T* params,
     const T u,

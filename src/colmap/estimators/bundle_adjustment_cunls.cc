@@ -9,6 +9,8 @@
 
 #ifdef COLMAP_CUNLS_ENABLED
 #include "colmap/estimators/bundle_adjustment_cunls_solver.h"
+#include "colmap/estimators/cost_functions/bounds.h"
+#include "colmap/estimators/cost_functions/camera_prior.h"
 #include "colmap/sensor/models.h"
 #include "colmap/util/cuda.h"
 #include "colmap/util/hash_containers.h"
@@ -306,8 +308,7 @@ struct Problem {
       double dx = proj->x() - obs.x;
       const double dy = proj->y() - obs.y;
       if (model_id == CameraModelId::kEquirectangular) {
-        const double width = params[0];
-        dx -= width * std::floor(dx / width + 0.5);
+        dx = camera_kernels::WrapEquirectangularHorizontalSeam(params[0], dx);
       }
       const double sq_err = dx * dx + dy * dy;
       if (reprojection_loss != nullptr) {
@@ -507,17 +508,17 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
             camera.ParamsBounds(options.camera_bounds.min_focal_length_ratio,
                                 options.camera_bounds.max_focal_length_ratio,
                                 options.camera_bounds.max_extra_param);
+        std::vector<bool> is_const(calib.num_params, true);
+        for (int j = 0; j < calib.num_params; ++j) {
+          is_const[j] = !calib.refine[j];
+        }
+        ClampAndFreezeCameraParamBounds(bounds, calib.params.data(), is_const);
         calib.has_bounds = true;
         for (int j = 0; j < calib.num_params; ++j) {
-          if (!calib.refine[j]) {
-            continue;
-          }
-          calib.lower_bounds[j] = bounds.lower[j];
-          calib.upper_bounds[j] = bounds.upper[j];
-          calib.params[j] =
-              std::clamp(calib.params[j], bounds.lower[j], bounds.upper[j]);
-          if (bounds.lower[j] == bounds.upper[j]) {
-            calib.refine[j] = false;
+          calib.refine[j] = !is_const[j];
+          if (calib.refine[j]) {
+            calib.lower_bounds[j] = bounds.lower[j];
+            calib.upper_bounds[j] = bounds.upper[j];
           }
         }
       }
@@ -654,41 +655,35 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
     add_external_observations(point_id);
   }
 
-  // Add soft Gaussian priors on variable perspective extra parameters,
-  // matching CreateCameraExtraParamsPriorCostFunction in Ceres BA.
+  // Add soft Gaussian priors on variable perspective extra parameters using
+  // the same policy helper as Ceres BA.
   const double base_weight = options.camera_prior.extra_params_weight;
   if (options.refine_extra_params && base_weight > 0.0) {
     for (int cam_idx = 0; cam_idx < static_cast<int>(scene.cameras.size());
          ++cam_idx) {
       const Camera& camera = *problem.cameras[cam_idx];
-      if (!CameraModelIsPerspective(camera.model_id)) {
-        continue;
+      const auto& calib = scene.cameras[cam_idx];
+      std::vector<bool> is_const(calib.num_params, true);
+      for (int j = 0; j < calib.num_params; ++j) {
+        is_const[j] = !calib.refine[j];
       }
-      const double mean_focal = camera.MeanFocalLength();
-      const double abs_mean_f = std::abs(mean_focal);
-      const bool is_skewed =
-          camera.model_id == SkewedPinholeCameraModel::model_id;
-      const std::vector<double> defaults = CameraModelInitializeParams(
-          camera.model_id, mean_focal, camera.width, camera.height);
-      for (const size_t idx : camera.ExtraParamsIdxs()) {
-        if (!scene.cameras[cam_idx].refine[idx]) {
-          continue;
-        }
-        double weight = base_weight;
-        if (is_skewed) {
-          if (!std::isfinite(abs_mean_f) || abs_mean_f <= 0.0) {
-            continue;
-          }
-          weight = base_weight / abs_mean_f;
-        }
-        double target = defaults[idx];
-        const auto& calib = scene.cameras[cam_idx];
-        if (calib.has_bounds) {
-          target = std::clamp(
-              target, calib.lower_bounds[idx], calib.upper_bounds[idx]);
-        }
+      CameraParamBounds bounds;
+      if (calib.has_bounds) {
+        bounds.lower.assign(calib.lower_bounds.begin(),
+                            calib.lower_bounds.begin() + calib.num_params);
+        bounds.upper.assign(calib.upper_bounds.begin(),
+                            calib.upper_bounds.begin() + calib.num_params);
+      }
+      for (const CameraExtraParamPrior& prior : ComputeCameraExtraParamPriors(
+               camera.model_id,
+               camera.width,
+               camera.height,
+               camera.MeanFocalLength(),
+               base_weight,
+               is_const,
+               calib.has_bounds ? &bounds : nullptr)) {
         scene.priors.push_back(
-            {cam_idx, static_cast<int>(idx), weight, target});
+            {cam_idx, prior.idx, prior.weight, prior.target});
       }
     }
   }

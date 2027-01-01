@@ -14,18 +14,20 @@
 
 namespace colmap {
 
-// Builds an analytic Gaussian (L2) prior over the variable extra parameters of
-// a perspective camera using ceres::NormalPrior(A, b), emitting one residual
-// row per active coordinate (no autodiff instantiation and no zero rows for
-// unconstrained focal, principal-point, or frozen slots). Returns nullptr if no
-// coordinate qualifies.
-//
-// Each active coordinate pulls toward the camera model's neutral default (not
-// toward a user-provided initial calibration). For SkewedPinhole, the skew
-// parameter is normalized by |mean_focal_length| (frozen pre-BA so the prior
-// gradient does not couple into fx/fy). When bounds are provided, each neutral
-// target is clamped into [lower, upper].
-inline ceres::CostFunction* CreateCameraExtraParamsPriorCostFunction(
+struct CameraExtraParamPrior {
+  int idx;
+  double weight;
+  double target;
+};
+
+// Computes the active Gaussian (L2) prior entries over the variable extra
+// parameters of a perspective camera. Each active coordinate pulls toward the
+// camera model's neutral default (not toward a user-provided initial
+// calibration). For SkewedPinhole, the skew parameter is normalized by
+// |mean_focal_length| (frozen pre-BA so the prior gradient does not couple into
+// fx/fy). When bounds are provided, each neutral target is clamped into
+// [lower, upper].
+inline std::vector<CameraExtraParamPrior> ComputeCameraExtraParamPriors(
     CameraModelId model_id,
     size_t width,
     size_t height,
@@ -33,14 +35,15 @@ inline ceres::CostFunction* CreateCameraExtraParamsPriorCostFunction(
     double extra_params_weight,
     const std::vector<bool>& is_const,
     const CameraParamBounds* bounds) {
+  std::vector<CameraExtraParamPrior> active;
   if (!std::isfinite(extra_params_weight) || extra_params_weight <= 0.0 ||
       !CameraModelIsPerspective(model_id)) {
-    return nullptr;
+    return active;
   }
 
   const span<const size_t> extra_idxs = CameraModelExtraParamsIdxs(model_id);
   if (extra_idxs.empty()) {
-    return nullptr;
+    return active;
   }
 
   const size_t num_params = CameraModelNumParams(model_id);
@@ -55,12 +58,6 @@ inline ceres::CostFunction* CreateCameraExtraParamsPriorCostFunction(
   const std::vector<double> default_params =
       CameraModelInitializeParams(model_id, mean_focal_length, width, height);
 
-  struct ActiveEntry {
-    int idx;
-    double weight;
-    double target;
-  };
-  std::vector<ActiveEntry> active;
   active.reserve(extra_idxs.size());
   for (const size_t idx : extra_idxs) {
     if (is_const[idx]) {
@@ -77,13 +74,38 @@ inline ceres::CostFunction* CreateCameraExtraParamsPriorCostFunction(
     if (bounds != nullptr) {
       target = std::clamp(target, bounds->lower[idx], bounds->upper[idx]);
     }
-    active.push_back(ActiveEntry{static_cast<int>(idx), weight, target});
+    active.push_back(
+        CameraExtraParamPrior{static_cast<int>(idx), weight, target});
   }
+  return active;
+}
 
+// Builds an analytic Gaussian (L2) prior over the variable extra parameters of
+// a perspective camera using ceres::NormalPrior(A, b), emitting one residual
+// row per active coordinate (no autodiff instantiation and no zero rows for
+// unconstrained focal, principal-point, or frozen slots). Returns nullptr if no
+// coordinate qualifies.
+inline ceres::CostFunction* CreateCameraExtraParamsPriorCostFunction(
+    CameraModelId model_id,
+    size_t width,
+    size_t height,
+    double mean_focal_length,
+    double extra_params_weight,
+    const std::vector<bool>& is_const,
+    const CameraParamBounds* bounds) {
+  const std::vector<CameraExtraParamPrior> active =
+      ComputeCameraExtraParamPriors(model_id,
+                                    width,
+                                    height,
+                                    mean_focal_length,
+                                    extra_params_weight,
+                                    is_const,
+                                    bounds);
   if (active.empty()) {
     return nullptr;
   }
 
+  const size_t num_params = CameraModelNumParams(model_id);
   ceres::Matrix A =
       ceres::Matrix::Zero(static_cast<int>(active.size()), num_params);
   ceres::Vector b = ceres::Vector::Zero(num_params);

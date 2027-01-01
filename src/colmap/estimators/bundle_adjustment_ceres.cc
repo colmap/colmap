@@ -226,23 +226,6 @@ std::vector<bool> BuildCameraConstMask(const BundleAdjustmentOptions& options,
   return is_const;
 }
 
-// Clamps refined camera parameters into validated bounds, freezing any
-// parameter whose feasible interval is a singleton (lower == upper).
-void ClampAndFreezeCameraParamBounds(const CameraParamBounds& bounds,
-                                     Camera& camera,
-                                     std::vector<bool>& is_const) {
-  for (size_t idx = 0; idx < camera.params.size(); ++idx) {
-    if (is_const[idx]) {
-      continue;
-    }
-    camera.params[idx] =
-        std::clamp(camera.params[idx], bounds.lower[idx], bounds.upper[idx]);
-    if (bounds.lower[idx] == bounds.upper[idx]) {
-      is_const[idx] = true;
-    }
-  }
-}
-
 // Adds a Gaussian (L2) prior residual block on the variable extra parameters of
 // a perspective camera, returning the residual block ID (or nullptr if none was
 // added).
@@ -351,7 +334,7 @@ void ParameterizeCameras(
       bounds = camera.ParamsBounds(options.camera_bounds.min_focal_length_ratio,
                                    options.camera_bounds.max_focal_length_ratio,
                                    options.camera_bounds.max_extra_param);
-      ClampAndFreezeCameraParamBounds(*bounds, camera, is_const);
+      ClampAndFreezeCameraParamBounds(*bounds, camera.params.data(), is_const);
     }
 
     std::vector<int> const_camera_params;

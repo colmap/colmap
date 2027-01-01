@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/estimators/bundle_adjustment_cunls_solver.h"
+#include "colmap/estimators/loss_function_kernels.h"
 #include "colmap/sensor/models/projection_kernels.h"
 
 #include <algorithm>
@@ -504,8 +505,7 @@ __device__ __forceinline__ bool ProjectWithJac(const float* p,
 
   float dx = px - ox;
   if constexpr (M == CameraModel::kEquirectangular) {
-    const float w = p[0];
-    dx -= w * floorf(dx / w + 0.5f);
+    dx = camera_kernels::WrapEquirectangularHorizontalSeam(p[0], dx);
   }
   *rx = dx;
   *ry = py - oy;
@@ -946,18 +946,9 @@ __global__ void GemanMcClureLossKernel(const float* s_in,
   if (i >= num_losses) {
     return;
   }
-  const float s = s_in[i];
-  if (s > c) {
-    const float t = c / s;
-    const float inv = 1.0f / (1.0f + t);
-    const float u = t * inv;
-    const float rho1 = u * u;
-    out[i] = make_float3(c * inv, rho1, -2.0f * rho1 * (inv / s));
-  } else {
-    const float inv = 1.0f / (1.0f + s * inv_c);
-    const float rho1 = inv * inv;
-    out[i] = make_float3(s * inv, rho1, -2.0f * rho1 * inv * inv_c);
-  }
+  float rho[3];
+  loss_kernels::EvaluateGemanMcClureLoss(s_in[i], c, inv_c, rho);
+  out[i] = make_float3(rho[0], rho[1], rho[2]);
 }
 
 class GemanMcClureLossFunctionBatch final : public cunls::LossFunctionBatch {

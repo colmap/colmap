@@ -2,6 +2,8 @@
 
 #include "colmap/estimators/ceres_loss_function.h"
 
+#include "colmap/estimators/loss_function_kernels.h"
+
 #include <cmath>
 #include <stdexcept>
 
@@ -19,19 +21,7 @@ class GemanMcClureLoss final : public ceres::LossFunction {
   explicit GemanMcClureLoss(const double a) : c_(a * a), inv_c_(1.0 / c_) {}
 
   void Evaluate(const double s, double rho[3]) const override {
-    if (s > c_) {
-      const double t = c_ / s;
-      const double inv = 1.0 / (1.0 + t);
-      const double u = t * inv;
-      rho[0] = c_ * inv;
-      rho[1] = u * u;
-      rho[2] = -2.0 * rho[1] * (inv / s);
-    } else {
-      const double inv = 1.0 / (1.0 + s * inv_c_);
-      rho[0] = s * inv;
-      rho[1] = inv * inv;
-      rho[2] = -2.0 * rho[1] * inv * inv_c_;
-    }
+    loss_kernels::EvaluateGemanMcClureLoss(s, c_, inv_c_, rho);
   }
 
  private:

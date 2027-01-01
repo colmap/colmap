@@ -12,6 +12,7 @@ set(ESTIMATORS_SRCS
     bundle_adjustment_ceres.h bundle_adjustment_ceres.cc
     bundle_adjustment_cunls.h bundle_adjustment_cunls.cc
     ceres_loss_function.h ceres_loss_function.cc
+    loss_function_kernels.h
     coordinate_frame.h coordinate_frame.cc
     covariance.h covariance.cc
     fundamental_matrix_degensac.h fundamental_matrix_degensac.cc

@@ -25,7 +25,12 @@ inline void WrapEquirectangularHorizontalSeam(const T* camera_params,
                                               T* residuals) {
   if constexpr (CameraModel::model_id == CameraModelId::kEquirectangular) {
     const T width = camera_params[0];
-    residuals[0] -= width * ceres::floor(residuals[0] / width + T(0.5));
+    if constexpr (IsJet<T>::value) {
+      residuals[0] -= width * ceres::floor(residuals[0] / width + T(0.5));
+    } else {
+      residuals[0] = camera_kernels::WrapEquirectangularHorizontalSeam(
+          width, residuals[0]);
+    }
   }
 }
 
