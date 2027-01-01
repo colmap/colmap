@@ -215,7 +215,7 @@ VocabTreePairGenerator::VocabTreePairGenerator(
     : options_(options),
       cache_(THROW_CHECK_NOTNULL(cache)),
       thread_pool_(options_.num_threads),
-      queue_(thread_pool_.NumThreads()),
+      queue_(2 * thread_pool_.NumThreads() + 1),
       image_pair_filter_(std::move(image_pair_filter)) {
   THROW_CHECK(options.Check());
   LOG(INFO) << "Generating image pairs with vocabulary tree...";
@@ -287,19 +287,13 @@ VocabTreePairGenerator::~VocabTreePairGenerator() {
 }
 
 void VocabTreePairGenerator::Reset() {
-  // Drain any in-flight retrieval tasks so Reset() is safe even mid-stream.
-  while (num_popped_ < query_idx_) {
-    auto retrieval = queue_.Pop();
-    if (!retrieval.IsValid()) {
-      break;
-    }
-    ++num_popped_;
-  }
+  // queue_ has capacity >= max in-flight tasks, so workers cannot block on Push
+  // while Wait() joins them.
   thread_pool_.Wait();
+  queue_.Clear();
   pending_retrieval_.reset();
   emitted_pair_ids_.clear();
   query_idx_ = 0;
-  num_popped_ = 0;
   result_idx_ = 0;
 }
 
@@ -329,7 +323,6 @@ VocabTreePairGenerator::Retrieval VocabTreePairGenerator::PopNextRetrieval() {
   }
   auto job = queue_.Pop();
   THROW_CHECK(job.IsValid());
-  ++num_popped_;
   return std::move(job.Data());
 }
 
@@ -439,6 +432,8 @@ void VocabTreePairGenerator::IndexImages(
           options_.vocab_tree_path.empty()
               ? GetVocabTreeUriForFeatureType(descriptors.type)
               : options_.vocab_tree_path);
+      THROW_CHECK_EQ(visual_index_->NumImages(), 0)
+          << "VocabTreePairGenerator expects an unindexed vocabulary tree.";
     }
     if (options_.max_num_features > 0 &&
         descriptors.data.rows() > options_.max_num_features) {

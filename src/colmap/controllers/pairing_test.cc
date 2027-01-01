@@ -163,6 +163,25 @@ TEST(VocabTreePairGenerator, BatchesRespectCacheSizeAndMidStreamReset) {
   // Destroying a partially consumed generator tears down workers cleanly.
   generator.Reset();
   EXPECT_FALSE(generator.Next().empty());
+
+  // Descending-ID query subset verifies multiple queries are merged into one
+  // batch while preserving query-first orientation (id1 is an eligible query).
+  const auto images = database->ReadAllImages();
+  const std::vector<image_t> desc_queries = {
+      images[11].ImageId(), images[10].ImageId(), images[9].ImageId()};
+  const FlatHashSet<image_t> query_set(desc_queries.begin(),
+                                       desc_queries.end());
+  options.num_images = 4;  // CacheSize() == 20 >= kNumImages -> single batch
+  VocabTreePairGenerator orient_gen(options, database, desc_queries);
+  const auto single_batch = orient_gen.Next();
+  EXPECT_TRUE(orient_gen.HasFinished());
+  FlatHashSet<image_t> seen_first_endpoints;
+  for (const auto& [id1, id2] : single_batch) {
+    EXPECT_TRUE(query_set.count(id1) > 0);
+    EXPECT_NE(id1, id2);
+    seen_first_endpoints.insert(id1);
+  }
+  EXPECT_GT(seen_first_endpoints.size(), 1u);
 }
 
 TEST(VocabTreePairGenerator, SkipsImagesWithoutDescriptors) {

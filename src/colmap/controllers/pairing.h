@@ -297,7 +297,6 @@ class VocabTreePairGenerator : public PairGenerator {
   std::optional<Retrieval> pending_retrieval_;
   FlatHashSet<image_pair_t> emitted_pair_ids_;
   size_t query_idx_ = 0;
-  size_t num_popped_ = 0;
   size_t result_idx_ = 0;
 };
 
