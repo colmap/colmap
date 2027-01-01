@@ -4,6 +4,7 @@
 
 #include "colmap/geometry/sim3.h"
 #include "colmap/math/random_eigen.h"
+#include "colmap/scene/database_cache.h"
 #include "colmap/scene/database_sqlite.h"
 #include "colmap/scene/reconstruction_io_text.h"
 #include "colmap/scene/reconstruction_matchers.h"
@@ -1176,13 +1177,14 @@ TEST(Reconstruction, TranscribeImageIdsToDatabase) {
   EXPECT_EQ(reconstruction.Image(db_image3.ImageId()).Name(),
             kImageNames.at(2));
 
-  // Verify frame data IDs were updated.
-  EXPECT_TRUE(reconstruction.Frame(recon_image_ids.at(0))
-                  .HasDataId(db_image1.DataId()));
-  EXPECT_TRUE(reconstruction.Frame(recon_image_ids.at(1))
-                  .HasDataId(db_image2.DataId()));
-  EXPECT_TRUE(reconstruction.Frame(recon_image_ids.at(2))
-                  .HasDataId(db_image3.DataId()));
+  // Verify frame IDs and frame data IDs were updated. The database has no
+  // frames, so the frame IDs match the image IDs.
+  EXPECT_TRUE(
+      reconstruction.Frame(db_image1.ImageId()).HasDataId(db_image1.DataId()));
+  EXPECT_TRUE(
+      reconstruction.Frame(db_image2.ImageId()).HasDataId(db_image2.DataId()));
+  EXPECT_TRUE(
+      reconstruction.Frame(db_image3.ImageId()).HasDataId(db_image3.DataId()));
 
   // Verify track elements were updated.
   const Track& updated_track = reconstruction.Point3D(point3D_id).track;
@@ -1195,6 +1197,154 @@ TEST(Reconstruction, TranscribeImageIdsToDatabase) {
       track_image_ids,
       testing::UnorderedElementsAre(
           db_image1.ImageId(), db_image2.ImageId(), db_image3.ImageId()));
+}
+
+TEST(Reconstruction, TranscribeImageIdsToDatabaseWithFrames) {
+  SyntheticDatasetOptions options;
+  options.num_rigs = 2;
+  options.num_cameras_per_rig = 2;
+  options.num_frames_per_rig = 3;
+  Reconstruction orig_reconstruction;
+  SynthesizeDataset(options, &orig_reconstruction);
+  // The database has no keypoints.
+  orig_reconstruction.DeleteAllPoints2DAndPoints3D();
+
+  // Shift the image and frame identifiers in the database by one, such that
+  // they partially overlap with the ones in the reconstruction.
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  for (const auto& [_, camera] : orig_reconstruction.Cameras()) {
+    database->WriteCamera(camera, /*use_camera_id=*/true);
+  }
+  for (const auto& [_, rig] : orig_reconstruction.Rigs()) {
+    database->WriteRig(rig, /*use_rig_id=*/true);
+  }
+  for (const auto& [image_id, image] : orig_reconstruction.Images()) {
+    Image db_image;
+    db_image.SetImageId(image_id + 1);
+    db_image.SetName(image.Name());
+    db_image.SetCameraId(image.CameraId());
+    database->WriteImage(db_image, /*use_image_id=*/true);
+  }
+  for (const auto& [frame_id, frame] : orig_reconstruction.Frames()) {
+    Frame db_frame;
+    db_frame.SetFrameId(frame_id + 1);
+    db_frame.SetRigId(frame.RigId());
+    for (data_t data_id : frame.ImageIds()) {
+      ++data_id.id;
+      db_frame.AddDataId(data_id);
+    }
+    database->WriteFrame(db_frame, /*use_frame_id=*/true);
+  }
+
+  Reconstruction reconstruction = orig_reconstruction;
+  const Frame* frame1 = &reconstruction.Frame(1);
+  reconstruction.TranscribeImageIdsToDatabase(*database);
+  EXPECT_TRUE(reconstruction.IsValid());
+  // References to frames must remain valid.
+  EXPECT_EQ(&reconstruction.Frame(2), frame1);
+  EXPECT_EQ(reconstruction.NumRegImages(), orig_reconstruction.NumRegImages());
+  for (const auto& [image_id, image] : orig_reconstruction.Images()) {
+    const Image& new_image = reconstruction.Image(image_id + 1);
+    EXPECT_EQ(new_image.Name(), image.Name());
+    EXPECT_EQ(new_image.FrameId(), image.FrameId() + 1);
+    EXPECT_EQ(new_image.CamFromWorld(), image.CamFromWorld());
+  }
+
+  // Loading the database must find all frames instead of adding new ones.
+  DatabaseCache::Options cache_options;
+  cache_options.load_all_images = true;
+  reconstruction.Load(*DatabaseCache::Create(*database, cache_options));
+  EXPECT_EQ(reconstruction.NumFrames(), orig_reconstruction.NumFrames());
+  EXPECT_EQ(reconstruction.NumImages(), orig_reconstruction.NumImages());
+
+  // Fail if the images of a frame belong to different frames in the database.
+  Reconstruction split_reconstruction = orig_reconstruction;
+  const std::string name = split_reconstruction.Image(1).Name();
+  for (const auto& [image_id, image] : orig_reconstruction.Images()) {
+    if (image.FrameId() != orig_reconstruction.Image(1).FrameId()) {
+      split_reconstruction.Image(1).SetName(image.Name());
+      split_reconstruction.Image(image_id).SetName(name);
+      break;
+    }
+  }
+  EXPECT_THAT(
+      [&]() { split_reconstruction.TranscribeImageIdsToDatabase(*database); },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("belong to different frames in the database")));
+
+  // Fail if different frames belong to the same frame in the database.
+  Reconstruction trivial_reconstruction;
+  for (const auto& [_, camera] : orig_reconstruction.Cameras()) {
+    trivial_reconstruction.AddCameraWithTrivialRig(camera);
+  }
+  for (const auto& [image_id, orig_image] : orig_reconstruction.Images()) {
+    Image image;
+    image.SetImageId(image_id);
+    image.SetName(orig_image.Name());
+    image.SetCameraId(orig_image.CameraId());
+    trivial_reconstruction.AddImageWithTrivialFrame(image, Rigid3d());
+  }
+  EXPECT_THAT(
+      [&]() { trivial_reconstruction.TranscribeImageIdsToDatabase(*database); },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("Multiple frames belong to frame")));
+}
+
+TEST(Reconstruction, TranscribeImageIdsToDatabaseEmptyFrames) {
+  const Camera camera =
+      Camera::CreateFromModelId(1, CameraModelId::kSimplePinhole, 1, 1, 1);
+  Rig rig;
+  rig.SetRigId(1);
+  rig.AddRefSensor(camera.SensorId());
+
+  for (const bool has_database_frames : {true, false}) {
+    // The identifiers of the database frames are 11 and 12, or the image
+    // identifiers 1 and 2 for databases without frames.
+    const frame_t frame_id_offset = has_database_frames ? 10 : 0;
+    auto database = Database::Open(kInMemorySqliteDatabasePath);
+    database->WriteCamera(camera, /*use_camera_id=*/true);
+    database->WriteRig(rig, /*use_rig_id=*/true);
+    for (const image_t image_id : {1, 2}) {
+      Image image;
+      image.SetImageId(image_id);
+      image.SetName(std::to_string(image_id));
+      image.SetCameraId(camera.camera_id);
+      database->WriteImage(image, /*use_image_id=*/true);
+      if (has_database_frames) {
+        Frame frame;
+        frame.SetFrameId(frame_id_offset + image_id);
+        frame.SetRigId(rig.RigId());
+        frame.AddDataId(image.DataId());
+        database->WriteFrame(frame, /*use_frame_id=*/true);
+      }
+    }
+
+    // The reconstruction has the first image and two frames without images. The
+    // first one uses the identifier of the other frame in the database.
+    Reconstruction reconstruction;
+    reconstruction.AddCamera(camera);
+    reconstruction.AddRig(rig);
+    Image image;
+    image.SetImageId(5);
+    image.SetName("1");
+    image.SetCameraId(camera.camera_id);
+    reconstruction.AddImageWithTrivialFrame(image, Rigid3d());
+    for (const frame_t frame_id : {frame_id_offset + 2, frame_id_offset + 3}) {
+      Frame frame;
+      frame.SetFrameId(frame_id);
+      frame.SetRigId(rig.RigId());
+      frame.SetRigFromWorld(Rigid3d());
+      reconstruction.AddFrame(frame);
+    }
+
+    reconstruction.TranscribeImageIdsToDatabase(*database);
+    EXPECT_TRUE(reconstruction.IsValid());
+    EXPECT_THAT(
+        reconstruction.RegFrameIds(),
+        testing::UnorderedElementsAre(
+            frame_id_offset + 1, frame_id_offset + 3, frame_id_offset + 4));
+    EXPECT_EQ(reconstruction.Image(1).FrameId(), frame_id_offset + 1);
+  }
 }
 
 TEST(Reconstruction, IsValid) {
