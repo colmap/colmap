@@ -5,7 +5,7 @@
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 #include "colmap/geometry/rigid3_matchers.h"
-#include "colmap/scene/database.h"
+#include "colmap/scene/database_sqlite.h"
 #include "colmap/scene/reconstruction_matchers.h"
 #include "colmap/scene/synthetic.h"
 #include "colmap/util/testing.h"
@@ -375,6 +375,116 @@ TEST(IncrementalPipeline, MultiReconstruction) {
               ReconstructionNear(*computed_reconstruction2,
                                  /*max_rotation_error_deg=*/1e-2,
                                  /*max_proj_center_error=*/1e-4));
+}
+
+TEST(IncrementalPipeline, ProvidedInitialImagesOnlyUsedForFirstModel) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  Reconstruction gt_reconstruction1;
+  Reconstruction gt_reconstruction2;
+  Reconstruction bad_init_reconstruction;
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 1;
+  synthetic_dataset_options.num_cameras_per_rig = 1;
+  synthetic_dataset_options.num_frames_per_rig = 5;
+  synthetic_dataset_options.num_points3D = 50;
+  synthetic_dataset_options.camera_has_prior_focal_length = false;
+  SynthesizeDataset(
+      synthetic_dataset_options, &gt_reconstruction1, database.get());
+  synthetic_dataset_options.num_frames_per_rig = 4;
+  SynthesizeDataset(
+      synthetic_dataset_options, &gt_reconstruction2, database.get());
+  // A pair with too few points to continue from. It is tried before the images
+  // of the second model, because it has a prior focal length.
+  synthetic_dataset_options.num_frames_per_rig = 2;
+  synthetic_dataset_options.num_points3D = 20;
+  synthetic_dataset_options.camera_has_prior_focal_length = true;
+  SynthesizeDataset(
+      synthetic_dataset_options, &bad_init_reconstruction, database.get());
+
+  const std::vector<image_t> image_ids1 = gt_reconstruction1.RegImageIds();
+
+  struct TestCase {
+    int init_image_id1;
+    int init_image_id2;
+    bool continue_reconstruction;
+  };
+  for (const auto& [init_image_id1, init_image_id2, continue_reconstruction] :
+       {TestCase{static_cast<int>(image_ids1[0]),
+                 static_cast<int>(image_ids1[1]),
+                 false},
+        TestCase{static_cast<int>(image_ids1[0]), -1, false},
+        TestCase{static_cast<int>(image_ids1[0]),
+                 static_cast<int>(image_ids1[1]),
+                 true}}) {
+    auto options = std::make_shared<IncrementalPipelineOptions>();
+    options->min_model_size = 4;
+    options->mapper.init_min_num_inliers = 15;
+    options->mapper.init_max_forward_motion = 1;
+    options->init_image_id1 = init_image_id1;
+    options->init_image_id2 = init_image_id2;
+    auto reconstruction_manager = std::make_shared<ReconstructionManager>();
+    if (continue_reconstruction) {
+      *reconstruction_manager->Get(reconstruction_manager->Add()) =
+          gt_reconstruction1;
+    }
+    IncrementalPipeline mapper(options, database, reconstruction_manager);
+    mapper.Run();
+
+    ASSERT_EQ(reconstruction_manager->Size(), 2);
+    EXPECT_THAT(gt_reconstruction1,
+                ReconstructionNear(*reconstruction_manager->Get(0),
+                                   /*max_rotation_error_deg=*/1e-2,
+                                   /*max_proj_center_error=*/1e-4));
+    EXPECT_THAT(gt_reconstruction2,
+                ReconstructionNear(*reconstruction_manager->Get(1),
+                                   /*max_rotation_error_deg=*/1e-2,
+                                   /*max_proj_center_error=*/1e-4));
+  }
+}
+
+TEST(IncrementalPipeline, BadProvidedInitialPairTriedOncePerRelaxation) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 1;
+  synthetic_dataset_options.num_cameras_per_rig = 1;
+  synthetic_dataset_options.num_frames_per_rig = 5;
+  // Too few points to continue from the initial pair.
+  synthetic_dataset_options.num_points3D = 20;
+  SynthesizeDataset(
+      synthetic_dataset_options, &gt_reconstruction, database.get());
+  const std::vector<image_t> image_ids = gt_reconstruction.RegImageIds();
+
+  // The pair is rejected either before or after registering it.
+  for (const int init_min_num_inliers : {100, 15}) {
+    auto options = std::make_shared<IncrementalPipelineOptions>();
+    options->mapper.init_min_num_inliers = init_min_num_inliers;
+    options->mapper.init_max_forward_motion = 1;
+    options->init_image_id1 = image_ids[0];
+    options->init_image_id2 = image_ids[1];
+    auto reconstruction_manager = std::make_shared<ReconstructionManager>();
+    IncrementalPipeline pipeline(options, database, reconstruction_manager);
+    size_t num_trials = 0;
+    bool registered_pair = false;
+    pipeline.SetCheckIfStoppedFunc([&]() {
+      // Called without any models at the beginning of each trial and with the
+      // current model after registering its initial pair.
+      if (reconstruction_manager->Size() == 0) {
+        ++num_trials;
+      } else {
+        registered_pair = true;
+      }
+      return false;
+    });
+    IncrementalMapper mapper(pipeline.DatabaseCache());
+    EXPECT_EQ(pipeline.Reconstruct(mapper,
+                                   options->Mapper(),
+                                   /*continue_reconstruction=*/false),
+              IncrementalPipeline::Status::CONTINUE);
+    EXPECT_EQ(num_trials, 1);
+    EXPECT_EQ(registered_pair, init_min_num_inliers == 15);
+    EXPECT_EQ(reconstruction_manager->Size(), 0);
+  }
 }
 
 TEST(IncrementalPipeline, FixExistingFrames) {

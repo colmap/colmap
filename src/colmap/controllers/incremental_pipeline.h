@@ -46,9 +46,10 @@ struct IncrementalPipelineOptions {
   // number of images, we also always keep it.
   int min_model_size = 10;
 
-  // The image identifiers used to initialize the reconstruction. Note that
-  // only one or both image identifiers can be specified. In the former case,
-  // the second image is automatically determined.
+  // The image identifiers used to initialize the first model. Note that only
+  // one or both image identifiers can be specified. In the former case, the
+  // second image is automatically determined. The images to initialize any
+  // further models are always automatically determined.
   int init_image_id1 = -1;
   int init_image_id2 = -1;
 

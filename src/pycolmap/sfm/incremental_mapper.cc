@@ -51,12 +51,12 @@ void BindIncrementalPipeline(py::module& m) {
       .def_readwrite("init_image_id1",
                      &Opts::init_image_id1,
                      "The image identifier of the first image used to "
-                     "initialize the reconstruction.")
+                     "initialize the first model.")
       .def_readwrite(
           "init_image_id2",
           &Opts::init_image_id2,
           "The image identifier of the second image used to initialize the "
-          "reconstruction. Determined automatically if left unspecified.")
+          "first model. Determined automatically if left unspecified.")
       .def_readwrite("init_num_trials",
                      &Opts::init_num_trials,
                      "The number of trials to initialize the reconstruction.")
