@@ -426,7 +426,9 @@ class TinySolver {
           (NUM_TANGENT == 1) ? Eigen::ColMajor : Eigen::RowMajor;
       Eigen::Matrix<Scalar, NUM_PARAMETERS, NUM_TANGENT, kOrder> plus_jacobian;
       manifold_.PlusJacobian(x.data(), plus_jacobian.data());
-      jacobian_ = jacobian_ambient_ * plus_jacobian;
+      // The destination is separate from both factors. Reuse its storage
+      // instead of allocating a temporary for every Jacobian evaluation.
+      jacobian_.noalias() = jacobian_ambient_ * plus_jacobian;
     }
 
     // On the first iteration, compute a diagonal (Jacobi) scaling
