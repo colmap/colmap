@@ -118,6 +118,22 @@ TEST(StereoFusion, Integration) {
   cancelled_fusion.Run();
   EXPECT_TRUE(stop_checked);
   EXPECT_TRUE(cancelled_fusion.GetFusedPoints().empty());
+
+  // A stop between roots still publishes the completed worker outputs.
+  options.num_threads = 1;
+  options.max_num_pixels = 1;
+  const size_t num_pixels = synthetic_dataset_options.camera_width *
+                            synthetic_dataset_options.camera_height;
+  for (const bool use_cache : {false, true}) {
+    options.use_cache = use_cache;
+    StereoFusion partial(options, temp_dir, "COLMAP", "", "geometric");
+    int polls = 0;
+    partial.SetCheckIfStoppedFunc([&polls]() { return ++polls >= 3; });
+    partial.Run();
+    EXPECT_EQ(partial.GetFusedPoints().size(), num_pixels);
+    EXPECT_EQ(partial.GetFusedPointsVisibility(),
+              std::vector<std::vector<int>>(num_pixels, std::vector<int>{0}));
+  }
 }
 
 TEST(ReadPointsVisibility, RoundTrip) {
