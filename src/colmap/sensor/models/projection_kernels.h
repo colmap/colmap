@@ -611,9 +611,10 @@ COLMAP_PROJECTION_KERNEL_HD inline bool FOVImgFromCamWithJac(
     const T omega4 = omega2 * omega2;
     const T c4 = T(1) / T(120) - radius2 / T(12) + (radius2 * radius2) / T(5);
     factor = T(1) + omega2 * (T(1) / T(12) - radius2 / T(3)) + omega4 * c4;
-    factor_r = -omega2 / T(3) + omega4 * (-T(1) / T(12) + T(2) * radius2 / T(5));
-    factor_omega =
-        omega * (T(1) / T(6) - T(2) * radius2 / T(3)) + T(4) * omega2 * omega * c4;
+    factor_r =
+        -omega2 / T(3) + omega4 * (-T(1) / T(12) + T(2) * radius2 / T(5));
+    factor_omega = omega * (T(1) / T(6) - T(2) * radius2 / T(3)) +
+                   T(4) * omega2 * omega * c4;
   } else if (radius2 < kEpsilon) {
     const T t = std::tan(omega / T(2));
     const T t2 = t * t;
@@ -1054,10 +1055,10 @@ COLMAP_PROJECTION_KERNEL_HD inline bool RadTanThinPrismFisheyeImgFromCamWithJac(
   if (J_uvw || J_params) {
     const T B00 = T(1) + T(2) * p1 * yr + T(6) * p0 * xr + T(2) * s0 * xr +
                   T(4) * s1 * xr * r2;
-    const T B01 = T(2) * p1 * xr + T(2) * p0 * yr + T(2) * s0 * yr +
-                  T(4) * s1 * yr * r2;
-    const T B10 = T(2) * p0 * yr + T(2) * p1 * xr + T(2) * s2 * xr +
-                  T(4) * s3 * xr * r2;
+    const T B01 =
+        T(2) * p1 * xr + T(2) * p0 * yr + T(2) * s0 * yr + T(4) * s1 * yr * r2;
+    const T B10 =
+        T(2) * p0 * yr + T(2) * p1 * xr + T(2) * s2 * xr + T(4) * s3 * xr * r2;
     const T B11 = T(1) + T(2) * p0 * xr + T(6) * p1 * yr + T(2) * s2 * yr +
                   T(4) * s3 * yr * r2;
 

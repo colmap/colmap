@@ -869,6 +869,7 @@ TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
   std::vector<CameraModelId> models;
   switch (GetParam()) {
     case BundleAdjustmentBackend::CERES:
+    case BundleAdjustmentBackend::CUNLS:
       models = {CameraModelId::kSimplePinhole,
                 CameraModelId::kPinhole,
                 CameraModelId::kSimpleRadial,
@@ -892,27 +893,6 @@ TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
     case BundleAdjustmentBackend::CASPAR:
       models = {CameraModelId::kPinhole, CameraModelId::kSimpleRadial};
       break;
-    case BundleAdjustmentBackend::CUNLS:
-      models = {CameraModelId::kSimplePinhole,
-                CameraModelId::kPinhole,
-                CameraModelId::kSimpleRadial,
-                CameraModelId::kRadial,
-                CameraModelId::kOpenCV,
-                CameraModelId::kOpenCVFisheye,
-                CameraModelId::kFullOpenCV,
-                CameraModelId::kSimpleFisheye,
-                CameraModelId::kFisheye,
-                CameraModelId::kSimpleRadialFisheye,
-                CameraModelId::kRadialFisheye,
-                CameraModelId::kThinPrismFisheye,
-                CameraModelId::kRadTanThinPrismFisheye,
-                CameraModelId::kSimpleDivision,
-                CameraModelId::kDivision,
-                CameraModelId::kFOV,
-                CameraModelId::kEUCM,
-                CameraModelId::kSkewedPinhole,
-                CameraModelId::kEquirectangular};
-      break;
   }
 
   for (const CameraModelId model_id : models) {
@@ -929,7 +909,8 @@ TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
     if (model_id == CameraModelId::kSimpleRadial ||
         model_id == CameraModelId::kRadial ||
         model_id == CameraModelId::kSimpleRadialFisheye ||
-        model_id == CameraModelId::kRadialFisheye) {
+        model_id == CameraModelId::kRadialFisheye ||
+        model_id == CameraModelId::kSimpleDivision) {
       data.camera_params[3] = -0.05;
     } else if (model_id == CameraModelId::kOpenCV ||
                model_id == CameraModelId::kFullOpenCV) {
@@ -938,17 +919,13 @@ TEST_P(BundleAdjusterBackendTest, SupportedCameraModels) {
       data.camera_params[6] = 0.001;
       data.camera_params[7] = -0.001;
     } else if (model_id == CameraModelId::kOpenCVFisheye ||
-               model_id == CameraModelId::kThinPrismFisheye) {
-      data.camera_params[4] = -0.05;
-      data.camera_params[5] = 0.01;
-    } else if (model_id == CameraModelId::kRadTanThinPrismFisheye) {
+               model_id == CameraModelId::kThinPrismFisheye ||
+               model_id == CameraModelId::kRadTanThinPrismFisheye) {
       data.camera_params[4] = -0.05;
       data.camera_params[5] = 0.01;
     } else if (model_id == CameraModelId::kEUCM) {
       data.camera_params[4] = 0.3;
       data.camera_params[5] = 1.1;
-    } else if (model_id == CameraModelId::kSimpleDivision) {
-      data.camera_params[3] = -0.05;
     } else if (model_id == CameraModelId::kDivision) {
       data.camera_params[4] = -0.05;
     } else if (model_id == CameraModelId::kFOV) {
