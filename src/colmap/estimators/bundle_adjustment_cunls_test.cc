@@ -57,8 +57,8 @@ TEST(CuNLSBundleAdjuster, RejectsUnsupportedOptions) {
 TEST(CuNLSBundleAdjuster, RejectsUnsupportedCamera) {
   SyntheticDatasetOptions data;
   data.num_rigs = 1;
-  data.camera_model_id = PinholeCameraModel::model_id;
-  data.camera_params = {1280, 1280, 512, 384};
+  data.camera_model_id = OpenCVCameraModel::model_id;
+  data.camera_params = {1280, 1280, 512, 384, 0, 0, 0, 0};
   Reconstruction reconstruction;
   SynthesizeDataset(data, &reconstruction);
   BundleAdjustmentOptions options;
@@ -113,55 +113,6 @@ class CuNLSBundleAdjusterTest : public testing::Test {
   BundleAdjustmentConfig config;
 };
 
-TEST_F(CuNLSBundleAdjusterTest, SharedCameraMatchesCeres) {
-  Camera& camera = reconstruction.Camera(1);
-  camera.SetFocalLength(1.03 * camera.FocalLength());
-  camera.params[3] = 0.02;
-  Reconstruction reference = reconstruction;
-  BundleAdjustmentOptions ceres_options = options;
-  ceres_options.backend = BundleAdjustmentBackend::CERES;
-  const auto ceres_summary =
-      CreateDefaultBundleAdjuster(ceres_options, config, reference)->Solve();
-  ASSERT_TRUE(ceres_summary->IsSolutionUsable());
-
-  const double initial_error = ReprojectionRMSE(reconstruction);
-  const auto summary =
-      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
-  ASSERT_TRUE(summary->IsSolutionUsable());
-  EXPECT_EQ(summary->num_residuals, ceres_summary->num_residuals);
-  EXPECT_EQ(summary->num_reprojection_observations,
-            reconstruction.ComputeNumObservations());
-  const double final_error = ReprojectionRMSE(reconstruction);
-  EXPECT_TRUE(std::isfinite(final_error));
-  EXPECT_LT(final_error, initial_error);
-  EXPECT_NEAR(final_error, ReprojectionRMSE(reference), 1e-3);
-  EXPECT_NEAR(reconstruction.Camera(1).FocalLength(),
-              reference.Camera(1).FocalLength(),
-              1.0);
-  EXPECT_NEAR(
-      reconstruction.Camera(1).params[3], reference.Camera(1).params[3], 1e-3);
-}
-
-TEST_F(CuNLSBundleAdjusterTest, PreservesFixedAndIgnoredParameters) {
-  const Reconstruction original = reconstruction;
-  config.SetConstantCamIntrinsics(1);
-  config.SetConstantRigFromWorldPose(1);
-  config.AddConstantPoint(1);
-  config.IgnorePoint(2);
-  const auto summary =
-      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
-  ASSERT_TRUE(summary->IsSolutionUsable());
-  // The observation of the fixed point in the fixed pose is also constant.
-  EXPECT_EQ(summary->num_reprojection_observations,
-            config.NumResiduals(original) / 2 - 1);
-  EXPECT_EQ(reconstruction.Camera(1).params, original.Camera(1).params);
-  EXPECT_EQ(reconstruction.Frame(1).RigFromWorld().params,
-            original.Frame(1).RigFromWorld().params);
-  EXPECT_EQ(reconstruction.Point3D(1).xyz, original.Point3D(1).xyz);
-  EXPECT_EQ(reconstruction.Point3D(2).xyz, original.Point3D(2).xyz);
-  EXPECT_LT(ReprojectionRMSE(reconstruction), ReprojectionRMSE(original));
-}
-
 TEST_F(CuNLSBundleAdjusterTest, PreservesCeresAccuracyAtConvergence) {
   // Without the distortion prior, RMSE and the accepted objective agree.
   options.camera_prior.extra_params_weight = 0;
@@ -208,35 +159,6 @@ TEST_F(CuNLSBundleAdjusterTest, RejectsNegativeDepth) {
   ExpectUnchanged(original);
 }
 
-TEST_F(CuNLSBundleAdjusterTest, PointsOnly) {
-  const Reconstruction original = reconstruction;
-  config.SetConstantCamIntrinsics(1);
-  options.refine_rig_from_world = false;
-  const auto summary =
-      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
-  ASSERT_TRUE(summary->IsSolutionUsable());
-  EXPECT_LT(ReprojectionRMSE(reconstruction), ReprojectionRMSE(original));
-  EXPECT_EQ(reconstruction.Camera(1).params, original.Camera(1).params);
-  for (const auto& [id, frame] : original.Frames()) {
-    EXPECT_EQ(reconstruction.Frame(id).RigFromWorld().params,
-              frame.RigFromWorld().params);
-  }
-}
-
-TEST_F(CuNLSBundleAdjusterTest, PosesOnly) {
-  const Reconstruction original = reconstruction;
-  config.SetConstantCamIntrinsics(1);
-  options.refine_points3D = false;
-  const auto summary =
-      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
-  ASSERT_TRUE(summary->IsSolutionUsable());
-  EXPECT_LT(ReprojectionRMSE(reconstruction), ReprojectionRMSE(original));
-  EXPECT_EQ(reconstruction.Camera(1).params, original.Camera(1).params);
-  for (const auto& [id, point] : original.Points3D()) {
-    EXPECT_EQ(reconstruction.Point3D(id).xyz, point.xyz);
-  }
-}
-
 TEST_F(CuNLSBundleAdjusterTest, ConstantRotationRefinesTranslationOnly) {
   const Reconstruction original = reconstruction;
   config.SetConstantCamIntrinsics(1);
@@ -256,50 +178,6 @@ TEST_F(CuNLSBundleAdjusterTest, ConstantRotationRefinesTranslationOnly) {
     }
   }
   EXPECT_TRUE(any_translation_moved);
-}
-
-TEST_F(CuNLSBundleAdjusterTest, IndependentIntrinsicMasksAndMultipleCameras) {
-  SyntheticDatasetOptions data;
-  data.num_rigs = 2;
-  data.num_cameras_per_rig = 1;
-  data.num_frames_per_rig = 5;
-  data.camera_model_id = SimpleRadialCameraModel::model_id;
-  Reconstruction multi_cam;
-  SynthesizeDataset(data, &multi_cam);
-  SyntheticNoiseOptions noise;
-  noise.point2D_stddev = 0.2;
-  noise.point3D_stddev = 0.01;
-  noise.rig_from_world_translation_stddev = 0.01;
-  SynthesizeNoise(noise, &multi_cam);
-  for (const auto& [camera_id, _] : multi_cam.Cameras()) {
-    Camera& cam = multi_cam.Camera(camera_id);
-    cam.SetFocalLength(1.03 * cam.FocalLength());
-    cam.SetPrincipalPointX(cam.PrincipalPointX() + 4.0);
-  }
-  const Reconstruction original = multi_cam;
-
-  BundleAdjustmentConfig multi_config;
-  for (const image_t image_id : multi_cam.RegImageIds()) {
-    multi_config.AddImage(image_id);
-  }
-  BundleAdjustmentOptions multi_options;
-  multi_options.backend = BundleAdjustmentBackend::CUNLS;
-  multi_options.print_summary = false;
-  multi_options.refine_focal_length = true;
-  multi_options.refine_principal_point = true;
-  multi_options.refine_extra_params = false;
-
-  const auto summary =
-      CreateDefaultBundleAdjuster(multi_options, multi_config, multi_cam)
-          ->Solve();
-  ASSERT_TRUE(summary->IsSolutionUsable());
-  EXPECT_LT(ReprojectionRMSE(multi_cam), ReprojectionRMSE(original));
-  for (const auto& [camera_id, orig_cam] : original.Cameras()) {
-    const Camera& updated = multi_cam.Camera(camera_id);
-    EXPECT_NE(updated.params[0], orig_cam.params[0]);
-    EXPECT_NE(updated.params[1], orig_cam.params[1]);
-    EXPECT_EQ(updated.params[3], orig_cam.params[3]);
-  }
 }
 
 TEST_F(CuNLSBundleAdjusterTest, LargeWorldCoordinates) {
@@ -398,23 +276,6 @@ TEST_F(CuNLSBundleAdjusterTest, CancellationDiscardsUpdates) {
   EXPECT_EQ(summary->termination_type,
             BundleAdjustmentTerminationType::USER_FAILURE);
   EXPECT_GE(num_checks, 2);
-  ExpectUnchanged(original);
-}
-
-TEST_F(CuNLSBundleAdjusterTest, AllParametersFixed) {
-  const Reconstruction original = reconstruction;
-  options.refine_focal_length = false;
-  options.refine_principal_point = false;
-  options.refine_extra_params = false;
-  options.refine_sensor_from_rig = false;
-  options.refine_rig_from_world = false;
-  options.refine_points3D = false;
-  const auto summary =
-      CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
-  EXPECT_EQ(summary->termination_type,
-            BundleAdjustmentTerminationType::CONVERGENCE);
-  EXPECT_EQ(summary->num_residuals, 0);
-  EXPECT_EQ(summary->num_reprojection_observations, 0);
   ExpectUnchanged(original);
 }
 

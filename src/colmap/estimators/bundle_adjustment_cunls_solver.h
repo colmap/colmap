@@ -10,16 +10,37 @@ namespace colmap::cunls_solver {
 
 // The CUDA translation unit does not need COLMAP's host scene dependencies.
 // All indices are local to this solve, with one Camera per shared calibration.
+constexpr int kMaxCameraParams = 6;
+
+// Matches colmap::CameraModelId values for supported camera models.
+enum class CameraModel : int {
+  kSimplePinhole = 0,
+  kPinhole = 1,
+  kSimpleRadial = 2,
+  kRadial = 3,
+  kSimpleRadialFisheye = 8,
+  kRadialFisheye = 9,
+  kSimpleDivision = 12,
+  kDivision = 13,
+  kSimpleFisheye = 14,
+  kFisheye = 15,
+  kFOV = 7,
+  kEquirectangular = 17,
+  kSkewedPinhole = 18,
+};
+
 struct Pose {
-  // Row-major 3x4 cam_from_world.
+  // Row-major 3x4 rig_from_world.
   std::array<double, 12> matrix{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
   bool refine_rotation = true;
   bool refine_translation = true;
 };
 
 struct Camera {
-  std::array<double, 4> params{};  // SIMPLE_RADIAL: f, cx, cy, k.
-  std::array<bool, 4> refine{};
+  CameraModel model = CameraModel::kSimpleRadial;
+  int num_params = 4;
+  std::array<double, kMaxCameraParams> params{};
+  std::array<bool, kMaxCameraParams> refine{};
 };
 
 struct Point {
@@ -31,21 +52,33 @@ struct Observation {
   int pose;
   int camera;
   int point;
+  // Index into Scene::sensor_from_rig (0 is identity).
+  int sensor_from_rig = 0;
   double x;
   double y;
 };
 
+struct ExtraParamPrior {
+  int camera;
+  int param_idx;
+  double weight;
+  double target;
+};
+
 struct Scene {
   std::vector<Pose> poses;
+  // Constant row-major 3x4 sensor_from_rig transforms (index 0 = identity).
+  std::vector<std::array<double, 12>> sensor_from_rig{
+      {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}};
   std::vector<Camera> cameras;
   std::vector<Point> points;
   std::vector<Observation> observations;
+  std::vector<ExtraParamPrior> priors;
 };
 
 struct SolveOptions {
   int device = 0;
   int max_iterations = 50;
-  double extra_params_weight = 0;
 };
 
 struct SolveResult {

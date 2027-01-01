@@ -9,10 +9,12 @@
 #include "colmap/estimators/bundle_adjustment_cunls_solver.h"
 #include "colmap/sensor/models.h"
 #include "colmap/util/cuda.h"
+#include "colmap/util/hash_containers.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #endif
 
@@ -31,6 +33,40 @@ namespace {
 
 using Matrix34 = Eigen::Matrix<double, 3, 4, Eigen::RowMajor>;
 
+std::optional<cunls_solver::CameraModel> ToCuNLSCameraModel(
+    const CameraModelId model_id) {
+  switch (model_id) {
+    case CameraModelId::kSimplePinhole:
+      return cunls_solver::CameraModel::kSimplePinhole;
+    case CameraModelId::kPinhole:
+      return cunls_solver::CameraModel::kPinhole;
+    case CameraModelId::kSimpleRadial:
+      return cunls_solver::CameraModel::kSimpleRadial;
+    case CameraModelId::kRadial:
+      return cunls_solver::CameraModel::kRadial;
+    case CameraModelId::kSimpleRadialFisheye:
+      return cunls_solver::CameraModel::kSimpleRadialFisheye;
+    case CameraModelId::kRadialFisheye:
+      return cunls_solver::CameraModel::kRadialFisheye;
+    case CameraModelId::kSimpleDivision:
+      return cunls_solver::CameraModel::kSimpleDivision;
+    case CameraModelId::kDivision:
+      return cunls_solver::CameraModel::kDivision;
+    case CameraModelId::kSimpleFisheye:
+      return cunls_solver::CameraModel::kSimpleFisheye;
+    case CameraModelId::kFisheye:
+      return cunls_solver::CameraModel::kFisheye;
+    case CameraModelId::kFOV:
+      return cunls_solver::CameraModel::kFOV;
+    case CameraModelId::kEquirectangular:
+      return cunls_solver::CameraModel::kEquirectangular;
+    case CameraModelId::kSkewedPinhole:
+      return cunls_solver::CameraModel::kSkewedPinhole;
+    default:
+      return std::nullopt;
+  }
+}
+
 // Keep the GPU coordinates close to the origin, including for georeferenced
 // models. The reconstruction stays in its original frame throughout the solve.
 struct LocalFrame {
@@ -44,6 +80,12 @@ struct LocalFrame {
   Matrix34 LocalPose(const Rigid3d& pose) const {
     Matrix34 matrix = pose.ToMatrix();
     matrix.col(3) = (pose * center) / radius;
+    return matrix;
+  }
+
+  Matrix34 LocalSensorFromRig(const Rigid3d& sensor_from_rig) const {
+    Matrix34 matrix = sensor_from_rig.ToMatrix();
+    matrix.col(3) /= radius;
     return matrix;
   }
 };
@@ -117,10 +159,11 @@ LocalFrame ComputeRobustLocalFrame(const std::vector<Eigen::Vector3d*>& points,
 }
 
 // Only commit after evaluating the proposed parameters in COLMAP's original
-// double precision, including the prior on the radial distortion coefficient.
+// double precision, including camera extra-parameter priors.
 struct Problem {
   cunls_solver::Scene scene;
   std::vector<Rigid3d*> poses;
+  std::vector<Rigid3d> sensor_from_rig{Rigid3d()};
   std::vector<Camera*> cameras;
   std::vector<Eigen::Vector3d*> points;
   LocalFrame frame;
@@ -134,6 +177,10 @@ struct Problem {
     for (size_t i = 0; i < poses.size(); ++i) {
       Eigen::Map<Matrix34>(scene.poses[i].matrix.data()) =
           frame.LocalPose(*poses[i]);
+    }
+    for (size_t i = 0; i < sensor_from_rig.size(); ++i) {
+      Eigen::Map<Matrix34>(scene.sensor_from_rig[i].data()) =
+          frame.LocalSensorFromRig(sensor_from_rig[i]);
     }
   }
 
@@ -162,7 +209,7 @@ struct Problem {
     return frame.radius * xyz + frame.center;
   }
 
-  CandidateState EvaluateCandidate(const double prior_weight) const {
+  CandidateState EvaluateCandidate() const {
     CandidateState state;
     state.poses.reserve(poses.size());
     for (size_t i = 0; i < poses.size(); ++i) {
@@ -174,30 +221,46 @@ struct Problem {
     }
 
     double cost = 0.0;
-    for (const auto& camera : scene.cameras) {
-      if (!(camera.params[0] > 0)) {
-        return state;
-      }
-      if (camera.refine[3]) {
-        const double prior = prior_weight * camera.params[3];
-        cost += prior * prior;
+    std::vector<std::vector<double>> cam_params(scene.cameras.size());
+    for (size_t i = 0; i < scene.cameras.size(); ++i) {
+      const CameraModelId model_id = cameras[i]->model_id;
+      const auto& cam = scene.cameras[i];
+      cam_params[i].assign(cam.params.begin(),
+                           cam.params.begin() + cam.num_params);
+      for (const size_t f_idx : CameraModelFocalLengthIdxs(model_id)) {
+        if (!(cam.params[f_idx] > 0.0)) {
+          return state;
+        }
       }
     }
+    for (const auto& prior : scene.priors) {
+      const double residual =
+          prior.weight *
+          (scene.cameras[prior.camera].params[prior.param_idx] - prior.target);
+      cost += residual * residual;
+    }
     for (const auto& obs : scene.observations) {
-      const Eigen::Vector3d xyz =
+      const Eigen::Vector3d rig_xyz =
           state.poses[obs.pose] * state.points[obs.point];
-      double x, y;
-      if (!SimpleRadialCameraModel::ImgFromCam(
-              scene.cameras[obs.camera].params.data(),
-              xyz.x(),
-              xyz.y(),
-              xyz.z(),
-              &x,
-              &y)) {
+      const Eigen::Vector3d cam_xyz =
+          obs.sensor_from_rig > 0
+              ? (sensor_from_rig[obs.sensor_from_rig] * rig_xyz)
+              : rig_xyz;
+      const CameraModelId model_id = cameras[obs.camera]->model_id;
+      const std::vector<double>& params = cam_params[obs.camera];
+      const std::optional<Eigen::Vector2d> proj =
+          CameraModelImgFromCam(model_id, params, cam_xyz);
+      if (!proj.has_value()) {
         // A solution must not gain by moving points behind the camera.
         return state;
       }
-      cost += (x - obs.x) * (x - obs.x) + (y - obs.y) * (y - obs.y);
+      double dx = proj->x() - obs.x;
+      const double dy = proj->y() - obs.y;
+      if (model_id == CameraModelId::kEquirectangular) {
+        const double width = params[0];
+        dx -= width * std::floor(dx / width + 0.5);
+      }
+      cost += dx * dx + dy * dy;
     }
     state.cost = 0.5 * cost;
     return state;
@@ -208,8 +271,10 @@ struct Problem {
       *poses[i] = candidate.poses[i];
     }
     for (size_t i = 0; i < cameras.size(); ++i) {
-      const auto& params = scene.cameras[i].params;
-      std::copy(params.begin(), params.end(), cameras[i]->params.begin());
+      const auto& cam = scene.cameras[i];
+      for (int j = 0; j < cam.num_params; ++j) {
+        cameras[i]->params[j] = cam.params[j];
+      }
     }
     for (size_t i = 0; i < points.size(); ++i) {
       *points[i] = candidate.points[i];
@@ -235,106 +300,314 @@ void CheckImageConsistency(const image_t image_id,
   THROW_CHECK(frame_ptr->HasPose());
 }
 
+std::array<bool, cunls_solver::kMaxCameraParams> BuildRefineMask(
+    const BundleAdjustmentOptions& options,
+    const Camera& camera,
+    const bool constant_camera) {
+  std::array<bool, cunls_solver::kMaxCameraParams> refine{};
+  if (constant_camera) {
+    return refine;
+  }
+  if (options.refine_focal_length) {
+    for (const size_t idx : camera.FocalLengthIdxs()) {
+      refine[idx] = true;
+    }
+  }
+  if (options.refine_principal_point) {
+    for (const size_t idx : camera.PrincipalPointIdxs()) {
+      refine[idx] = true;
+    }
+  }
+  if (options.refine_extra_params) {
+    for (const size_t idx : camera.ExtraParamsIdxs()) {
+      refine[idx] = true;
+    }
+  }
+  for (const size_t idx : camera.MetaDataParamsIdxs()) {
+    refine[idx] = false;
+  }
+  return refine;
+}
+
+bool HasSufficientTrackLength(const Point3D& point,
+                              const BundleAdjustmentOptions& options) {
+  return options.min_track_length <= 0 ||
+         static_cast<int>(point.track.Length()) >= options.min_track_length;
+}
+
 Problem BuildProblem(const BundleAdjustmentOptions& options,
                      const BundleAdjustmentConfig& config,
                      Reconstruction& reconstruction) {
-  THROW_CHECK_EQ(config.NumImages(), reconstruction.NumRegImages())
-      << "cuNLS requires a complete standalone BA problem";
-
   Problem problem;
   auto& scene = problem.scene;
-  FlatHashMap<camera_t, int> camera_indices;
-  FlatHashMap<point3D_t, int> point_indices;
-  std::vector<size_t> num_observations;
+
+  // Count active observations per 3D point across configured images and
+  // external track observations of explicitly added variable/constant points.
+  FlatHashMap<point3D_t, size_t> point_num_observations;
   std::vector<image_t> image_ids(config.Images().begin(),
                                  config.Images().end());
   std::sort(image_ids.begin(), image_ids.end());
 
   for (const image_t id : image_ids) {
     CheckImageConsistency(id, reconstruction);
-    Image& image = reconstruction.Image(id);
-    THROW_CHECK(image.IsRefInFrame() &&
-                image.FramePtr()->RigPtr()->NumSensors() == 1)
-        << "cuNLS currently supports single-camera rigs only";
-    Camera& camera = *image.CameraPtr();
-    if (camera.model_id != SimpleRadialCameraModel::model_id ||
+    const Image& image = reconstruction.Image(id);
+    const Camera& camera = *image.CameraPtr();
+    if (!ToCuNLSCameraModel(camera.model_id).has_value() ||
         !camera.VerifyParams()) {
-      throw std::invalid_argument("cuNLS requires SIMPLE_RADIAL cameras");
+      throw std::invalid_argument("Unsupported camera model for cuNLS: " +
+                                  camera.ModelName());
     }
+    if (ShouldBoundCameraParams(options.camera_bounds.mode, camera.model_id)) {
+      throw std::invalid_argument(
+          "cuNLS does not support camera parameter bounds for " +
+          camera.ModelName());
+    }
+    if (options.refine_sensor_from_rig && !image.IsRefInFrame() &&
+        !config.HasConstantSensorFromRigPose(image.DataId().sensor_id)) {
+      throw std::invalid_argument(
+          "cuNLS does not support refine_sensor_from_rig=true for "
+          "non-reference rig sensors");
+    }
+    for (const Point2D& observation : image.Points2D()) {
+      if (!observation.HasPoint3D() ||
+          config.IsIgnoredPoint(observation.point3D_id)) {
+        continue;
+      }
+      THROW_CHECK(reconstruction.ExistsPoint3D(observation.point3D_id));
+      const Point3D& point = reconstruction.Point3D(observation.point3D_id);
+      THROW_CHECK_GT(point.track.Length(), 1);
+      if (!HasSufficientTrackLength(point, options)) {
+        continue;
+      }
+      point_num_observations[observation.point3D_id] += 1;
+    }
+  }
 
+  auto count_external = [&](const point3D_t point_id) {
+    THROW_CHECK(!config.IsIgnoredPoint(point_id));
+    THROW_CHECK(reconstruction.ExistsPoint3D(point_id));
+    const Point3D& point = reconstruction.Point3D(point_id);
+    THROW_CHECK_GT(point.track.Length(), 1);
+    if (!HasSufficientTrackLength(point, options)) {
+      return;
+    }
+    for (const auto& el : point.track.Elements()) {
+      if (config.HasImage(el.image_id)) {
+        continue;
+      }
+      CheckImageConsistency(el.image_id, reconstruction);
+      const Camera& camera = *reconstruction.Image(el.image_id).CameraPtr();
+      if (!ToCuNLSCameraModel(camera.model_id).has_value() ||
+          !camera.VerifyParams()) {
+        throw std::invalid_argument("Unsupported camera model for cuNLS: " +
+                                    camera.ModelName());
+      }
+      point_num_observations[point_id] += 1;
+    }
+  };
+  for (const point3D_t point_id : config.VariablePoints()) {
+    count_external(point_id);
+  }
+  for (const point3D_t point_id : config.ConstantPoints()) {
+    count_external(point_id);
+  }
+
+  FlatHashMap<frame_t, int> frame_indices;
+  FlatHashMap<camera_t, int> camera_indices;
+  FlatHashMap<point3D_t, int> point_indices;
+  FlatHashMap<std::pair<rig_t, sensor_t>, int, PairHash> sfr_indices;
+
+  auto get_or_create_pose = [&](Frame& frame, const bool variable_pose) -> int {
+    const auto [it, inserted] = frame_indices.try_emplace(
+        frame.FrameId(), static_cast<int>(scene.poses.size()));
+    if (inserted) {
+      auto& pose = scene.poses.emplace_back();
+      pose.refine_rotation =
+          variable_pose && !options.constant_rig_from_world_rotation;
+      pose.refine_translation = variable_pose;
+      problem.poses.push_back(&frame.RigFromWorld());
+    }
+    return it->second;
+  };
+
+  auto get_or_create_camera = [&](Camera& camera,
+                                  const bool constant_camera) -> int {
+    const auto [it, inserted] = camera_indices.try_emplace(
+        camera.camera_id, static_cast<int>(scene.cameras.size()));
+    if (inserted) {
+      auto& calib = scene.cameras.emplace_back();
+      calib.model = *ToCuNLSCameraModel(camera.model_id);
+      calib.num_params = static_cast<int>(camera.params.size());
+      for (int j = 0; j < calib.num_params; ++j) {
+        calib.params[j] = camera.params[j];
+      }
+      calib.refine = BuildRefineMask(options, camera, constant_camera);
+      problem.cameras.push_back(&camera);
+    }
+    return it->second;
+  };
+
+  auto get_or_create_sfr = [&](const Image& image) -> int {
+    if (image.IsRefInFrame()) {
+      return 0;
+    }
+    const Frame& frame = *image.FramePtr();
+    const sensor_t sensor_id = image.DataId().sensor_id;
+    const auto [it, inserted] = sfr_indices.try_emplace(
+        {frame.RigId(), sensor_id},
+        static_cast<int>(problem.sensor_from_rig.size()));
+    if (inserted) {
+      problem.sensor_from_rig.push_back(
+          frame.RigPtr()->SensorFromRig(sensor_id));
+      scene.sensor_from_rig.emplace_back();
+    }
+    return it->second;
+  };
+
+  auto is_point_fixed = [&](const point3D_t point_id) -> bool {
+    if (!options.refine_points3D || config.HasConstantPoint(point_id)) {
+      return true;
+    }
+    const Point3D& point = reconstruction.Point3D(point_id);
+    const auto it = point_num_observations.find(point_id);
+    return it == point_num_observations.end() ||
+           it->second < point.track.Length();
+  };
+
+  auto get_or_create_point = [&](const point3D_t point_id,
+                                 Point3D& point,
+                                 const bool fixed_point) -> int {
+    const auto [it, inserted] = point_indices.try_emplace(
+        point_id, static_cast<int>(scene.points.size()));
+    if (inserted) {
+      scene.points.emplace_back().fixed = fixed_point;
+      problem.points.push_back(&point.xyz);
+    }
+    return it->second;
+  };
+
+  // Add observations from configured images.
+  for (const image_t id : image_ids) {
+    Image& image = reconstruction.Image(id);
+    Frame& frame = *image.FramePtr();
+    Camera& camera = *image.CameraPtr();
     const bool variable_pose =
         options.refine_rig_from_world &&
-        !config.HasConstantRigFromWorldPose(image.FrameId());
-    const bool variable_camera =
-        !config.HasConstantCamIntrinsics(image.CameraId());
-    const std::array<bool, 4> refine = {
-        variable_camera && options.refine_focal_length,
-        variable_camera && options.refine_principal_point,
-        variable_camera && options.refine_principal_point,
-        variable_camera && options.refine_extra_params};
+        !config.HasConstantRigFromWorldPose(frame.FrameId());
+    const bool constant_camera =
+        config.HasConstantCamIntrinsics(camera.camera_id);
+    const auto refine = BuildRefineMask(options, camera, constant_camera);
     const bool fixed_camera = std::none_of(
         refine.begin(), refine.end(), [](bool active) { return active; });
 
     int pose_index = -1;
     int camera_index = -1;
+    int sfr_index = -1;
     for (const Point2D& observation : image.Points2D()) {
       const point3D_t point_id = observation.point3D_id;
       if (!observation.HasPoint3D() || config.IsIgnoredPoint(point_id)) {
         continue;
       }
-      THROW_CHECK(reconstruction.ExistsPoint3D(point_id));
       Point3D& point = reconstruction.Point3D(point_id);
-      THROW_CHECK_GT(point.track.Length(), 1);
-      if (static_cast<int>(point.track.Length()) < options.min_track_length) {
+      if (!HasSufficientTrackLength(point, options)) {
         continue;
       }
-      const bool fixed_point =
-          !options.refine_points3D || config.HasConstantPoint(point_id);
+      const bool fixed_point = is_point_fixed(point_id);
       if (fixed_point && !variable_pose && fixed_camera) {
         continue;
       }
       if (pose_index < 0) {
-        pose_index = static_cast<int>(scene.poses.size());
-        auto& pose = scene.poses.emplace_back();
-        pose.refine_rotation =
-            variable_pose && !options.constant_rig_from_world_rotation;
-        pose.refine_translation = variable_pose;
-        problem.poses.push_back(&image.FramePtr()->RigFromWorld());
-
-        const auto [it, inserted] = camera_indices.try_emplace(
-            image.CameraId(), static_cast<int>(scene.cameras.size()));
-        camera_index = it->second;
-        if (inserted) {
-          auto& calibration = scene.cameras.emplace_back();
-          std::copy(camera.params.begin(),
-                    camera.params.end(),
-                    calibration.params.begin());
-          calibration.refine = refine;
-          problem.cameras.push_back(&camera);
-        }
+        pose_index = get_or_create_pose(frame, variable_pose);
+        camera_index = get_or_create_camera(camera, constant_camera);
+        sfr_index = get_or_create_sfr(image);
       }
-      const auto [it, inserted] = point_indices.try_emplace(
-          point_id, static_cast<int>(scene.points.size()));
-      if (inserted) {
-        scene.points.emplace_back().fixed = fixed_point;
-        problem.points.push_back(&point.xyz);
-        num_observations.push_back(0);
-      }
-      ++num_observations[it->second];
+      const int point_index = get_or_create_point(point_id, point, fixed_point);
       scene.observations.push_back({pose_index,
                                     camera_index,
-                                    it->second,
+                                    point_index,
+                                    sfr_index,
                                     observation.xy.x(),
                                     observation.xy.y()});
     }
   }
-  for (const auto& [id, index] : point_indices) {
-    if (!scene.points[index].fixed) {
-      THROW_CHECK_EQ(num_observations[index],
-                     reconstruction.Point3D(id).track.Length())
-          << "cuNLS requires complete tracks for variable points";
+
+  // Add external track observations for explicitly configured points.
+  auto add_external_observations = [&](const point3D_t point_id) {
+    Point3D& point = reconstruction.Point3D(point_id);
+    if (!HasSufficientTrackLength(point, options)) {
+      return;
+    }
+    const bool fixed_point = is_point_fixed(point_id);
+    for (const auto& el : point.track.Elements()) {
+      if (config.HasImage(el.image_id)) {
+        continue;
+      }
+      Image& image = reconstruction.Image(el.image_id);
+      Frame& frame = *image.FramePtr();
+      Camera& camera = *image.CameraPtr();
+      // External frames and external-only cameras are frozen; if the camera
+      // was already added by a configured image, keep its configured mask.
+      const int camera_index =
+          get_or_create_camera(camera, /*constant_camera=*/true);
+      const bool camera_is_fixed =
+          std::none_of(scene.cameras[camera_index].refine.begin(),
+                       scene.cameras[camera_index].refine.end(),
+                       [](bool active) { return active; });
+      if (fixed_point && camera_is_fixed) {
+        continue;
+      }
+      const int pose_index = get_or_create_pose(frame, /*variable_pose=*/false);
+      const int sfr_index = get_or_create_sfr(image);
+      const int point_index = get_or_create_point(point_id, point, fixed_point);
+      const Point2D& point2D = image.Point2D(el.point2D_idx);
+      scene.observations.push_back({pose_index,
+                                    camera_index,
+                                    point_index,
+                                    sfr_index,
+                                    point2D.xy.x(),
+                                    point2D.xy.y()});
+    }
+  };
+  for (const point3D_t point_id : config.VariablePoints()) {
+    add_external_observations(point_id);
+  }
+  for (const point3D_t point_id : config.ConstantPoints()) {
+    add_external_observations(point_id);
+  }
+
+  // Add soft Gaussian priors on variable perspective extra parameters,
+  // matching CreateCameraExtraParamsPriorCostFunction in Ceres BA.
+  const double base_weight = options.camera_prior.extra_params_weight;
+  if (options.refine_extra_params && base_weight > 0.0) {
+    for (int cam_idx = 0; cam_idx < static_cast<int>(scene.cameras.size());
+         ++cam_idx) {
+      const Camera& camera = *problem.cameras[cam_idx];
+      if (!CameraModelIsPerspective(camera.model_id)) {
+        continue;
+      }
+      const double mean_focal = camera.MeanFocalLength();
+      const double abs_mean_f = std::abs(mean_focal);
+      const bool is_skewed =
+          camera.model_id == SkewedPinholeCameraModel::model_id;
+      const std::vector<double> defaults = CameraModelInitializeParams(
+          camera.model_id, mean_focal, camera.width, camera.height);
+      for (const size_t idx : camera.ExtraParamsIdxs()) {
+        if (!scene.cameras[cam_idx].refine[idx]) {
+          continue;
+        }
+        double weight = base_weight;
+        if (is_skewed) {
+          if (!std::isfinite(abs_mean_f) || abs_mean_f <= 0.0) {
+            continue;
+          }
+          weight = base_weight / abs_mean_f;
+        }
+        scene.priors.push_back(
+            {cam_idx, static_cast<int>(idx), weight, defaults[idx]});
+      }
     }
   }
+
   return problem;
 }
 
@@ -357,18 +630,13 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
       summary->termination_type = BundleAdjustmentTerminationType::CONVERGENCE;
       return summary;
     }
-    const double weight = options_.camera_prior.extra_params_weight;
     summary->num_reprojection_observations =
         static_cast<int>(scene.observations.size());
-    summary->num_residuals = 2 * summary->num_reprojection_observations;
-    if (weight > 0) {
-      for (const auto& camera : scene.cameras) {
-        summary->num_residuals += camera.refine[3];
-      }
-    }
+    summary->num_residuals = 2 * summary->num_reprojection_observations +
+                             static_cast<int>(scene.priors.size());
 
     problem.Normalize();
-    const double initial_cost = problem.EvaluateCandidate(weight).cost;
+    const double initial_cost = problem.EvaluateCandidate().cost;
     THROW_CHECK(std::isfinite(initial_cost))
         << "Invalid initial cuNLS projection";
 
@@ -379,7 +647,7 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
         gpu_indices[0] >= 0 ? gpu_indices[0] : FindBestCudaDevice();
 
     const auto result = cunls_solver::Solve(
-        {device, options_.cunls->max_num_iterations, weight}, problem.scene);
+        {device, options_.cunls->max_num_iterations}, problem.scene);
     if (options_.check_if_stopped && options_.check_if_stopped()) {
       summary->termination_type = BundleAdjustmentTerminationType::USER_FAILURE;
       return summary;
@@ -390,7 +658,7 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
       return summary;
     }
 
-    const CandidateState candidate = problem.EvaluateCandidate(weight);
+    const CandidateState candidate = problem.EvaluateCandidate();
     const double final_cost = candidate.cost;
     // At or near a stationary point, rounding to FP32 can make a step slightly
     // worse in FP64. Never commit a non-improving step, and report FAILURE if
