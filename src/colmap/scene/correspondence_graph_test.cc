@@ -37,6 +37,29 @@ TEST(CorrespondenceGraph, Empty) {
   EXPECT_EQ(correspondence_graph.ImagePairs().size(), 0);
 }
 
+TEST(CorrespondenceGraph, RejectStructuralChangesAfterFinalization) {
+  CorrespondenceGraph graph;
+  for (image_t image_id = 0; image_id < 3; ++image_id) {
+    graph.AddImage(image_id, 2);
+  }
+  TwoViewGeometry geometry;
+  geometry.inlier_matches = {{0, 1}};
+  graph.AddTwoViewGeometry(0, 1, geometry);
+  graph.Finalize();
+
+  EXPECT_THROW(graph.AddImage(3, 2), std::invalid_argument);
+  EXPECT_THROW(graph.AddTwoViewGeometry(0, 2, geometry), std::invalid_argument);
+  EXPECT_EQ(graph.NumImages(), 3);
+  EXPECT_FALSE(graph.ExistsImage(3));
+  EXPECT_EQ(graph.NumImagePairs(), 1);
+  EXPECT_EQ(graph.NumMatchesBetweenImages(0, 2), 0);
+  EXPECT_EQ(graph.NumObservationsForImage(0), 1);
+  EXPECT_EQ(graph.NumCorrespondencesForImage(0), 1);
+  FeatureMatches matches;
+  graph.ExtractMatchesBetweenImages(0, 1, matches);
+  EXPECT_EQ(matches, geometry.inlier_matches);
+}
+
 TEST(CorrespondenceGraph, Print) {
   CorrespondenceGraph correspondence_graph;
   correspondence_graph.AddImage(0, 10);

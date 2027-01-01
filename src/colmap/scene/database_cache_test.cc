@@ -441,6 +441,7 @@ TEST(DatabaseCache, CreateFromCacheSkipsUndefinedGeometries) {
   good_geometry.inlier_matches = {{0, 0}, {1, 1}};
   good_geometry.config = TwoViewGeometry::ConfigurationType::CALIBRATED;
   database->WriteTwoViewGeometry(image_id1, image_id2, good_geometry);
+  database->WriteTwoViewGeometry(image_id1, image_id3, good_geometry);
   database->WriteTwoViewGeometry(image_id2, image_id3, good_geometry);
   database->WriteTwoViewGeometry(image_id3, image_id4, good_geometry);
 
@@ -456,7 +457,7 @@ TEST(DatabaseCache, CreateFromCacheSkipsUndefinedGeometries) {
       image_id3, image_id4, undefined_geometry);
   // Pair (1, 3) connects two otherwise-connected images: the edge must be
   // dropped while both images are kept.
-  source->CorrespondenceGraph()->AddTwoViewGeometry(
+  source->CorrespondenceGraph()->UpdateTwoViewGeometry(
       image_id1, image_id3, undefined_geometry);
 
   const auto filtered = DatabaseCache::CreateFromCache(*source, {});
