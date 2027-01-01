@@ -388,8 +388,15 @@ void ApplyRigConfig(const std::vector<RigConfig>& configs,
              "camera_id's.";
       if (config_camera.ref_sensor) {
         rig.AddRefSensor(sensor_t(SensorType::CAMERA, *camera_id));
-      } else {
-        rig.AddSensor(sensor_t(SensorType::CAMERA, *camera_id),
+      }
+    }
+
+    // The reference camera can appear anywhere in the configuration, but the
+    // rig requires its reference sensor before any other sensors are added.
+    for (size_t camera_idx = 0; camera_idx < num_cameras; ++camera_idx) {
+      const auto& config_camera = config.cameras[camera_idx];
+      if (!config_camera.ref_sensor) {
+        rig.AddSensor(sensor_t(SensorType::CAMERA, *camera_ids[camera_idx]),
                       config_camera.cam_from_rig);
       }
     }
