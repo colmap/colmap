@@ -6,7 +6,10 @@
 
 // Note that Eigen 3.3.90 is a pre-release of version 3.4.0, which is the first
 // version to support C++17 and not require custom Eigen vector specializations.
-#if !EIGEN_VERSION_AT_LEAST(3, 3, 90)
+// PoseLib has a copy of this header with the same include guard, which prevents
+// redefining the specializations.
+#if !EIGEN_VERSION_AT_LEAST(3, 3, 90) && !defined(COLMAP_SRC_UTIL_ALIGNMENT_H_)
+#define COLMAP_SRC_UTIL_ALIGNMENT_H_
 
 #include <initializer_list>
 #include <memory>

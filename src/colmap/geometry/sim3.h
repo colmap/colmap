@@ -19,7 +19,7 @@ struct Sim3d {
   // Parameters stored as [qx, qy, qz, qw, tx, ty, tz, s].
   Eigen::Vector8d params;
 
-  Sim3d() : params(0, 0, 0, 1, 0, 0, 0, 1) {}
+  Sim3d() : Sim3d(1, Eigen::Quaterniond::Identity(), Eigen::Vector3d::Zero()) {}
 
   Sim3d(double scale,
         const Eigen::Quaterniond& rotation,
