@@ -6,6 +6,7 @@
 #include "colmap/geometry/essential_matrix.h"
 #include "colmap/geometry/rigid3.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <memory>
@@ -212,6 +213,78 @@ TEST(TinyFocalSampsonErrorCostFunctor, MatchesSquaredSampsonError) {
 
     for (size_t i = 0; i < points1.size(); ++i) {
       EXPECT_NEAR(residuals[i] * residuals[i], expected_squared[i], 1e-9);
+    }
+  }
+}
+
+TEST(TinyFocalSampsonErrorCostFunctor, JacobianMatchesAutodiff) {
+  const std::vector<Eigen::Vector2d> points1 = {
+      {120.0, -45.0}, {-200.0, 80.0}, {0.0, 0.0}, {33.0, 210.0}};
+  const std::vector<Eigen::Vector2d> points2 = {
+      {-80.0, 130.0}, {100.0, -40.0}, {0.0, 0.0}, {-70.0, 60.0}};
+  const TinyFocalSampsonErrorCostFunctor functor(points1, points2);
+  TinyFocalSampsonErrorCostFunctor::AutoDiffFunction autodiff(functor);
+  const std::array<Eigen::Quaterniond, 2> rotations = {
+      Eigen::Quaterniond::Identity(),
+      Eigen::Quaterniond(
+          Eigen::AngleAxisd(0.7, Eigen::Vector3d(0.2, -1, 0.5).normalized()))};
+  const std::array<Eigen::Vector3d, 3> translations = {
+      Eigen::Vector3d::Zero(),
+      Eigen::Vector3d::UnitZ(),
+      Eigen::Vector3d(0.6, -0.3, 1.0).normalized()};
+  const int n = static_cast<int>(points1.size());
+  std::vector<double> residuals(n), residuals_ad(n), residuals_only(n);
+  std::vector<double> jacobian(n * 8), jacobian_ad(n * 8);
+  for (const auto& q : rotations) {
+    for (const auto& t : translations) {
+      for (const double focal : {1.0, 200.0, 1100.0, 10000.0, 1e50, 1e100}) {
+        const double p[8] = {
+            q.x(), q.y(), q.z(), q.w(), t.x(), t.y(), t.z(), std::log(focal)};
+        ASSERT_TRUE(functor(p, residuals.data(), jacobian.data()));
+        ASSERT_TRUE(functor(p, residuals_only.data(), nullptr));
+        ASSERT_TRUE(autodiff(p, residuals_ad.data(), jacobian_ad.data()));
+        for (int i = 0; i < n; ++i) {
+          const double tolerance =
+              1e-10 * std::max(1.0, std::abs(residuals_ad[i]));
+          EXPECT_NEAR(residuals[i], residuals_ad[i], tolerance);
+          EXPECT_NEAR(residuals_only[i], residuals_ad[i], tolerance);
+        }
+        for (int i = 0; i < n * 8; ++i) {
+          EXPECT_NEAR(jacobian[i],
+                      jacobian_ad[i],
+                      1e-10 * std::max(1.0, std::abs(jacobian_ad[i])));
+        }
+      }
+    }
+  }
+}
+
+TEST(TinyFocalSampsonErrorCostFunctor, JacobianMatchesFiniteDifference) {
+  const std::vector<Eigen::Vector2d> points1 = {
+      {120.0, -45.0}, {-200.0, 80.0}, {33.0, 210.0}};
+  const std::vector<Eigen::Vector2d> points2 = {
+      {-80.0, 130.0}, {100.0, -40.0}, {-70.0, 60.0}};
+  const TinyFocalSampsonErrorCostFunctor functor(points1, points2);
+  const Eigen::Quaterniond q(
+      Eigen::AngleAxisd(0.7, Eigen::Vector3d(0.2, -1, 0.5).normalized()));
+  const Eigen::Vector3d t = Eigen::Vector3d(0.6, -0.3, 1.0).normalized();
+  const std::array<double, 8> p = {
+      q.x(), q.y(), q.z(), q.w(), t.x(), t.y(), t.z(), std::log(1100.0)};
+  const int n = static_cast<int>(points1.size());
+  std::vector<double> residuals(n), jacobian(n * 8);
+  ASSERT_TRUE(functor(p.data(), residuals.data(), jacobian.data()));
+  constexpr double kEps = 1e-6;
+  for (int l = 0; l < 8; ++l) {
+    auto p_plus = p;
+    auto p_minus = p;
+    p_plus[l] += kEps;
+    p_minus[l] -= kEps;
+    std::vector<double> res_plus(n), res_minus(n);
+    ASSERT_TRUE(functor(p_plus.data(), res_plus.data(), nullptr));
+    ASSERT_TRUE(functor(p_minus.data(), res_minus.data(), nullptr));
+    for (int i = 0; i < n; ++i) {
+      const double finite_diff = (res_plus[i] - res_minus[i]) / (2 * kEps);
+      EXPECT_NEAR(jacobian[i + l * n], finite_diff, 1e-5);
     }
   }
 }
