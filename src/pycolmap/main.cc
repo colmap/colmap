@@ -62,8 +62,9 @@ PYBIND11_MODULE(_core, m, py::mod_gil_used()) {
   BindFeature(m);
   BindScene(m);
   BindImage(m);
-  BindEstimators(m);
+  // Before Estimators, whose IMU functions take IMU edges.
   BindInertial(m);
+  BindEstimators(m);
   BindRetrieval(m);
   BindSfm(m);
 #if defined(COLMAP_MVS_ENABLED)

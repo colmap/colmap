@@ -303,6 +303,48 @@ def test_maybe_estimate_pose_graph_rotation_covariances() -> None:
     assert reconstruction.num_reg_frames() == 3
 
 
+def test_global_positioning_imu_options_default_init() -> None:
+    options = pycolmap.GlobalPositioningImuOptions()
+    assert options.imu_weight == 1.0
+    assert options.loss_scale == 0.0
+    assert options.estimate_accel_bias
+    assert options.accel_bias_prior_stddev == 0.1
+    assert options.min_num_edges == 10
+    assert options.init_window_duration == 3.0
+    assert options.inertial_only_refinement
+    assert options.max_num_iterations == 500
+    assert options.apply_metric_scale
+    options = pycolmap.GlobalPositioningImuOptions(
+        imu_weight=4.0, max_num_iterations=100
+    )
+    assert options.imu_weight == 4.0
+    assert options.max_num_iterations == 100
+
+
+def test_run_global_positioning_with_imu_without_edges() -> None:
+    dataset_options = pycolmap.SyntheticDatasetOptions()
+    dataset_options.num_rigs = 1
+    dataset_options.num_cameras_per_rig = 1
+    dataset_options.num_frames_per_rig = 4
+    dataset_options.num_points3D = 30
+    reconstruction = pycolmap.synthesize_dataset(dataset_options)
+    options = pycolmap.GlobalPositionerOptions()
+    options.use_gpu = False
+    success, imu_states, summary = pycolmap.run_global_positioning_with_imu(
+        options,
+        pycolmap.GlobalPositioningImuOptions(),
+        pycolmap.PoseGraph(),
+        [pycolmap.inertial.RigImuEdges()],
+        reconstruction,
+    )
+    assert not success
+    assert imu_states == {}
+    assert isinstance(summary, pycolmap.GlobalPositioningImuSummary)
+    assert summary.num_edges == 0
+    assert summary.num_vision_only_iterations > 0
+    assert not reconstruction.has_metric_scale
+
+
 @pytest.mark.parametrize(
     "name",
     [
@@ -310,6 +352,7 @@ def test_maybe_estimate_pose_graph_rotation_covariances() -> None:
         "run_rotation_averaging",
         "run_gravity_refinement",
         "run_global_positioning",
+        "run_global_positioning_with_imu",
     ],
 )
 def test_public_api_callable(name: str) -> None:

@@ -19,4 +19,13 @@ std::ostream& operator<<(std::ostream& stream, const ImuState& state) {
   return stream;
 }
 
+std::ostream& operator<<(std::ostream& stream, const ImuData& imu_data) {
+  stream << "ImuData("
+         << "rig_id=" << imu_data.rig_id << ", "
+         << "num_measurements=" << imu_data.measurements.Size() << ", "
+         << "num_frame_timestamps=" << imu_data.frame_timestamps.size() << ", "
+         << "time_offset=" << imu_data.time_offset << ")";
+  return stream;
+}
+
 }  // namespace colmap

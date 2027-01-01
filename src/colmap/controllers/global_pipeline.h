@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "colmap/scene/imu.h"
 #include "colmap/scene/pose_graph.h"
 #include "colmap/scene/reconstruction_manager.h"
 #include "colmap/sfm/global_mapper.h"
@@ -61,6 +62,11 @@ class GlobalPipeline : public BaseController {
   GlobalPipeline(GlobalPipelineOptions options,
                  std::shared_ptr<Database> database,
                  std::shared_ptr<ReconstructionManager> reconstruction_manager);
+
+  // Add the IMU data of a rig to the database cache, see
+  // DatabaseCache::AddImuData. The global mapper then uses it if
+  // GlobalMapperOptions::use_imu. Must be called before Run().
+  void AddImuData(ImuData imu_data);
 
   void Run() override;
 

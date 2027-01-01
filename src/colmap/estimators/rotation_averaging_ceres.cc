@@ -446,6 +446,9 @@ bool RotationEstimator::SolveRotationAveragingWithCeres(
                                    graph_info,
                                    std::move(weights),
                                    reconstruction);
+    if (options.add_ceres_residuals) {
+      options.add_ceres_residuals(reconstruction, averager.Problem());
+    }
     const ceres::Solver::Summary summary = averager.Solve();
     if (VLOG_IS_ON(2)) {
       LOG(INFO) << summary.FullReport();

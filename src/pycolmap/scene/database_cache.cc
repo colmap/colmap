@@ -49,11 +49,17 @@ void BindDatabaseCache(py::module& m) {
       .def("add_frame", &DatabaseCache::AddFrame)
       .def("add_image", &DatabaseCache::AddImage)
       .def("add_pose_prior", &DatabaseCache::AddPosePrior)
+      .def("add_imu_data",
+           &DatabaseCache::AddImuData,
+           "imu_data"_a,
+           "Add the IMU data of a rig. It is kept in memory only: load() "
+           "drops it and create_from_cache() copies it.")
       .def("num_rigs", &DatabaseCache::NumRigs)
       .def("num_cameras", &DatabaseCache::NumCameras)
       .def("num_frames", &DatabaseCache::NumFrames)
       .def("num_images", &DatabaseCache::NumImages)
       .def("num_pose_priors", &DatabaseCache::NumPosePriors)
+      .def("num_imu_data", &DatabaseCache::NumImuData)
       .def("exists_rig", &DatabaseCache::ExistsRig, "rig_id"_a)
       .def("exists_camera", &DatabaseCache::ExistsCamera, "camera_id"_a)
       .def("exists_frame", &DatabaseCache::ExistsFrame, "frame_id"_a)
@@ -87,6 +93,7 @@ void BindDatabaseCache(py::module& m) {
                              &DatabaseCache::Images,
                              py::return_value_policy::reference_internal)
       .def_property_readonly("pose_priors", &DatabaseCache::PosePriors)
+      .def_property_readonly("imu_data", &DatabaseCache::ImuData)
       .def_property_readonly(
           "correspondence_graph",
           static_cast<std::shared_ptr<const class CorrespondenceGraph> (
