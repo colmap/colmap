@@ -74,7 +74,7 @@ jobs:
             ccacheMaxSize: 200M,
           },
           {
-            os: ubuntu-24.04,
+            os: ubuntu-22.04,
             qtVersion: 6,
             cmakeBuildType: Release,
             asanEnabled: false,
@@ -242,7 +242,10 @@ jobs:
           sudo mkdir -p /usr/include/opencv4
 
           if [ "${{ matrix.config.cudaEnabled }}" == "true" ]; then
-            wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+            cuda_repo_os="${{ matrix.config.os }}"
+            cuda_repo_os="${cuda_repo_os//-/}"
+            cuda_repo_os="${cuda_repo_os//./}"
+            wget -q "https://developer.download.nvidia.com/compute/cuda/repos/${cuda_repo_os}/x86_64/cuda-keyring_1.1-1_all.deb"
             sudo dpkg -i cuda-keyring_1.1-1_all.deb
             rm -f cuda-keyring_1.1-1_all.deb
             sudo apt-get update && sudo apt-get install -y \

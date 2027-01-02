@@ -97,3 +97,20 @@ if(EXISTS "${_bt_cu}")
         message(STATUS "Patched cuNLS block_tridiagonal_solver.cu (MSVC kernel tables)")
     endif()
 endif()
+
+# 4. Patch ba_hessian_vector_product.cu: rename local variable `small` to avoid
+#    collision with Windows <rpcndr.h>'s `#define small char`.
+set(_ba_hvp_cu "${CUNLS_SOURCE_DIR}/cunls/linear_solver/ba_hessian_vector_product.cu")
+if(EXISTS "${_ba_hvp_cu}")
+    file(READ "${_ba_hvp_cu}" _content)
+    set(_patched "${_content}")
+    string(REPLACE "const float small = ldexpf(1.f, 23 - S);"
+                   "const float min_normal = ldexpf(1.f, 23 - S);"
+                   _patched "${_patched}")
+    string(REPLACE "fabsf(v) >= small" "fabsf(v) >= min_normal" _patched "${_patched}")
+    string(REPLACE "fabsf(y[i]) >= small" "fabsf(y[i]) >= min_normal" _patched "${_patched}")
+    if(NOT _patched STREQUAL _content)
+        file(WRITE "${_ba_hvp_cu}" "${_patched}")
+        message(STATUS "Patched cuNLS ba_hessian_vector_product.cu (Windows small macro)")
+    endif()
+endif()
