@@ -464,7 +464,13 @@ if(CUNLS_ENABLED)
             "verified statically for this value. Set -DCMAKE_CUDA_ARCHITECTURES "
             "explicitly (e.g. 75, 80, 86, 89).")
     endif()
-    find_package(cunls CONFIG REQUIRED)
+    if(NOT FETCH_CUNLS)
+        find_package(cunls CONFIG REQUIRED)
+    elseif(IS_MSVC)
+        message(FATAL_ERROR
+            "FETCH_CUNLS=ON is currently supported on Linux only. Provide a "
+            "pre-built cuNLS package with -DFETCH_CUNLS=OFF -Dcunls_DIR=...")
+    endif()
     list(APPEND COLMAP_COMPILE_DEFINITIONS COLMAP_CUNLS_ENABLED)
 endif()
 

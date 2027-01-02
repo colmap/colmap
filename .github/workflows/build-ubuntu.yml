@@ -39,6 +39,7 @@ jobs:
             guiEnabled: true,
             cudaEnabled: false,
             casparEnabled: false,
+            cunlsEnabled: false,
             e2eTests: false,
             checkCodeFormat: false,
             coverageEnabled: false,
@@ -52,6 +53,7 @@ jobs:
             guiEnabled: true,
             cudaEnabled: false,
             casparEnabled: false,
+            cunlsEnabled: false,
             e2eTests: false,
             checkCodeFormat: true,
             coverageEnabled: true,
@@ -65,23 +67,25 @@ jobs:
             guiEnabled: true,
             cudaEnabled: false,
             casparEnabled: false,
+            cunlsEnabled: false,
             e2eTests: true,
             checkCodeFormat: true,
             coverageEnabled: false,
             ccacheMaxSize: 200M,
           },
           {
-            os: ubuntu-22.04,
+            os: ubuntu-24.04,
             qtVersion: 6,
             cmakeBuildType: Release,
             asanEnabled: false,
             guiEnabled: false,
             cudaEnabled: true,
             casparEnabled: true,
+            cunlsEnabled: true,
             e2eTests: false,
             checkCodeFormat: false,
             coverageEnabled: false,
-            ccacheMaxSize: 220M,
+            ccacheMaxSize: 260M,
           },
           {
             os: ubuntu-24.04,
@@ -91,6 +95,7 @@ jobs:
             guiEnabled: false,
             cudaEnabled: false,
             casparEnabled: false,
+            cunlsEnabled: false,
             e2eTests: false,
             checkCodeFormat: false,
             coverageEnabled: false,
@@ -104,6 +109,7 @@ jobs:
             guiEnabled: false,
             cudaEnabled: false,
             casparEnabled: false,
+            cunlsEnabled: false,
             e2eTests: false,
             checkCodeFormat: false,
             coverageEnabled: false,
@@ -141,7 +147,7 @@ jobs:
         with:
           mode: restore
           path: ${{ env.COMPILER_CACHE_DIR }}
-          key-suffix: ${{ matrix.config.os }}-${{ matrix.config.cmakeBuildType }}-qt_${{ matrix.config.qtVersion }}-gui_${{ matrix.config.guiEnabled }}-cuda_${{ matrix.config.cudaEnabled }}-asan_${{ matrix.config.asanEnabled }}-coverage_${{ matrix.config.coverageEnabled }}-caspar_${{ matrix.config.casparEnabled }}
+          key-suffix: ${{ matrix.config.os }}-${{ matrix.config.cmakeBuildType }}-qt_${{ matrix.config.qtVersion }}-gui_${{ matrix.config.guiEnabled }}-cuda_${{ matrix.config.cudaEnabled }}-asan_${{ matrix.config.asanEnabled }}-coverage_${{ matrix.config.coverageEnabled }}-caspar_${{ matrix.config.casparEnabled }}-cunls_${{ matrix.config.cunlsEnabled }}
 
       - name: Install compiler cache
         run: |
@@ -236,15 +242,20 @@ jobs:
           sudo mkdir -p /usr/include/opencv4
 
           if [ "${{ matrix.config.cudaEnabled }}" == "true" ]; then
-            if [ "${{ matrix.config.os }}" == "ubuntu-22.04" ]; then
-              sudo apt-get install -y \
-                nvidia-cuda-toolkit \
-                nvidia-cuda-toolkit-gcc \
-                gcc-10 g++-10
-              echo "CC=/usr/bin/gcc-10" >> $GITHUB_ENV
-              echo "CXX=/usr/bin/g++-10" >> $GITHUB_ENV
-              echo "CUDAHOSTCXX=/usr/bin/g++-10" >> $GITHUB_ENV
-            fi
+            wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+            sudo dpkg -i cuda-keyring_1.1-1_all.deb
+            rm -f cuda-keyring_1.1-1_all.deb
+            sudo apt-get update && sudo apt-get install -y \
+              cuda-minimal-build-12-9 \
+              libcurand-dev-12-9 \
+              libcublas-dev-12-9 \
+              libcusolver-dev-12-9 \
+              libcusparse-dev-12-9
+            echo "/usr/local/cuda-12.9/bin" >> $GITHUB_PATH
+            echo "CUDAToolkit_ROOT=/usr/local/cuda-12.9" >> $GITHUB_ENV
+            echo "CUDA_HOME=/usr/local/cuda-12.9" >> $GITHUB_ENV
+            echo "/usr/local/cuda-12.9/lib64" | sudo tee /etc/ld.so.conf.d/cuda.conf
+            sudo ldconfig
           fi
 
           if [ "${{ matrix.config.asanEnabled }}" == "true" ]; then
@@ -278,6 +289,7 @@ jobs:
             -DWERROR_ENABLED=ON \
             -DCUDA_ENABLED=${{ matrix.config.cudaEnabled }} \
             -DCASPAR_ENABLED=${{ matrix.config.casparEnabled }} \
+            -DCUNLS_ENABLED=${{ matrix.config.cunlsEnabled }} \
             -DGUI_ENABLED=${{ matrix.config.guiEnabled }} \
             -DASAN_ENABLED=${{ matrix.config.asanEnabled }} \
             -DCOVERAGE_ENABLED=${{ matrix.config.coverageEnabled }} \
@@ -310,6 +322,9 @@ jobs:
           fi
           if [ "${{ matrix.config.casparEnabled }}" == "true" ]; then
             ctestExclusions="${ctestExclusions}|(estimators/bundle_adjustment_caspar_test)"
+          fi
+          if [ "${{ matrix.config.cunlsEnabled }}" == "true" ]; then
+            ctestExclusions="${ctestExclusions}|(estimators/bundle_adjustment_cunls_test)"
           fi
 
           export DISPLAY=":99.0"

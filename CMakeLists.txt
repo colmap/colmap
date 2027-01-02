@@ -36,6 +36,7 @@ option(BENCHMARK_ENABLED "Whether to enable runtime benchmarking support" OFF)
 option(FETCH_POSELIB "Whether to consume PoseLib using FetchContent or find_package" ON)
 option(FETCH_FAISS "Whether to consume faiss using FetchContent or find_package" ON)
 option(FETCH_ONNX "Whether to consume ONNX using FetchContent or find_package" ON)
+option(FETCH_CUNLS "Whether to consume cuNLS using FetchContent or find_package" ON)
 # Unlike the FETCH_* options above, this one is only a fallback: a system Boost
 # that is new enough is always preferred and nothing is downloaded then.
 option(FETCH_BOOST "Whether to fall back to building a pinned Boost using FetchContent if no system Boost of the required version is found" ON)

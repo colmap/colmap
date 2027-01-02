@@ -60,7 +60,13 @@ if(CUNLS_ENABLED)
         PROPERTIES COMPILE_OPTIONS
             "$<$<COMPILE_LANGUAGE:CUDA>:--ftz=false;--prec-div=true;--prec-sqrt=true>"
     )
-    target_link_libraries(colmap_estimators PRIVATE cunls::cunls)
+    if(FETCH_CUNLS)
+        target_link_libraries(colmap_estimators PRIVATE
+            $<BUILD_INTERFACE:cunls::cunls>
+            $<INSTALL_INTERFACE:cunls::cunls>)
+    else()
+        target_link_libraries(colmap_estimators PRIVATE cunls::cunls)
+    endif()
     if(IS_MSVC)
         target_compile_options(colmap_estimators PRIVATE
             $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>)

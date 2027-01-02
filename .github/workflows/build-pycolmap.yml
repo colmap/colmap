@@ -224,17 +224,17 @@ jobs:
             if [ "${{ matrix.config.cudaVersion }}" = "13" ]; then
               ONNX_VERSION=$(sed -n 's/.*set(ONNX_VERSION "\([^"]*\)").*/\1/p' cmake/FindDependencies.cmake | head -n 1)
               test -n "${ONNX_VERSION}"
-              CIBW_REPAIR_WHEEL_COMMAND="auditwheel repair --exclude libcudart* --exclude libcurand* --exclude libonnxruntime* -w {dest_dir} {wheel}"
+              CIBW_REPAIR_WHEEL_COMMAND="auditwheel repair --exclude libcudart* --exclude libcurand* --exclude libcublas* --exclude libcusolver* --exclude libcusparse* --exclude libonnxruntime* -w {dest_dir} {wheel}"
               python python/ci/update_pyproject_toml.py \
                 --name "pycolmap-cuda13" \
-                --add-deps "cuda-toolkit[cudart,curand]>=13,<14" "onnxruntime-gpu[cuda,cudnn]>=${ONNX_VERSION},<2"
+                --add-deps "cuda-toolkit[cudart,curand,cublas,cusolver,cusparse]>=13,<14" "onnxruntime-gpu[cuda,cudnn]>=${ONNX_VERSION},<2"
               # onnxruntime-gpu 1.32.0 does not yet publish cp315 wheels on PyPI.
               echo "CIBW_SKIP=cp315-*" >> "$GITHUB_ENV"
             elif [ "${{ matrix.config.cudaVersion }}" = "12" ]; then
-              CIBW_REPAIR_WHEEL_COMMAND="auditwheel repair --exclude libcudart* --exclude libcurand* -w {dest_dir} {wheel}"
+              CIBW_REPAIR_WHEEL_COMMAND="auditwheel repair --exclude libcudart* --exclude libcurand* --exclude libcublas* --exclude libcusolver* --exclude libcusparse* -w {dest_dir} {wheel}"
               python python/ci/update_pyproject_toml.py \
                 --name "pycolmap-cuda12" \
-                --add-deps "cuda-toolkit[cudart,curand]>=12,<13"
+                --add-deps "cuda-toolkit[cudart,curand,cublas,cusolver,cusparse]>=12,<13"
             else
               echo "Unsupported cudaVersion: ${{ matrix.config.cudaVersion }}" >&2
               exit 1

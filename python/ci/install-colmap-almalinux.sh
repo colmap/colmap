@@ -41,6 +41,7 @@ if [ "${BUILD_CUDA_ENABLED}" = "true" ] || [ "${BUILD_CUDA_ENABLED}" = "ON" ]; t
         12)
             CUDA_PKG_VERSION="12-9"
             CUDA_DIR_VERSION="12.9"
+            CUDA_ARCHITECTURES="75-real;80-real;86-real;89-real;90"
             ;;
         13)
             CUDA_PKG_VERSION="13-5"
@@ -58,7 +59,10 @@ if [ "${BUILD_CUDA_ENABLED}" = "true" ] || [ "${BUILD_CUDA_ENABLED}" = "ON" ]; t
         https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
     yum install -y \
         "cuda-minimal-build-${CUDA_PKG_VERSION}" \
-        "libcurand-devel-${CUDA_PKG_VERSION}"
+        "libcurand-devel-${CUDA_PKG_VERSION}" \
+        "libcublas-devel-${CUDA_PKG_VERSION}" \
+        "libcusolver-devel-${CUDA_PKG_VERSION}" \
+        "libcusparse-devel-${CUDA_PKG_VERSION}"
 fi
 
 source scl_source enable gcc-toolset-12
@@ -108,6 +112,8 @@ cd ${CURRDIR}
 mkdir build && cd build
 cmake3 .. -GNinja \
     -DCUDA_ENABLED="${BUILD_CUDA_ENABLED}" \
+    -DCASPAR_ENABLED="${BUILD_CUDA_ENABLED}" \
+    -DCUNLS_ENABLED="${BUILD_CUDA_ENABLED}" \
     -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHITECTURES}" \
     -DONNX_ENABLED="${BUILD_ONNX_ENABLED}" \
     -DGUI_ENABLED=OFF \

@@ -72,7 +72,7 @@ jobs:
         run: |
           dockertag=$(date +%Y%m%d).${{ github.run_number }}
           if [[ "${{ env.IS_RELEASE }}" == "true" ]]; then
-            cuda_archs="all-major"
+            cuda_archs="75-real;80-real;86-real;89-real;90-real;100-real;120"
           else
             cuda_archs="75"
           fi
