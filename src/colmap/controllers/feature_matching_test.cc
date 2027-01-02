@@ -289,6 +289,62 @@ TEST(CreateFeaturePairsFeatureMatcher, Nominal) {
   EXPECT_GE(database->ReadTwoViewGeometries().size(), 2);
 }
 
+TEST(CreateFeaturePairsFeatureMatcher, SkipsUnknownAndExistingPairs) {
+  const auto test_dir = CreateTestDir();
+  const auto database_path = test_dir / "database.db";
+
+  auto database = Database::Open(database_path);
+  CreateTestDatabase(/*num_images=*/3, *database);
+  database->ClearMatches();
+  database->ClearTwoViewGeometries();
+
+  std::vector<Image> images = database->ReadAllImages();
+  ASSERT_EQ(images.size(), 3);
+  // With numeric names, the matches of a skipped pair look like image pairs.
+  for (size_t i = 0; i < images.size(); ++i) {
+    images[i].SetName(std::to_string(i));
+    database->UpdateImage(images[i]);
+  }
+
+  TwoViewGeometry existing_geometry;
+  existing_geometry.inlier_matches = {{7, 7}};
+  database->WriteTwoViewGeometry(
+      images[0].ImageId(), images[1].ImageId(), existing_geometry);
+
+  FeaturePairsMatchingOptions pairing_options;
+  pairing_options.match_list_path = test_dir / "feature_match_list.txt";
+  pairing_options.verify_matches = false;
+
+  std::ofstream file(pairing_options.match_list_path);
+  file << "unknown 0\n0 2\n1 1\n\n";
+  file << "0 2\n2 3\n4 5\n\n";
+  file << "0 unknown\n1 2\n1 1\n\n";
+  file << "0 1\n0 0\n1 1\n\n";
+  file << "1 2\n6 7\n";
+  file.close();
+
+  FeatureMatchingOptions matching_options;
+  matching_options.use_gpu = false;
+
+  auto matcher = CreateFeaturePairsFeatureMatcher(pairing_options,
+                                                  matching_options,
+                                                  TwoViewGeometryOptions(),
+                                                  database_path);
+  ASSERT_NE(matcher, nullptr);
+  matcher->Start();
+  matcher->Wait();
+
+  const auto read_inlier_matches = [&](int idx1, int idx2) {
+    return database
+        ->ReadTwoViewGeometry(images[idx1].ImageId(), images[idx2].ImageId())
+        .inlier_matches;
+  };
+  EXPECT_EQ(database->ReadTwoViewGeometries().size(), 3);
+  EXPECT_EQ(read_inlier_matches(0, 1), existing_geometry.inlier_matches);
+  EXPECT_EQ(read_inlier_matches(0, 2), (FeatureMatches{{2, 3}, {4, 5}}));
+  EXPECT_EQ(read_inlier_matches(1, 2), (FeatureMatches{{6, 7}}));
+}
+
 TEST(CreateGeometricVerifier, Nominal) {
   const auto test_dir = CreateTestDir();
   const auto database_path = test_dir / "database.db";
