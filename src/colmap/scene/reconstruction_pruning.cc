@@ -15,10 +15,15 @@ static constexpr int kNumImageTilesPerDim = 8;
 static constexpr int kNumImageTiles =
     kNumImageTilesPerDim * kNumImageTilesPerDim;
 
-NodeHashMap<image_t, std::vector<int>> ComputeImageTileIdxs(
+struct ImageTiles {
+  std::vector<int> point2D_tile_idxs;
+  std::array<int, kNumImageTiles> num_selected_points3D = {};
+};
+
+NodeHashMap<image_t, ImageTiles> ComputeImageTiles(
     int num_tiles_per_dim, const Reconstruction& reconstruction) {
-  NodeHashMap<image_t, std::vector<int>> image_tile_idxs;
-  image_tile_idxs.reserve(reconstruction.NumImages());
+  NodeHashMap<image_t, ImageTiles> image_tiles;
+  image_tiles.reserve(reconstruction.NumImages());
   for (const auto& [image_id, image] : reconstruction.Images()) {
     const Camera& camera = reconstruction.Camera(image.CameraId());
     const point2D_t num_points2D = image.NumPoints2D();
@@ -35,24 +40,20 @@ NodeHashMap<image_t, std::vector<int>> ComputeImageTileIdxs(
                           num_tiles_per_dim - 1);
       tile_idxs[point2D_idx] = tile_idx_x * num_tiles_per_dim + tile_idx_y;
     }
-    image_tile_idxs[image_id] = std::move(tile_idxs);
+    image_tiles[image_id].point2D_tile_idxs = std::move(tile_idxs);
   }
-  return image_tile_idxs;
+  return image_tiles;
 }
 
-double ComputeCoverageGain(
-    const Point3D& point3D,
-    const NodeHashMap<image_t, std::array<int, kNumImageTiles>>&
-        num_selected_points3D_per_image_tile,
-    const NodeHashMap<image_t, std::vector<int>>& image_tile_idxs) {
+double ComputeCoverageGain(const Point3D& point3D,
+                           const NodeHashMap<image_t, ImageTiles>& image_tiles,
+                           const std::vector<double>& coverage_gains) {
   double gain = 0;
   for (const auto& track_el : point3D.track.Elements()) {
-    const int tile_idx =
-        image_tile_idxs.at(track_el.image_id).at(track_el.point2D_idx);
-    const int n = 1 + num_selected_points3D_per_image_tile.at(
-                          track_el.image_id)[tile_idx];
-    gain += 1. / std::sqrt(static_cast<double>(n)) -
-            1. / std::sqrt(static_cast<double>(1 + n));
+    const auto& tiles = image_tiles.at(track_el.image_id);
+    const int tile_idx = tiles.point2D_tile_idxs.at(track_el.point2D_idx);
+    const int n = tiles.num_selected_points3D[tile_idx];
+    gain += coverage_gains[n];
   }
   return gain;
 }
@@ -62,16 +63,11 @@ double ComputeCoverageGain(
 std::vector<point3D_t> FindRedundantPoints3D(
     double min_coverage_gain, const Reconstruction& reconstruction) {
   const size_t num_init_points3D = reconstruction.NumPoints3D();
-  const size_t num_images = reconstruction.NumImages();
-
-  const NodeHashMap<image_t, std::vector<int>> image_tile_idxs =
-      ComputeImageTileIdxs(kNumImageTilesPerDim, reconstruction);
-  NodeHashMap<image_t, std::array<int, kNumImageTiles>>
-      num_selected_points3D_per_image_tile;
-  num_selected_points3D_per_image_tile.reserve(num_images);
-  for (const auto& image : reconstruction.Images()) {
-    num_selected_points3D_per_image_tile[image.first].fill(0);
-  }
+  NodeHashMap<image_t, ImageTiles> image_tiles =
+      ComputeImageTiles(kNumImageTilesPerDim, reconstruction);
+  // All tiles with the same number of selected points have the same gain.
+  // Extend this table only when a tile reaches a new count.
+  std::vector<double> coverage_gains = {1. - 1. / std::sqrt(2.)};
 
   struct Point3DInfo {
     point3D_t point3D_id;
@@ -93,8 +89,7 @@ std::vector<point3D_t> FindRedundantPoints3D(
     priority_queue.push(
         {point3D_id,
          &point3D,
-         ComputeCoverageGain(
-             point3D, num_selected_points3D_per_image_tile, image_tile_idxs)});
+         ComputeCoverageGain(point3D, image_tiles, coverage_gains)});
   }
 
   FlatHashSet<point3D_t> selected_point3D_ids;
@@ -110,9 +105,7 @@ std::vector<point3D_t> FindRedundantPoints3D(
     // If another point has been selected that shares an image with the current
     // point, then the gain of the current point might have changed.
     const double updated_gain =
-        ComputeCoverageGain(*point3D_info.point3D,
-                            num_selected_points3D_per_image_tile,
-                            image_tile_idxs);
+        ComputeCoverageGain(*point3D_info.point3D, image_tiles, coverage_gains);
     if (updated_gain < point3D_info.gain) {
       point3D_info.gain = updated_gain;
       priority_queue.push(point3D_info);
@@ -120,9 +113,13 @@ std::vector<point3D_t> FindRedundantPoints3D(
     }
 
     for (const auto& track_el : point3D_info.point3D->track.Elements()) {
-      const int tile_idx =
-          image_tile_idxs.at(track_el.image_id).at(track_el.point2D_idx);
-      num_selected_points3D_per_image_tile.at(track_el.image_id).at(tile_idx)++;
+      auto& tiles = image_tiles.at(track_el.image_id);
+      const int tile_idx = tiles.point2D_tile_idxs.at(track_el.point2D_idx);
+      const int n = ++tiles.num_selected_points3D.at(tile_idx);
+      if (static_cast<size_t>(n) == coverage_gains.size()) {
+        coverage_gains.push_back(1. / std::sqrt(static_cast<double>(1 + n)) -
+                                 1. / std::sqrt(static_cast<double>(2 + n)));
+      }
     }
 
     selected_point3D_ids.insert(point3D_info.point3D_id);
