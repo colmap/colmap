@@ -317,6 +317,18 @@ void WriteVerifiedTwoViewGeometry(FeatureMatcherCache& cache,
   cache.WriteTwoViewGeometry(image_id1, image_id2, two_view_geometry);
 }
 
+// Discards the queued jobs, which remain if matching or verification failed,
+// and joins the workers. Must be called in pipeline order, because the workers
+// still push their job in progress to the next queue.
+template <typename Worker>
+void StopWorkers(JobQueue<FeatureMatcherData>& input_queue,
+                 std::vector<std::unique_ptr<Worker>>& workers) {
+  input_queue.Stop();
+  for (auto& worker : workers) {
+    worker->Wait();
+  }
+}
+
 }  // namespace
 
 FeatureMatcherController::FeatureMatcherController(
@@ -469,39 +481,9 @@ FeatureMatcherController::FeatureMatcherController(
 }
 
 FeatureMatcherController::~FeatureMatcherController() {
-  matcher_queue_.Wait();
-  verifier_queue_.Wait();
-  guided_matcher_queue_.Wait();
-  output_queue_.Wait();
-
-  for (auto& matcher : matchers_) {
-    matcher->Stop();
-  }
-
-  for (auto& verifier : verifiers_) {
-    verifier->Stop();
-  }
-
-  for (auto& guided_matcher : guided_matchers_) {
-    guided_matcher->Stop();
-  }
-
-  matcher_queue_.Stop();
-  verifier_queue_.Stop();
-  guided_matcher_queue_.Stop();
-  output_queue_.Stop();
-
-  for (auto& matcher : matchers_) {
-    matcher->Wait();
-  }
-
-  for (auto& verifier : verifiers_) {
-    verifier->Wait();
-  }
-
-  for (auto& guided_matcher : guided_matchers_) {
-    guided_matcher->Wait();
-  }
+  StopWorkers(matcher_queue_, matchers_);
+  StopWorkers(verifier_queue_, verifiers_);
+  StopWorkers(guided_matcher_queue_, guided_matchers_);
 }
 
 bool FeatureMatcherController::Setup() {
@@ -697,19 +679,7 @@ GeometricVerifierController::GeometricVerifierController(
 }
 
 GeometricVerifierController::~GeometricVerifierController() {
-  verifier_queue_.Wait();
-  output_queue_.Wait();
-
-  for (auto& verifier : verifiers_) {
-    verifier->Stop();
-  }
-
-  verifier_queue_.Stop();
-  output_queue_.Stop();
-
-  for (auto& verifier : verifiers_) {
-    verifier->Wait();
-  }
+  StopWorkers(verifier_queue_, verifiers_);
 }
 
 const GeometricVerifierOptions& GeometricVerifierController::Options() const {
