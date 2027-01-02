@@ -319,19 +319,35 @@ bool BundleAdjustmentCameraBoundsOptions::Check() const {
   return true;
 }
 
+bool IsBundleAdjustmentBackendAvailable(const BundleAdjustmentBackend backend) {
+  switch (backend) {
+    case BundleAdjustmentBackend::CERES:
+      return true;
+    case BundleAdjustmentBackend::CASPAR:
+#ifdef CASPAR_ENABLED
+      return true;
+#else
+      return false;
+#endif
+    case BundleAdjustmentBackend::CUNLS:
+#ifdef COLMAP_CUNLS_ENABLED
+      return true;
+#else
+      return false;
+#endif
+  }
+  return false;
+}
+
 bool BundleAdjustmentOptions::Check() const {
   CHECK_OPTION(pose_prior.Check());
   CHECK_OPTION(camera_prior.Check());
   CHECK_OPTION(camera_bounds.Check());
+  CHECK_OPTION(IsBundleAdjustmentBackendAvailable(backend));
   if (backend == BundleAdjustmentBackend::CUNLS) {
-#ifndef COLMAP_CUNLS_ENABLED
-    LOG(ERROR) << "cuNLS BA requires a build with -DCUNLS_ENABLED=ON";
-    return false;
-#else
     CHECK_OPTION(cunls != nullptr);
     CHECK_OPTION(cunls->Check());
     return true;
-#endif
   }
   CHECK_OPTION(!pose_prior.use_position ||
                backend != BundleAdjustmentBackend::CASPAR);

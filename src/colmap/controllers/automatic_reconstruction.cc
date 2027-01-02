@@ -180,10 +180,10 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.feature_extraction->use_gpu = options_.use_gpu;
   option_manager_.feature_matching->use_gpu = options_.use_gpu;
   option_manager_.mapper->ba_use_gpu = options_.use_gpu;
-#ifndef COLMAP_CUNLS_ENABLED
-  THROW_CHECK(options_.ba_backend != BundleAdjustmentBackend::CUNLS)
-      << "cuNLS BA requires a build with -DCUNLS_ENABLED=ON";
-#endif
+  THROW_CHECK(IsBundleAdjustmentBackendAvailable(options_.ba_backend))
+      << "Bundle adjustment backend "
+      << BundleAdjustmentBackendToString(options_.ba_backend)
+      << " is not enabled in this build of COLMAP.";
   option_manager_.mapper->ba_local_backend = options_.ba_backend;
   option_manager_.mapper->ba_global_backend = options_.ba_backend;
   option_manager_.global_mapper->mapper.bundle_adjustment.backend =
@@ -198,15 +198,12 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.patch_match_stereo->gpu_index = options_.gpu_index;
 #endif
   option_manager_.mapper->ba_gpu_index = options_.gpu_index;
+  option_manager_.global_mapper->mapper.ba_gpu_index = options_.gpu_index;
   if (option_manager_.bundle_adjustment->ceres) {
     option_manager_.bundle_adjustment->ceres->gpu_index = options_.gpu_index;
   }
   if (option_manager_.bundle_adjustment->cunls) {
     option_manager_.bundle_adjustment->cunls->gpu_index = options_.gpu_index;
-  }
-  if (option_manager_.global_mapper->mapper.bundle_adjustment.cunls) {
-    option_manager_.global_mapper->mapper.bundle_adjustment.cunls->gpu_index =
-        options_.gpu_index;
   }
 }
 

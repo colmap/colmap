@@ -4,7 +4,9 @@
 
 #include "colmap/estimators/bundle_adjustment.h"
 #include "colmap/estimators/ceres_loss_function.h"
+#include "colmap/math/math.h"
 
+#include <cmath>
 #include <string>
 
 namespace colmap {
@@ -24,7 +26,7 @@ struct CuNLSBundleAdjustmentOptions {
       CeresLossFunctionType::TRIVIAL;
 
   // Scaling factor for the camera position prior loss function.
-  double prior_position_loss_scale = 1.0;
+  double prior_position_loss_scale = std::sqrt(kChiSquare95ThreeDof);
 
   // CUDA device index ("-1" selects the best available CUDA device).
   std::string gpu_index = "-1";

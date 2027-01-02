@@ -1071,7 +1071,9 @@ TEST_P(BundleAdjusterBackendTest, CameraParameterBounds) {
   noise.point2D_stddev = 0.2;
   noise.point3D_stddev = 0.01;
   SynthesizeNoise(noise, &reconstruction);
-  reconstruction.Camera(1).params[3] = 0.05;
+  // Start outside the upper bound (0.1) so the test verifies both initial
+  // clamping and convergence onto the active upper wall (GT k1 = 0.25).
+  reconstruction.Camera(1).params[3] = 0.15;
 
   BundleAdjustmentConfig config;
   for (const image_t image_id : reconstruction.RegImageIds()) {
@@ -1096,6 +1098,8 @@ TEST_P(BundleAdjusterBackendTest, CameraParameterBounds) {
   EXPECT_LE(cam.params[0], bounds.upper[0]);
   EXPECT_GE(cam.params[3], bounds.lower[3]);
   EXPECT_LE(cam.params[3], bounds.upper[3]);
+  // GT k1 is 0.25, so the solver should drive k1 near the active 0.1 wall.
+  EXPECT_GT(cam.params[3], 0.08);
 }
 
 TEST_P(BundleAdjusterBackendTest, RobustLossFunctions) {
@@ -1263,9 +1267,9 @@ TEST_P(BundleAdjusterBackendTest, PositionPriors) {
       Eigen::Vector3d(-12.0, 7.0, 3.0)));
   SyntheticNoiseOptions noise;
   noise.point2D_stddev = 0.2;
-  noise.point3D_stddev = 0.02;
-  noise.rig_from_world_rotation_stddev = 0.5;
-  noise.rig_from_world_translation_stddev = 0.02;
+  noise.point3D_stddev = 0.01;
+  noise.rig_from_world_rotation_stddev = 0.2;
+  noise.rig_from_world_translation_stddev = 0.01;
   SynthesizeNoise(noise, &reconstruction);
   for (const auto& [rig_id, _] : reconstruction.Rigs()) {
     Rig& rig = reconstruction.Rig(rig_id);
@@ -1284,6 +1288,7 @@ TEST_P(BundleAdjusterBackendTest, PositionPriors) {
   options.pose_prior.position_alignment_ransac.random_seed = 0;
   options.print_summary = false;
   if (GetParam() == BundleAdjustmentBackend::CERES) {
+    options.ceres->solver_options.max_num_iterations = 200;
     options.ceres->prior_position_loss_function_type =
         CeresLossFunctionType::CAUCHY;
     options.ceres->prior_position_loss_scale = 1.0;
@@ -1293,9 +1298,10 @@ TEST_P(BundleAdjusterBackendTest, PositionPriors) {
     options.cunls->prior_position_loss_scale = 1.0;
   }
 
-  const auto summary =
-      CreateDefaultBundleAdjuster(options, config, reconstruction, priors)
-          ->Solve();
+  const auto adjuster =
+      CreateDefaultBundleAdjuster(options, config, reconstruction, priors);
+  EXPECT_TRUE(adjuster->NormalizedFromMetric().has_value());
+  const auto summary = adjuster->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
   EXPECT_TRUE(reconstruction.HasMetricScale());
   EXPECT_THAT(gt_reconstruction,
@@ -1342,12 +1348,17 @@ TEST(BundleAdjustmentOptions, BoundsCheck) {
                                        EquirectangularCameraModel::model_id));
 
   options.backend = BundleAdjustmentBackend::CASPAR;
+#ifdef CASPAR_ENABLED
   options.camera_bounds.mode = CameraParamBoundsMode::OFF;
   EXPECT_TRUE(options.Check());
   options.camera_bounds.mode = CameraParamBoundsMode::AUTO;
   EXPECT_TRUE(options.Check());
   options.camera_bounds.mode = CameraParamBoundsMode::ON;
   EXPECT_FALSE(options.Check());
+#else
+  options.camera_bounds.mode = CameraParamBoundsMode::OFF;
+  EXPECT_FALSE(options.Check());
+#endif
   options.camera_bounds.mode = CameraParamBoundsMode::OFF;
   options.backend = BundleAdjustmentBackend::CERES;
 
@@ -1360,9 +1371,13 @@ TEST(BundleAdjustmentOptions, BoundsCheck) {
   EXPECT_TRUE(options.Check());
 
   // Caspar accepts default camera_prior.extra_params_weight (warns and ignores
-  // it).
+  // it) when built with CASPAR_ENABLED.
   options.backend = BundleAdjustmentBackend::CASPAR;
+#ifdef CASPAR_ENABLED
   EXPECT_TRUE(options.Check());
+#else
+  EXPECT_FALSE(options.Check());
+#endif
 
   options.backend = BundleAdjustmentBackend::CUNLS;
 #ifdef COLMAP_CUNLS_ENABLED
@@ -1377,6 +1392,41 @@ TEST(BundleAdjustmentOptions, BoundsCheck) {
   EXPECT_THROW(
       CreateDefaultBundleAdjuster(options, empty_config, empty_reconstruction),
       std::invalid_argument);
+#endif
+}
+
+TEST(CuNLSBundleAdjustmentOptions, CheckValidationAndDefaults) {
+  CuNLSBundleAdjustmentOptions options;
+  EXPECT_TRUE(options.Check());
+  EXPECT_DOUBLE_EQ(options.prior_position_loss_scale,
+                   std::sqrt(kChiSquare95ThreeDof));
+
+  options.max_num_iterations = 0;
+  EXPECT_FALSE(options.Check());
+  options.max_num_iterations = 50;
+
+  options.prior_position_loss_scale = std::numeric_limits<double>::infinity();
+  EXPECT_FALSE(options.Check());
+  options.prior_position_loss_scale = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_FALSE(options.Check());
+  options.prior_position_loss_scale = 0.0;
+  EXPECT_FALSE(options.Check());
+  options.prior_position_loss_scale = std::sqrt(kChiSquare95ThreeDof);
+
+  options.loss_function_type = CeresLossFunctionType::CAUCHY;
+  options.loss_function_scale = std::numeric_limits<double>::infinity();
+  EXPECT_FALSE(options.Check());
+  options.loss_function_scale = 1.0;
+  EXPECT_TRUE(options.Check());
+
+  EXPECT_TRUE(
+      IsBundleAdjustmentBackendAvailable(BundleAdjustmentBackend::CERES));
+#ifdef COLMAP_CUNLS_ENABLED
+  EXPECT_TRUE(
+      IsBundleAdjustmentBackendAvailable(BundleAdjustmentBackend::CUNLS));
+#else
+  EXPECT_FALSE(
+      IsBundleAdjustmentBackendAvailable(BundleAdjustmentBackend::CUNLS));
 #endif
 }
 

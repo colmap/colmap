@@ -192,6 +192,13 @@ void BundleAdjustmentWidget::Run() {
   THROW_CHECK_NOTNULL(reconstruction_);
 
   WriteOptions();
+  if (options_->bundle_adjustment->cunls &&
+      options_->bundle_adjustment->ceres) {
+    options_->bundle_adjustment->cunls->prior_position_loss_function_type =
+        options_->bundle_adjustment->ceres->prior_position_loss_function_type;
+    options_->bundle_adjustment->cunls->prior_position_loss_scale =
+        options_->bundle_adjustment->ceres->prior_position_loss_scale;
+  }
 
   auto thread = std::make_unique<ControllerThread<BundleAdjustmentController>>(
       std::make_shared<BundleAdjustmentController>(*options_, reconstruction_));

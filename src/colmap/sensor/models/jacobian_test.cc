@@ -368,5 +368,59 @@ TEST(CamRayFromImgJac, RankDeficientReturnsNullopt) {
   EXPECT_LE((full_rank * *J_ray - Eigen::Matrix2d::Identity()).norm(), 1e-12);
 }
 
+TEST(FOV, FloatLargeRadiusSmallOmega) {
+  // Regression test: small omega with large normalized radius r must NOT use
+  // the Taylor expansion (which diverges for |r * omega| >= 1).
+  for (const auto& [omega, r] :
+       std::vector<std::pair<double, double>>{{0.031, 30.0}, {0.011, 1e4}}) {
+    const double p_d[5] = {650.0, 650.0, 500.0, 400.0, omega};
+    const float p_f[5] = {
+        650.f, 650.f, 500.f, 400.f, static_cast<float>(omega)};
+    double xd = 0, yd = 0, Jpd[10] = {}, Jud[6] = {};
+    float xf = 0, yf = 0, Jpf[10] = {}, Juf[6] = {};
+    ASSERT_TRUE(FOVCameraModel::ImgFromCamWithJac(
+        p_d, r, 0.0, 1.0, &xd, &yd, Jpd, Jud));
+    ASSERT_TRUE(FOVCameraModel::ImgFromCamWithJac(
+        p_f, static_cast<float>(r), 0.f, 1.f, &xf, &yf, Jpf, Juf));
+    EXPECT_NEAR(xf, xd, std::abs(xd) * 1e-4);
+    EXPECT_NEAR(yf, yd, std::abs(yd) * 1e-4);
+    EXPECT_NEAR(Jpf[4], Jpd[4], std::abs(Jpd[4]) * 1e-3);
+  }
+}
+
+TEST(ProjectionKernels, ValidityIndependentOfJacobianPointers) {
+  // Division camera at discriminant boundary (disc = 0) and Equirectangular
+  // at poles (horizontal = 0): residual-only and Jacobian calls must agree.
+  {
+    const double params[4] = {500.0, 320.0, 240.0, 0.25};
+    double x1 = 0, y1 = 0, x2 = 0, y2 = 0, Jp[8] = {}, Ju[6] = {};
+    const bool ok_res = SimpleDivisionCameraModel::ImgFromCamWithJac(
+        params, 2, 0, 2, &x1, &y1, nullptr, nullptr);
+    const bool ok_jac = SimpleDivisionCameraModel::ImgFromCamWithJac(
+        params, 2, 0, 2, &x2, &y2, Jp, Ju);
+    EXPECT_EQ(ok_res, ok_jac);
+    EXPECT_FALSE(ok_res);
+  }
+  {
+    const double params[2] = {1000.0, 500.0};
+    double x1 = 0, y1 = 0, x2 = 0, y2 = 0, Jp[4] = {}, Ju[6] = {};
+    const bool ok_res = EquirectangularCameraModel::ImgFromCamWithJac(
+        params, 0, 1, 0, &x1, &y1, nullptr, nullptr);
+    const bool ok_jac = EquirectangularCameraModel::ImgFromCamWithJac(
+        params, 0, 1, 0, &x2, &y2, Jp, Ju);
+    EXPECT_EQ(ok_res, ok_jac);
+    EXPECT_FALSE(ok_res);
+  }
+  // Verify integer literal u, v, w deduce cleanly on double params.
+  {
+    const double params[3] = {500.0, 320.0, 240.0};
+    double x = 0, y = 0;
+    EXPECT_TRUE(SimplePinholeCameraModel::ImgFromCamWithJac(
+        params, 0, 0, 1, &x, &y, nullptr, nullptr));
+    EXPECT_DOUBLE_EQ(x, 320.0);
+    EXPECT_DOUBLE_EQ(y, 240.0);
+  }
+}
+
 }  // namespace
 }  // namespace colmap

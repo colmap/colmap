@@ -334,7 +334,10 @@ void ParameterizeCameras(
       bounds = camera.ParamsBounds(options.camera_bounds.min_focal_length_ratio,
                                    options.camera_bounds.max_focal_length_ratio,
                                    options.camera_bounds.max_extra_param);
-      ClampAndFreezeCameraParamBounds(*bounds, camera.params.data(), is_const);
+      ClampAndFreezeCameraParamBounds(
+          *bounds,
+          span<double>(camera.params.data(), camera.params.size()),
+          is_const);
     }
 
     std::vector<int> const_camera_params;

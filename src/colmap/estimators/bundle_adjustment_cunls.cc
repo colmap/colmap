@@ -35,7 +35,8 @@ bool CuNLSBundleAdjustmentOptions::Check() const {
     CHECK_OPTION(std::isfinite(loss_function_scale) &&
                  loss_function_scale > 0.0);
   }
-  CHECK_OPTION_GT(prior_position_loss_scale, 0.0);
+  CHECK_OPTION(std::isfinite(prior_position_loss_scale) &&
+               prior_position_loss_scale > 0.0);
   CHECK_OPTION(IsValidCeresLossFunction(prior_position_loss_function_type,
                                         prior_position_loss_scale));
   return true;
@@ -150,7 +151,8 @@ struct WorldPositionPrior {
 // Computes a percentile-based bounding span and median center so that a single
 // distant outlier 3D point cannot destroy FP32 conditioning.
 LocalFrame ComputeRobustLocalFrame(const std::vector<Eigen::Vector3d*>& points,
-                                   const std::vector<Rigid3d*>& poses) {
+                                   const std::vector<Rigid3d*>& poses,
+                                   const std::vector<Rigid3d>& external_poses) {
   LocalFrame frame;
   auto compute_span = [](const auto& coords_fn,
                          const size_t count,
@@ -161,51 +163,66 @@ LocalFrame ComputeRobustLocalFrame(const std::vector<Eigen::Vector3d*>& points,
     }
     constexpr double kMinPercentile = 0.2;
     constexpr double kMaxPercentile = 0.8;
-    const size_t lo_idx =
-        static_cast<size_t>(std::floor(kMinPercentile * (count - 1)));
-    const size_t mid_idx = count / 2;
-    const size_t hi_idx =
-        static_cast<size_t>(std::ceil(kMaxPercentile * (count - 1)));
-    Eigen::Vector3d lo, hi;
-    std::vector<double> values(count);
+    Eigen::Vector3d lo, hi, mid;
+    std::vector<double> values;
+    values.reserve(count);
     for (int d = 0; d < 3; ++d) {
+      values.clear();
       for (size_t i = 0; i < count; ++i) {
-        values[i] = coords_fn(i, d);
+        const double v = coords_fn(i, d);
+        if (std::isfinite(v)) {
+          values.push_back(v);
+        }
       }
+      if (values.empty()) {
+        return false;
+      }
+      const size_t n = values.size();
+      const size_t lo_idx =
+          static_cast<size_t>(std::floor(kMinPercentile * (n - 1)));
+      const size_t mid_idx = n / 2;
+      const size_t hi_idx =
+          static_cast<size_t>(std::ceil(kMaxPercentile * (n - 1)));
       std::nth_element(values.begin(), values.begin() + lo_idx, values.end());
       lo[d] = values[lo_idx];
       std::nth_element(
           values.begin() + lo_idx, values.begin() + mid_idx, values.end());
-      (*center)[d] = values[mid_idx];
+      mid[d] = values[mid_idx];
       std::nth_element(
           values.begin() + mid_idx, values.begin() + hi_idx, values.end());
       hi[d] = values[hi_idx];
     }
+    *center = mid;
     *extent = (hi - lo).norm();
     return std::isfinite(*extent) && center->allFinite();
   };
 
-  double extent = 0.0;
-  if (compute_span([&](size_t i, int d) { return (*points[i])[d]; },
+  Eigen::Vector3d pt_center = Eigen::Vector3d::Zero();
+  double pt_extent = 0.0;
+  const bool has_valid_pts =
+      compute_span([&](size_t i, int d) { return (*points[i])[d]; },
                    points.size(),
-                   &frame.center,
-                   &extent)) {
-    if (extent > 1e-6) {
-      frame.radius = extent;
+                   &pt_center,
+                   &pt_extent);
+  if (has_valid_pts) {
+    frame.center = pt_center;
+    if (pt_extent > 0.0) {
+      frame.radius = pt_extent;
       return frame;
     }
   }
   Eigen::Vector3d cam_center = Eigen::Vector3d::Zero();
   double cam_extent = 0.0;
-  if (compute_span(
-          [&](size_t i, int d) { return poses[i]->TgtOriginInSrc()[d]; },
-          poses.size(),
-          &cam_center,
-          &cam_extent)) {
-    if (points.empty()) {
+  const size_t total_poses = poses.size();
+  auto pose_origin = [&](size_t i, int d) {
+    const Rigid3d& p = poses[i] ? *poses[i] : external_poses[i];
+    return p.TgtOriginInSrc()[d];
+  };
+  if (compute_span(pose_origin, total_poses, &cam_center, &cam_extent)) {
+    if (!has_valid_pts) {
       frame.center = cam_center;
     }
-    if (cam_extent > 1e-6) {
+    if (cam_extent > 0.0) {
       frame.radius = cam_extent;
     }
   }
@@ -216,23 +233,31 @@ LocalFrame ComputeRobustLocalFrame(const std::vector<Eigen::Vector3d*>& points,
 // double precision, including camera extra-parameter and position priors.
 struct Problem {
   cunls_solver::Scene scene;
+  // Non-null for configured frame poses; nullptr for frozen external-image
+  // snapshots (whose Rigid3d lives in `external_poses[i]`).
   std::vector<Rigid3d*> poses;
+  std::vector<Rigid3d> external_poses;
   // Index 0 is nullptr (fixed identity for reference sensors).
   std::vector<Rigid3d*> sensor_from_rig_ptrs{nullptr};
   std::vector<Camera*> cameras;
   std::vector<Eigen::Vector3d*> points;
   std::vector<WorldPositionPrior> position_priors;
   LocalFrame frame;
+  bool clamped_initial_cameras = false;
+
+  const Rigid3d& OriginalPose(const size_t i) const {
+    return poses[i] != nullptr ? *poses[i] : external_poses[i];
+  }
 
   void Normalize() {
-    frame = ComputeRobustLocalFrame(points, poses);
+    frame = ComputeRobustLocalFrame(points, poses, external_poses);
     for (size_t i = 0; i < points.size(); ++i) {
       Eigen::Map<Eigen::Vector3d>(scene.points[i].xyz.data()) =
           frame.LocalPoint(*points[i]);
     }
     for (size_t i = 0; i < poses.size(); ++i) {
       Eigen::Map<Matrix34>(scene.poses[i].matrix.data()) =
-          frame.LocalPose(*poses[i]);
+          frame.LocalPose(OriginalPose(i));
     }
     for (size_t i = 1; i < sensor_from_rig_ptrs.size(); ++i) {
       Eigen::Map<Matrix34>(scene.sensor_from_rig[i].matrix.data()) =
@@ -252,16 +277,20 @@ struct Problem {
   }
 
   Rigid3d WorldPose(const size_t i) const {
+    const Rigid3d& orig_pose = OriginalPose(i);
+    if (poses[i] == nullptr) {
+      return orig_pose;
+    }
     const auto& pose = scene.poses[i];
     const Eigen::Map<const Matrix34> matrix(pose.matrix.data());
-    const Matrix34 original = frame.LocalPose(*poses[i]);
+    const Matrix34 original = frame.LocalPose(orig_pose);
     if (matrix == original) {
-      return *poses[i];
+      return orig_pose;
     }
     Rigid3d result = Rigid3d::FromMatrix(matrix);
     if (!pose.refine_rotation ||
         matrix.leftCols<3>() == original.leftCols<3>()) {
-      result.rotation() = poses[i]->rotation();
+      result.rotation() = orig_pose.rotation();
     }
     result.translation() =
         frame.radius * matrix.col(3) - result.rotation() * frame.center;
@@ -366,6 +395,13 @@ struct Problem {
               : rig_xyz;
       const CameraModelId model_id = cameras[obs.camera]->model_id;
       const std::vector<double>& params = cam_params[obs.camera];
+      // Match GPU kMinDepth (1e-6 in normalized frame) so FP64 verification
+      // agrees with the solver near the cheirality boundary.
+      if (CameraModelIsPerspective(model_id) &&
+          !(cam_xyz.z() >= 1e-6 * frame.radius)) {
+        ++state.num_invalid;
+        continue;
+      }
       const std::optional<Eigen::Vector2d> proj =
           CameraModelImgFromCam(model_id, params, cam_xyz);
       if (!proj.has_value()) {
@@ -393,16 +429,7 @@ struct Problem {
     return state;
   }
 
-  void Commit(const CandidateState& candidate) const {
-    for (size_t i = 0; i < poses.size(); ++i) {
-      *poses[i] = candidate.poses[i];
-    }
-    for (size_t i = 1; i < sensor_from_rig_ptrs.size(); ++i) {
-      if (scene.sensor_from_rig[i].refine_rotation ||
-          scene.sensor_from_rig[i].refine_translation) {
-        *sensor_from_rig_ptrs[i] = candidate.sensor_from_rig[i];
-      }
-    }
+  void CommitClampedCameras() const {
     for (size_t i = 0; i < cameras.size(); ++i) {
       const auto& cam = scene.cameras[i];
       for (int j = 0; j < cam.num_params; ++j) {
@@ -413,6 +440,21 @@ struct Problem {
         cameras[i]->params[j] = val;
       }
     }
+  }
+
+  void Commit(const CandidateState& candidate) const {
+    for (size_t i = 0; i < poses.size(); ++i) {
+      if (poses[i] != nullptr) {
+        *poses[i] = candidate.poses[i];
+      }
+    }
+    for (size_t i = 1; i < sensor_from_rig_ptrs.size(); ++i) {
+      if (scene.sensor_from_rig[i].refine_rotation ||
+          scene.sensor_from_rig[i].refine_translation) {
+        *sensor_from_rig_ptrs[i] = candidate.sensor_from_rig[i];
+      }
+    }
+    CommitClampedCameras();
     for (size_t i = 0; i < points.size(); ++i) {
       *points[i] = candidate.points[i];
     }
@@ -487,6 +529,13 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
                                  config.Images().end());
   std::sort(image_ids.begin(), image_ids.end());
 
+  std::vector<point3D_t> variable_point_ids(config.VariablePoints().begin(),
+                                            config.VariablePoints().end());
+  std::sort(variable_point_ids.begin(), variable_point_ids.end());
+  std::vector<point3D_t> constant_point_ids(config.ConstantPoints().begin(),
+                                            config.ConstantPoints().end());
+  std::sort(constant_point_ids.begin(), constant_point_ids.end());
+
   for (const image_t id : image_ids) {
     CheckImageConsistency(id, reconstruction);
     const Image& image = reconstruction.Image(id);
@@ -517,7 +566,11 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
   }
   for (const PosePrior& pose_prior : active_pose_priors) {
     const Image& image = reconstruction.Image(pose_prior.corr_data_id.id);
-    active_sensor_ids.insert(image.CameraPtr()->SensorId());
+    const Frame& frame = *image.FramePtr();
+    if (options.refine_rig_from_world &&
+        !config.HasConstantRigFromWorldPose(frame.FrameId())) {
+      active_sensor_ids.insert(image.CameraPtr()->SensorId());
+    }
   }
 
   auto count_external = [&](const point3D_t point_id) {
@@ -533,7 +586,10 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
         continue;
       }
       CheckImageConsistency(el.image_id, reconstruction);
-      const Camera& camera = *reconstruction.Image(el.image_id).CameraPtr();
+      const Image& image = reconstruction.Image(el.image_id);
+      THROW_CHECK_LT(el.point2D_idx, image.NumPoints2D());
+      THROW_CHECK_EQ(image.Point2D(el.point2D_idx).point3D_id, point_id);
+      const Camera& camera = *image.CameraPtr();
       if (!ToCuNLSCameraModel(camera.model_id).has_value() ||
           !camera.VerifyParams()) {
         throw std::invalid_argument("Unsupported camera model for cuNLS: " +
@@ -541,15 +597,20 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
       }
       point_num_observations[point_id] += 1;
     }
+    THROW_CHECK_LE(point_num_observations[point_id], point.track.Length());
   };
-  for (const point3D_t point_id : config.VariablePoints()) {
+  for (const point3D_t point_id : variable_point_ids) {
     count_external(point_id);
   }
-  for (const point3D_t point_id : config.ConstantPoints()) {
+  for (const point3D_t point_id : constant_point_ids) {
     count_external(point_id);
+  }
+  for (const auto& [point_id, count] : point_num_observations) {
+    THROW_CHECK_LE(count, reconstruction.Point3D(point_id).track.Length());
   }
 
   FlatHashMap<frame_t, int> frame_indices;
+  FlatHashMap<image_t, int> external_pose_indices;
   FlatHashMap<camera_t, int> camera_indices;
   FlatHashMap<point3D_t, int> point_indices;
   FlatHashMap<std::pair<rig_t, sensor_t>, int, PairHash> sfr_indices;
@@ -563,8 +624,69 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
           variable_pose && !options.constant_rig_from_world_rotation;
       pose.refine_translation = variable_pose;
       problem.poses.push_back(&frame.RigFromWorld());
+      problem.external_poses.emplace_back();
     }
     return it->second;
+  };
+
+  // External observations snapshot a constant cam_from_world (matching Ceres),
+  // never sharing or mutating configured frame poses or sensor_from_rig states.
+  auto get_or_create_external_pose = [&](const Image& image) -> int {
+    const auto [it, inserted] = external_pose_indices.try_emplace(
+        image.ImageId(), static_cast<int>(scene.poses.size()));
+    if (inserted) {
+      auto& pose = scene.poses.emplace_back();
+      pose.refine_rotation = false;
+      pose.refine_translation = false;
+      problem.poses.push_back(nullptr);
+      Rigid3d cam_from_world = image.CamFromWorld();
+      cam_from_world.rotation().normalize();
+      problem.external_poses.push_back(cam_from_world);
+    }
+    return it->second;
+  };
+
+  auto prepare_camera_state = [&](const Camera& camera,
+                                  const bool constant_camera,
+                                  bool* clamped_out) -> cunls_solver::Camera {
+    cunls_solver::Camera calib;
+    calib.model = *ToCuNLSCameraModel(camera.model_id);
+    calib.num_params = static_cast<int>(camera.params.size());
+    for (int j = 0; j < calib.num_params; ++j) {
+      calib.params[j] = camera.params[j];
+    }
+    calib.refine = BuildRefineMask(options, camera, constant_camera);
+    const bool any_refined =
+        std::any_of(calib.refine.begin(),
+                    calib.refine.begin() + calib.num_params,
+                    [](bool active) { return active; });
+    if (any_refined &&
+        ShouldBoundCameraParams(options.camera_bounds.mode, camera.model_id)) {
+      const CameraParamBounds bounds =
+          camera.ParamsBounds(options.camera_bounds.min_focal_length_ratio,
+                              options.camera_bounds.max_focal_length_ratio,
+                              options.camera_bounds.max_extra_param);
+      std::vector<bool> is_const(calib.num_params, true);
+      for (int j = 0; j < calib.num_params; ++j) {
+        is_const[j] = !calib.refine[j];
+      }
+      ClampAndFreezeCameraParamBounds(
+          bounds,
+          span<double>(calib.params.data(), calib.num_params),
+          is_const);
+      calib.has_bounds = true;
+      for (int j = 0; j < calib.num_params; ++j) {
+        if (calib.params[j] != camera.params[j] && clamped_out != nullptr) {
+          *clamped_out = true;
+        }
+        calib.refine[j] = !is_const[j];
+        if (calib.refine[j]) {
+          calib.lower_bounds[j] = bounds.lower[j];
+          calib.upper_bounds[j] = bounds.upper[j];
+        }
+      }
+    }
+    return calib;
   };
 
   auto get_or_create_camera = [&](Camera& camera,
@@ -572,37 +694,11 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
     const auto [it, inserted] = camera_indices.try_emplace(
         camera.camera_id, static_cast<int>(scene.cameras.size()));
     if (inserted) {
-      auto& calib = scene.cameras.emplace_back();
-      calib.model = *ToCuNLSCameraModel(camera.model_id);
-      calib.num_params = static_cast<int>(camera.params.size());
-      for (int j = 0; j < calib.num_params; ++j) {
-        calib.params[j] = camera.params[j];
-      }
-      calib.refine = BuildRefineMask(options, camera, constant_camera);
-      const bool any_refined =
-          std::any_of(calib.refine.begin(),
-                      calib.refine.begin() + calib.num_params,
-                      [](bool active) { return active; });
-      if (any_refined && ShouldBoundCameraParams(options.camera_bounds.mode,
-                                                 camera.model_id)) {
-        const CameraParamBounds bounds =
-            camera.ParamsBounds(options.camera_bounds.min_focal_length_ratio,
-                                options.camera_bounds.max_focal_length_ratio,
-                                options.camera_bounds.max_extra_param);
-        std::vector<bool> is_const(calib.num_params, true);
-        for (int j = 0; j < calib.num_params; ++j) {
-          is_const[j] = !calib.refine[j];
-        }
-        ClampAndFreezeCameraParamBounds(bounds, calib.params.data(), is_const);
-        calib.has_bounds = true;
-        for (int j = 0; j < calib.num_params; ++j) {
-          calib.refine[j] = !is_const[j];
-          if (calib.refine[j]) {
-            calib.lower_bounds[j] = bounds.lower[j];
-            calib.upper_bounds[j] = bounds.upper[j];
-          }
-        }
-      }
+      bool clamped = false;
+      scene.cameras.push_back(
+          prepare_camera_state(camera, constant_camera, &clamped));
+      problem.clamped_initial_cameras =
+          problem.clamped_initial_cameras || clamped;
       problem.cameras.push_back(&camera);
     }
     return it->second;
@@ -680,12 +776,18 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
     const bool variable_sfr = is_variable_sfr(image);
     const bool constant_camera =
         config.HasConstantCamIntrinsics(camera.camera_id);
-    const auto refine = BuildRefineMask(options, camera, constant_camera);
+
+    // Prepare camera state (including singleton bound freezing) before deciding
+    // whether an observation has any free DOFs, and commit clamped values even
+    // if all parameters are frozen by singleton bounds.
+    const int prepared_cam_idx = get_or_create_camera(camera, constant_camera);
+    const auto& cam_refine = scene.cameras[prepared_cam_idx].refine;
     const bool fixed_camera = std::none_of(
-        refine.begin(), refine.end(), [](bool active) { return active; });
+        cam_refine.begin(),
+        cam_refine.begin() + scene.cameras[prepared_cam_idx].num_params,
+        [](bool active) { return active; });
 
     int pose_index = -1;
-    int camera_index = -1;
     int sfr_index = -1;
     for (const Point2D& observation : image.Points2D()) {
       const point3D_t point_id = observation.point3D_id;
@@ -702,12 +804,11 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
       }
       if (pose_index < 0) {
         pose_index = get_or_create_pose(frame, variable_pose);
-        camera_index = get_or_create_camera(camera, constant_camera);
         sfr_index = get_or_create_sfr(image, variable_sfr);
       }
       const int point_index = get_or_create_point(point_id, point, fixed_point);
       scene.observations.push_back({pose_index,
-                                    camera_index,
+                                    prepared_cam_idx,
                                     point_index,
                                     sfr_index,
                                     observation.xy.x(),
@@ -727,38 +828,39 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
         continue;
       }
       Image& image = reconstruction.Image(el.image_id);
-      Frame& frame = *image.FramePtr();
       Camera& camera = *image.CameraPtr();
       // External frames and external-only cameras are frozen; if the camera
       // was already added by a configured image, keep its configured mask.
-      const int camera_index =
-          get_or_create_camera(camera, /*constant_camera=*/true);
-      const bool camera_is_fixed =
-          std::none_of(scene.cameras[camera_index].refine.begin(),
-                       scene.cameras[camera_index].refine.end(),
-                       [](bool active) { return active; });
-      const int sfr_index = get_or_create_sfr(image, /*variable_sfr=*/false);
-      const bool sfr_is_fixed =
-          !scene.sensor_from_rig[sfr_index].refine_rotation &&
-          !scene.sensor_from_rig[sfr_index].refine_translation;
-      if (fixed_point && camera_is_fixed && sfr_is_fixed) {
+      const auto cam_it = camera_indices.find(camera.camera_id);
+      bool camera_is_fixed = true;
+      if (cam_it != camera_indices.end()) {
+        const auto& cam = scene.cameras[cam_it->second];
+        camera_is_fixed = std::none_of(cam.refine.begin(),
+                                       cam.refine.begin() + cam.num_params,
+                                       [](bool active) { return active; });
+      }
+      if (fixed_point && camera_is_fixed) {
         continue;
       }
-      const int pose_index = get_or_create_pose(frame, /*variable_pose=*/false);
+      const int camera_index =
+          cam_it != camera_indices.end()
+              ? cam_it->second
+              : get_or_create_camera(camera, /*constant_camera=*/true);
+      const int pose_index = get_or_create_external_pose(image);
       const int point_index = get_or_create_point(point_id, point, fixed_point);
       const Point2D& point2D = image.Point2D(el.point2D_idx);
       scene.observations.push_back({pose_index,
                                     camera_index,
                                     point_index,
-                                    sfr_index,
+                                    /*sensor_from_rig=*/0,
                                     point2D.xy.x(),
                                     point2D.xy.y()});
     }
   };
-  for (const point3D_t point_id : config.VariablePoints()) {
+  for (const point3D_t point_id : variable_point_ids) {
     add_external_observations(point_id);
   }
-  for (const point3D_t point_id : config.ConstantPoints()) {
+  for (const point3D_t point_id : constant_point_ids) {
     add_external_observations(point_id);
   }
 
@@ -784,7 +886,7 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
   }
 
   // Add soft Gaussian priors on variable perspective extra parameters using
-  // the same policy helper as Ceres BA.
+  // the same policy helper as Ceres BA (with clamped focal lengths).
   const double base_weight = options.camera_prior.extra_params_weight;
   if (options.refine_extra_params && base_weight > 0.0) {
     for (int cam_idx = 0; cam_idx < static_cast<int>(scene.cameras.size());
@@ -794,6 +896,14 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
       std::vector<bool> is_const(calib.num_params, true);
       for (int j = 0; j < calib.num_params; ++j) {
         is_const[j] = !calib.refine[j];
+      }
+      double clamped_mean_focal = 0.0;
+      const auto focal_idxs = camera.FocalLengthIdxs();
+      for (const size_t idx : focal_idxs) {
+        clamped_mean_focal += calib.params[idx];
+      }
+      if (!focal_idxs.empty()) {
+        clamped_mean_focal /= static_cast<double>(focal_idxs.size());
       }
       CameraParamBounds bounds;
       if (calib.has_bounds) {
@@ -806,7 +916,7 @@ Problem BuildProblem(const BundleAdjustmentOptions& options,
                camera.model_id,
                camera.width,
                camera.height,
-               camera.MeanFocalLength(),
+               clamped_mean_focal,
                base_weight,
                is_const,
                calib.has_bounds ? &bounds : nullptr)) {
@@ -833,17 +943,27 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
         options_, config_, reconstruction_, priors.pose_priors);
   }
 
+  std::optional<Sim3d> NormalizedFromMetric() const override {
+    if (active_pose_priors_.empty()) {
+      return std::nullopt;
+    }
+    return Sim3d();
+  }
+
   std::shared_ptr<BundleAdjustmentSummary> Solve() override {
     auto summary = std::make_shared<BundleAdjustmentSummary>();
     if (options_.check_if_stopped && options_.check_if_stopped()) {
-      summary->termination_type = BundleAdjustmentTerminationType::USER_FAILURE;
+      summary->termination_type = BundleAdjustmentTerminationType::USER_SUCCESS;
       return summary;
     }
     Problem problem =
         BuildProblem(options_, config_, reconstruction_, active_pose_priors_);
     const auto& scene = problem.scene;
     if (scene.observations.empty() && problem.position_priors.empty()) {
-      summary->termination_type = BundleAdjustmentTerminationType::CONVERGENCE;
+      if (problem.clamped_initial_cameras) {
+        problem.CommitClampedCameras();
+      }
+      summary->termination_type = BundleAdjustmentTerminationType::FAILURE;
       return summary;
     }
     summary->num_reprojection_observations =
@@ -855,13 +975,17 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
 
     problem.Normalize();
     const std::unique_ptr<ceres::LossFunction> reprojection_loss =
-        CreateCeresLossFunction(options_.cunls->loss_function_type,
-                                options_.cunls->loss_function_scale,
-                                options_.cunls->loss_function_weight);
+        scene.observations.empty()
+            ? nullptr
+            : CreateCeresLossFunction(options_.cunls->loss_function_type,
+                                      options_.cunls->loss_function_scale,
+                                      options_.cunls->loss_function_weight);
     const std::unique_ptr<ceres::LossFunction> position_prior_loss =
-        CreateCeresLossFunction(
-            options_.cunls->prior_position_loss_function_type,
-            options_.cunls->prior_position_loss_scale);
+        problem.position_priors.empty()
+            ? nullptr
+            : CreateCeresLossFunction(
+                  options_.cunls->prior_position_loss_function_type,
+                  options_.cunls->prior_position_loss_scale);
     const CandidateState initial = problem.EvaluateCandidate(
         reprojection_loss.get(), position_prior_loss.get());
     const double initial_cost = initial.cost;
@@ -887,7 +1011,7 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
         options_.cunls->prior_position_loss_scale;
     const auto result = cunls_solver::Solve(solve_options, problem.scene);
     if (options_.check_if_stopped && options_.check_if_stopped()) {
-      summary->termination_type = BundleAdjustmentTerminationType::USER_FAILURE;
+      summary->termination_type = BundleAdjustmentTerminationType::USER_SUCCESS;
       return summary;
     }
     if (!result.success) {
@@ -913,6 +1037,8 @@ class CuNLSBundleAdjuster final : public BundleAdjuster {
                  << final_cost;
       summary->termination_type = BundleAdjustmentTerminationType::FAILURE;
       return summary;
+    } else if (problem.clamped_initial_cameras) {
+      problem.CommitClampedCameras();
     }
 
     summary->termination_type =

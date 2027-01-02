@@ -51,19 +51,11 @@ std::string EnumHelpText(const std::vector<T>& values) {
   return "{" + VectorToCSV(values) + "}";
 }
 
-bool IsMapperBackend(const BundleAdjustmentBackend backend) {
-#ifdef COLMAP_CUNLS_ENABLED
-  (void)backend;
-  return true;
-#else
-  return backend != BundleAdjustmentBackend::CUNLS;
-#endif
-}
-
-BundleAdjustmentBackend MapperBackendFromString(std::string_view value) {
+BundleAdjustmentBackend AvailableBackendFromString(std::string_view value) {
   const auto backend = BundleAdjustmentBackendFromString(value);
-  THROW_CHECK(IsMapperBackend(backend))
-      << "cuNLS BA requires a build with -DCUNLS_ENABLED=ON";
+  THROW_CHECK(IsBundleAdjustmentBackendAvailable(backend))
+      << "Bundle adjustment backend " << value
+      << " is not enabled in this build of COLMAP.";
   return backend;
 }
 
@@ -711,14 +703,9 @@ void OptionManager::AddBundleAdjustmentOptions() {
   AddDefaultEnumOption("BundleAdjustment.backend",
                        &bundle_adjustment->backend,
                        BundleAdjustmentBackendToString,
-                       BundleAdjustmentBackendFromString,
+                       AvailableBackendFromString,
                        EnumHelpText(BundleAdjustmentBackendStrings(
-#ifdef COLMAP_CUNLS_ENABLED
-                           nullptr
-#else
-                           IsMapperBackend
-#endif
-                           )));
+                           IsBundleAdjustmentBackendAvailable)));
 #ifdef COLMAP_CUNLS_ENABLED
   AddDefaultEnumOption("BundleAdjustmentCuNLS.loss_function_type",
                        &bundle_adjustment->cunls->loss_function_type,
@@ -900,18 +887,18 @@ void OptionManager::AddMapperOptions() {
                    &mapper->ba_max_num_images_direct_dense_gpu_solver);
   AddDefaultOption("Mapper.ba_max_num_images_direct_sparse_gpu_solver",
                    &mapper->ba_max_num_images_direct_sparse_gpu_solver);
-  AddDefaultEnumOption(
-      "Mapper.ba_local_backend",
-      &mapper->ba_local_backend,
-      BundleAdjustmentBackendToString,
-      MapperBackendFromString,
-      EnumHelpText(BundleAdjustmentBackendStrings(IsMapperBackend)));
-  AddDefaultEnumOption(
-      "Mapper.ba_global_backend",
-      &mapper->ba_global_backend,
-      BundleAdjustmentBackendToString,
-      MapperBackendFromString,
-      EnumHelpText(BundleAdjustmentBackendStrings(IsMapperBackend)));
+  AddDefaultEnumOption("Mapper.ba_local_backend",
+                       &mapper->ba_local_backend,
+                       BundleAdjustmentBackendToString,
+                       AvailableBackendFromString,
+                       EnumHelpText(BundleAdjustmentBackendStrings(
+                           IsBundleAdjustmentBackendAvailable)));
+  AddDefaultEnumOption("Mapper.ba_global_backend",
+                       &mapper->ba_global_backend,
+                       BundleAdjustmentBackendToString,
+                       AvailableBackendFromString,
+                       EnumHelpText(BundleAdjustmentBackendStrings(
+                           IsBundleAdjustmentBackendAvailable)));
   AddDefaultOption("Mapper.ba_min_num_residuals_for_cpu_multi_threading",
                    &mapper->ba_min_num_residuals_for_cpu_multi_threading);
   AddDefaultOption("Mapper.snapshot_path", &mapper->snapshot_path);
@@ -1096,12 +1083,12 @@ void OptionManager::AddGlobalMapperOptions() {
   AddDefaultOption(
       "GlobalMapper.ba_max_extra_param",
       &global_mapper->mapper.bundle_adjustment.camera_bounds.max_extra_param);
-  AddDefaultEnumOption(
-      "GlobalMapper.ba_backend",
-      &global_mapper->mapper.bundle_adjustment.backend,
-      BundleAdjustmentBackendToString,
-      MapperBackendFromString,
-      EnumHelpText(BundleAdjustmentBackendStrings(IsMapperBackend)));
+  AddDefaultEnumOption("GlobalMapper.ba_backend",
+                       &global_mapper->mapper.bundle_adjustment.backend,
+                       BundleAdjustmentBackendToString,
+                       AvailableBackendFromString,
+                       EnumHelpText(BundleAdjustmentBackendStrings(
+                           IsBundleAdjustmentBackendAvailable)));
   AddDefaultOption("GlobalMapper.ba_gpu_index",
                    &global_mapper->mapper.ba_gpu_index);
   // Bundle adjustment options (Ceres-specific).

@@ -4,6 +4,7 @@
 
 #include "colmap/geometry/sim3.h"
 #include "colmap/scene/projection.h"
+#include "colmap/scene/reconstruction_matchers.h"
 #include "colmap/scene/synthetic.h"
 #include "colmap/sensor/models.h"
 #include "colmap/util/cuda.h"
@@ -90,16 +91,7 @@ class CuNLSBundleAdjusterTest : public testing::Test {
   }
 
   void ExpectUnchanged(const Reconstruction& original) const {
-    for (const auto& [id, camera] : original.Cameras()) {
-      EXPECT_EQ(reconstruction.Camera(id).params, camera.params);
-    }
-    for (const auto& [id, frame] : original.Frames()) {
-      EXPECT_EQ(reconstruction.Frame(id).RigFromWorld().params,
-                frame.RigFromWorld().params);
-    }
-    for (const auto& [id, point] : original.Points3D()) {
-      EXPECT_EQ(reconstruction.Point3D(id).xyz, point.xyz);
-    }
+    EXPECT_THAT(reconstruction, ReconstructionEq(original));
   }
 
   Reconstruction reconstruction;
@@ -131,17 +123,17 @@ TEST_F(CuNLSBundleAdjusterTest, PreservesCeresAccuracyAtConvergence) {
 }
 
 TEST_F(CuNLSBundleAdjusterTest, HandlesBehindCameraInitialObservation) {
-  // Move one outlier 3D point behind the first camera so an initial
-  // observation fails cheirality (common right after registration in local BA).
-  const point3D_t outlier_id = *reconstruction.Point3DIds().begin();
-  const Image& first_img =
-      reconstruction.Image(*reconstruction.RegImageIds().begin());
+  // Deterministically move point 1 behind image 1 so an initial observation
+  // fails cheirality (common right after registration in local BA).
+  const point3D_t outlier_id = 1;
+  const Image& first_img = reconstruction.Image(1);
   reconstruction.Point3D(outlier_id).xyz =
       Inverse(first_img.CamFromWorld()) * Eigen::Vector3d(0.0, 0.0, -2.0);
   options.cunls->loss_function_type = CeresLossFunctionType::SOFT_L1;
   const auto summary =
       CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
+  EXPECT_LT(ReprojectionRMSE(reconstruction), 1.0);
 }
 
 TEST_F(CuNLSBundleAdjusterTest, RejectsForeignCamera) {
@@ -245,7 +237,7 @@ TEST_F(CuNLSBundleAdjusterTest, FarOutlierPointPreservesNormalization) {
   const auto summary =
       CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
   ASSERT_TRUE(summary->IsSolutionUsable());
-  EXPECT_LT(ReprojectionRMSE(reconstruction), initial_error);
+  EXPECT_LT(ReprojectionRMSE(reconstruction), 0.5 * initial_error);
 }
 
 TEST_F(CuNLSBundleAdjusterTest, InvalidDeviceReturnsFailureWithoutPoisoning) {
@@ -271,7 +263,7 @@ TEST_F(CuNLSBundleAdjusterTest, CancellationDiscardsUpdates) {
   const auto summary =
       CreateDefaultBundleAdjuster(options, config, reconstruction)->Solve();
   EXPECT_EQ(summary->termination_type,
-            BundleAdjustmentTerminationType::USER_FAILURE);
+            BundleAdjustmentTerminationType::USER_SUCCESS);
   EXPECT_GE(num_checks, 2);
   ExpectUnchanged(original);
 }

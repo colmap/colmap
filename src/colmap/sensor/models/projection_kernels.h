@@ -84,14 +84,11 @@ COLMAP_PROJECTION_KERNEL_HD inline bool DivisionScaleWithJac(const T u,
   }
   const T disc = std::sqrt(disc_sq);
   const T denom = w + disc;
-  if (!(denom >= min_depth)) {
+  if (!(denom >= min_depth) || !(disc >= min_depth)) {
     return false;
   }
   *r = T(2) / denom;
   if (dr_du) {
-    if (!(disc >= min_depth)) {
-      return false;
-    }
     const T inv_disc = T(1) / disc;
     const T r_sq = *r * *r;
     *dr_du = T(2) * r_sq * k * u * inv_disc;
@@ -605,7 +602,8 @@ COLMAP_PROJECTION_KERNEL_HD inline bool FOVImgFromCamWithJac(
     factor = omega2 / T(12) - (omega2 * radius2) / T(3) + T(1);
     factor_r = -omega2 / T(3);
     factor_omega = omega / T(6) - T(2) * omega * radius2 / T(3);
-  } else if (std::is_same_v<T, float> && omega2 < T(1e-3)) {
+  } else if (std::is_same_v<T, float> && omega2 < T(1e-3) &&
+             omega2 * radius2 < T(5e-3)) {
     // Bridge small-omega FP32 cancellation in the atan branch with the next
     // exact Taylor term O(omega^4).
     const T omega4 = omega2 * omega2;
@@ -1413,7 +1411,8 @@ COLMAP_PROJECTION_KERNEL_HD inline bool EUCMImgFromCamWithJac(
 template <typename T>
 COLMAP_PROJECTION_KERNEL_HD inline T WrapEquirectangularHorizontalSeam(
     const T width, const T dx) {
-  return dx - width * std::floor(dx / width + T(0.5));
+  using std::floor;
+  return dx - width * floor(dx / width + T(0.5));
 }
 
 template <typename T>
@@ -1433,10 +1432,7 @@ COLMAP_PROJECTION_KERNEL_HD inline bool EquirectangularImgFromCamWithJac(
 
   const T R2 = u * u + w * w;
   const T horizontal = std::sqrt(R2);
-  if (!(horizontal + std::abs(v) >= min_depth)) {
-    return false;
-  }
-  if (J_uvw && !(horizontal >= min_depth)) {
+  if (!(horizontal >= min_depth)) {
     return false;
   }
 

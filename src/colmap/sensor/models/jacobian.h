@@ -12,21 +12,22 @@
 
 namespace colmap {
 
-#define COLMAP_DEFINE_IMG_FROM_CAM_WITH_JAC(ModelClass, KernelFunc)   \
-  template <typename T,                                               \
-            bool Enable,                                              \
-            typename std::enable_if<Enable, int>::type>               \
-  bool ModelClass::ImgFromCamWithJac(const T* params,                 \
-                                     const T& u,                      \
-                                     const T& v,                      \
-                                     const T& w,                      \
-                                     T* x,                            \
-                                     T* y,                            \
-                                     std::common_type_t<T>* J_params, \
-                                     std::common_type_t<T>* J_uvw,    \
-                                     const bool check_cheirality) {   \
-    return camera_kernels::KernelFunc<T>(                             \
-        params, u, v, w, x, y, J_params, J_uvw, check_cheirality);    \
+#define COLMAP_DEFINE_IMG_FROM_CAM_WITH_JAC(ModelClass, KernelFunc)        \
+  template <typename T,                                                    \
+            bool Enable,                                                   \
+            typename std::enable_if<Enable && std::is_floating_point_v<T>, \
+                                    int>::type>                            \
+  bool ModelClass::ImgFromCamWithJac(const T* params,                      \
+                                     const std::common_type_t<T>& u,       \
+                                     const std::common_type_t<T>& v,       \
+                                     const std::common_type_t<T>& w,       \
+                                     T* x,                                 \
+                                     T* y,                                 \
+                                     std::common_type_t<T>* J_params,      \
+                                     std::common_type_t<T>* J_uvw,         \
+                                     const bool check_cheirality) {        \
+    return camera_kernels::KernelFunc<T>(                                  \
+        params, u, v, w, x, y, J_params, J_uvw, check_cheirality);         \
   }
 
 COLMAP_DEFINE_IMG_FROM_CAM_WITH_JAC(SimplePinholeCameraModel,

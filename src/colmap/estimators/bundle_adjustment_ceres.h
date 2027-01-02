@@ -98,7 +98,7 @@ class CeresBundleAdjuster : public BundleAdjuster {
   // Internal similarity transform applied to `reconstruction` while
   // constructing and solving Problem() when metric priors are active, or
   // std::nullopt when Problem() operates directly in `reconstruction`'s frame.
-  virtual std::optional<Sim3d> NormalizedFromMetric() const {
+  std::optional<Sim3d> NormalizedFromMetric() const override {
     return std::nullopt;
   }
 };

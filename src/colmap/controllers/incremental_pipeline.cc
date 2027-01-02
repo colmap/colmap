@@ -281,6 +281,10 @@ BundleAdjustmentOptions IncrementalPipelineOptions::GlobalBundleAdjustment()
   }
   if (options.cunls) {
     options.cunls->loss_function_type = CeresLossFunctionType::TRIVIAL;
+    options.cunls->prior_position_loss_function_type =
+        use_robust_loss_on_prior_position ? CeresLossFunctionType::CAUCHY
+                                          : CeresLossFunctionType::TRIVIAL;
+    options.cunls->prior_position_loss_scale = prior_position_loss_scale;
     options.cunls->max_num_iterations =
         (ba_global_max_num_iterations >= 0)
             ? ba_global_max_num_iterations
@@ -346,14 +350,8 @@ bool IncrementalPipelineOptions::Check() const {
   CHECK_OPTION_GE(snapshot_frames_freq, 0);
   CHECK_OPTION_GE(num_threads, -1);
   CHECK_OPTION_GE(random_seed, -1);
-#ifndef COLMAP_CUNLS_ENABLED
-  CHECK_OPTION(ba_local_backend != BundleAdjustmentBackend::CUNLS);
-  CHECK_OPTION(ba_global_backend != BundleAdjustmentBackend::CUNLS);
-#endif
-#ifndef CASPAR_ENABLED
-  CHECK_OPTION(ba_local_backend != BundleAdjustmentBackend::CASPAR);
-  CHECK_OPTION(ba_global_backend != BundleAdjustmentBackend::CASPAR);
-#endif
+  CHECK_OPTION(IsBundleAdjustmentBackendAvailable(ba_local_backend));
+  CHECK_OPTION(IsBundleAdjustmentBackendAvailable(ba_global_backend));
   CHECK_OPTION(Mapper().Check());
   CHECK_OPTION(Triangulation().Check());
   CHECK_OPTION(LocalBundleAdjustment().Check());

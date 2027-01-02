@@ -102,6 +102,9 @@ BundleAdjustmentOptions GlobalMapperOptions::BundleAdjustment() const {
   if (opts.caspar) {
     opts.caspar->gpu_index = ba_gpu_index;
   }
+  if (opts.cunls) {
+    opts.cunls->gpu_index = ba_gpu_index;
+  }
   return opts;
 }
 

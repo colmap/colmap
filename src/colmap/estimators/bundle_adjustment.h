@@ -276,6 +276,12 @@ class BundleAdjuster {
 
   virtual std::shared_ptr<BundleAdjustmentSummary> Solve() = 0;
 
+  // Returns the Sim3d mapping from the metric prior frame into the solver's
+  // internal frame when position priors are active, or std::nullopt otherwise.
+  virtual std::optional<Sim3d> NormalizedFromMetric() const {
+    return std::nullopt;
+  }
+
   const BundleAdjustmentOptions& Options() const;
   const BundleAdjustmentConfig& Config() const;
 
@@ -283,6 +289,10 @@ class BundleAdjuster {
   BundleAdjustmentOptions options_;
   BundleAdjustmentConfig config_;
 };
+
+// Returns whether the given bundle adjustment backend was compiled into this
+// build of COLMAP.
+bool IsBundleAdjustmentBackendAvailable(BundleAdjustmentBackend backend);
 
 // Converts WGS84 pose priors to ENU, filters them to configured camera images,
 // fills/overwrites position covariances, checks that at least 3 priors and a
