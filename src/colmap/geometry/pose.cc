@@ -24,20 +24,23 @@ Eigen::VectorXd AverageUnitVectors(const Eigen::MatrixXd& vectors,
   THROW_CHECK(weights.size() == 0 || weights.size() == vectors.cols())
       << "Weights size must match vectors size";
 
-  if (vectors.cols() == 1) {
-    return vectors.col(0).normalized();
-  }
-
   // Determine weights: use provided weights or uniform weights.
   const Eigen::VectorXd w =
       weights.size() > 0 ? weights : Eigen::VectorXd::Ones(vectors.cols());
-  THROW_CHECK((w.array() > 0).all()) << "Weights must be positive";
+  THROW_CHECK((w.array() >= 0).all()) << "Weights must be non-negative";
+  const double weight_sum = w.sum();
+  THROW_CHECK_GT(weight_sum, 0) << "At least one weight must be positive";
+  THROW_CHECK(std::isfinite(weight_sum)) << "Weight sum must be finite";
+
+  if (vectors.cols() == 1) {
+    return vectors.col(0).normalized();
+  }
 
   // Normalize all columns and build weighted outer product sum matrix:
   // A = N * diag(w) * N^T / sum(w)
   const Eigen::MatrixXd normalized = vectors.colwise().normalized();
   const Eigen::MatrixXd A =
-      normalized * w.asDiagonal() * normalized.transpose() / w.sum();
+      normalized * w.asDiagonal() * normalized.transpose() / weight_sum;
 
   // The first singular vector corresponds to the principal direction.
   Eigen::JacobiSVD<Eigen::MatrixXd> svd(A, Eigen::ComputeFullU);
@@ -48,7 +51,7 @@ Eigen::VectorXd AverageUnitVectors(const Eigen::MatrixXd& vectors,
   const Eigen::VectorXd dots = vectors.transpose() * average;
   const Eigen::ArrayXd negative_mask = (dots.array() < 0).cast<double>();
   const double negative_weight = (negative_mask * w.array()).sum();
-  if (negative_weight > w.sum() - negative_weight) {
+  if (negative_weight > weight_sum - negative_weight) {
     average = -average;
   }
 
