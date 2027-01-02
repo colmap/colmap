@@ -24,8 +24,8 @@ template <typename CameraModel, typename T>
 inline void WrapEquirectangularHorizontalSeam(const T* camera_params,
                                               T* residuals) {
   if constexpr (CameraModel::model_id == CameraModelId::kEquirectangular) {
-    const T width = camera_params[0];
-    residuals[0] -= width * ceres::floor(residuals[0] / width + T(0.5));
+    residuals[0] = camera_kernels::WrapEquirectangularHorizontalSeam(
+        camera_params[0], residuals[0]);
   }
 }
 

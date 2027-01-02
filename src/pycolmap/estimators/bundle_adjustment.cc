@@ -4,6 +4,7 @@
 
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
+#include "colmap/estimators/bundle_adjustment_cunls.h"
 
 #include "pycolmap/helpers.h"
 #include "pycolmap/pybind11_extension.h"
@@ -109,7 +110,8 @@ void BindBundleAdjuster(py::module& m) {
   auto PyBundleAdjustmentBackend =
       py::enum_<BundleAdjustmentBackend>(m, "BundleAdjustmentBackend")
           .value("CERES", BundleAdjustmentBackend::CERES)
-          .value("CASPAR", BundleAdjustmentBackend::CASPAR);
+          .value("CASPAR", BundleAdjustmentBackend::CASPAR)
+          .value("CUNLS", BundleAdjustmentBackend::CUNLS);
   AddStringToEnumConstructor(PyBundleAdjustmentBackend);
 
   auto PyCameraParamBoundsMode =
@@ -318,6 +320,39 @@ void BindBundleAdjuster(py::module& m) {
                          "Which GPU to use for solving the problem.");
   MakeDataclass(PyCasparBundleAdjustmentOptions);
 
+  // cuNLS-specific bundle adjustment options
+  using CuNLSBAOpts = CuNLSBundleAdjustmentOptions;
+  auto PyCuNLSBundleAdjustmentOptions =
+      py::classh<CuNLSBAOpts>(m, "CuNLSBundleAdjustmentOptions")
+          .def(py::init<>())
+          .def_readwrite("loss_function_type",
+                         &CuNLSBAOpts::loss_function_type,
+                         "Loss function types: Trivial (non-robust) and "
+                         "robust loss functions.")
+          .def_readwrite("loss_function_scale",
+                         &CuNLSBAOpts::loss_function_scale,
+                         "Scaling factor determines residual at which "
+                         "robustification takes place.")
+          .def_readwrite("loss_function_weight",
+                         &CuNLSBAOpts::loss_function_weight,
+                         "Multiplier applied to the loss function output.")
+          .def_readwrite("prior_position_loss_function_type",
+                         &CuNLSBAOpts::prior_position_loss_function_type,
+                         "Loss function applied to camera position priors.")
+          .def_readwrite("prior_position_loss_scale",
+                         &CuNLSBAOpts::prior_position_loss_scale,
+                         "Scaling factor for the camera position prior loss "
+                         "function.")
+          .def_readwrite(
+              "gpu_index",
+              &CuNLSBAOpts::gpu_index,
+              "Which GPU to use for solving the problem (-1 = auto).")
+          .def_readwrite("max_num_iterations",
+                         &CuNLSBAOpts::max_num_iterations,
+                         "Maximum number of cuNLS solver iterations.")
+          .def("check", &CuNLSBAOpts::Check);
+  MakeDataclass(PyCuNLSBundleAdjustmentOptions);
+
   // Solver-agnostic pose-prior options for bundle adjustment
   using BAPosePriorOpts = BundleAdjustmentPosePriorOptions;
   auto PyBundleAdjustmentPosePriorOptions =
@@ -436,6 +471,9 @@ void BindBundleAdjuster(py::module& m) {
           .def_readwrite("caspar",
                          &BAOpts::caspar,
                          "Caspar-specific bundle adjustment options.")
+          .def_readwrite("cunls",
+                         &BAOpts::cunls,
+                         "cuNLS-specific bundle adjustment options.")
           .def("check", &BAOpts::Check);
   MakeDataclass(PyBundleAdjustmentOptions);
 

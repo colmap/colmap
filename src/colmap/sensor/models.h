@@ -12,7 +12,11 @@
 //                     Per-family model structs and their implementations.
 //   runtime.h         Runtime dispatch over CameraModelId (the CameraModel*
 //                     free functions). Aggregates the family headers above.
-//   jacobian.h        Analytic ImgFromCamWithJac kernels for all models.
+//   projection_kernels.h
+//                     Dependency-free scalar projection + analytic Jacobian
+//                     kernels shared between CPU and CUDA/HIP code.
+//   jacobian.h        Thin floating-point wrappers binding projection_kernels.h
+//                     onto each camera model struct.
 //
 // Include this umbrella to get everything, or include individual
 // `sensor/models/*.h` headers (each is self-contained) to reduce compile time.
@@ -29,7 +33,8 @@
 //  3. Add camera model to `CAMERA_MODEL_CASES` macro in `sensor/models/base.h`.
 //  4. Add new template specialization of test case for camera model to
 //     `models_test.cc`.
-//  5. Implement the analytic `ImgFromCamWithJac` for the camera model in
+//  5. Implement the analytic projection + Jacobian kernel for the camera model
+//     in `sensor/models/projection_kernels.h` and register its wrapper in
 //     `sensor/models/jacobian.h` (required by the runtime dispatch).
 //
 // A camera model can have three different types of camera parameters: focal

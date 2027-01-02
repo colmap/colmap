@@ -226,23 +226,6 @@ std::vector<bool> BuildCameraConstMask(const BundleAdjustmentOptions& options,
   return is_const;
 }
 
-// Clamps refined camera parameters into validated bounds, freezing any
-// parameter whose feasible interval is a singleton (lower == upper).
-void ClampAndFreezeCameraParamBounds(const CameraParamBounds& bounds,
-                                     Camera& camera,
-                                     std::vector<bool>& is_const) {
-  for (size_t idx = 0; idx < camera.params.size(); ++idx) {
-    if (is_const[idx]) {
-      continue;
-    }
-    camera.params[idx] =
-        std::clamp(camera.params[idx], bounds.lower[idx], bounds.upper[idx]);
-    if (bounds.lower[idx] == bounds.upper[idx]) {
-      is_const[idx] = true;
-    }
-  }
-}
-
 // Adds a Gaussian (L2) prior residual block on the variable extra parameters of
 // a perspective camera, returning the residual block ID (or nullptr if none was
 // added).
@@ -351,7 +334,10 @@ void ParameterizeCameras(
       bounds = camera.ParamsBounds(options.camera_bounds.min_focal_length_ratio,
                                    options.camera_bounds.max_focal_length_ratio,
                                    options.camera_bounds.max_extra_param);
-      ClampAndFreezeCameraParamBounds(*bounds, camera, is_const);
+      ClampAndFreezeCameraParamBounds(
+          *bounds,
+          span<double>(camera.params.data(), camera.params.size()),
+          is_const);
     }
 
     std::vector<int> const_camera_params;
@@ -609,63 +595,6 @@ Point3D* FindPoint3DInProblem(const Point2D& point2D,
   return &point3D;
 }
 
-bool HasVariableRigFromWorldPose(const BundleAdjustmentOptions& options,
-                                 const BundleAdjustmentConfig& config,
-                                 const Reconstruction& reconstruction) {
-  return options.refine_rig_from_world &&
-         !options.constant_rig_from_world_rotation &&
-         std::any_of(config.Images().begin(),
-                     config.Images().end(),
-                     [&](const image_t image_id) {
-                       return !config.HasConstantRigFromWorldPose(
-                           reconstruction.Image(image_id).FrameId());
-                     });
-}
-
-std::vector<PosePrior> FilterPosePriorsInConfig(
-    std::vector<PosePrior> pose_priors, const BundleAdjustmentConfig& config) {
-  pose_priors.erase(
-      std::remove_if(pose_priors.begin(),
-                     pose_priors.end(),
-                     [&](const PosePrior& pose_prior) {
-                       return !pose_prior.HasPosition() ||
-                              pose_prior.corr_data_id.sensor_id.type !=
-                                  SensorType::CAMERA ||
-                              !config.HasImage(pose_prior.corr_data_id.id);
-                     }),
-      pose_priors.end());
-  return pose_priors;
-}
-
-bool AlignReconstruction(const RANSACOptions& ransac_options,
-                         const std::vector<PosePrior>& pose_priors,
-                         Reconstruction& reconstruction) {
-  Sim3d metric_from_orig;
-  if (!AlignReconstructionToPosePriors(
-          reconstruction, pose_priors, ransac_options, &metric_from_orig)) {
-    LOG(WARNING) << "Alignment w.r.t. prior positions failed";
-    return false;
-  }
-  reconstruction.Transform(metric_from_orig);
-  reconstruction.SetHasMetricScale(true);
-
-  // Compute alignment error w.r.t. prior positions.
-  if (VLOG_IS_ON(2)) {
-    std::vector<double> verr2_wrt_prior;
-    verr2_wrt_prior.reserve(pose_priors.size());
-    for (const auto& pose_prior : pose_priors) {
-      const auto& image = reconstruction.Image(pose_prior.corr_data_id.id);
-      verr2_wrt_prior.push_back(
-          (image.ProjectionCenter() - pose_prior.position).squaredNorm());
-    }
-    VLOG(2) << "Alignment error w.r.t. prior positions:\n"
-            << "  - rmse:   " << std::sqrt(Mean(verr2_wrt_prior)) << '\n'
-            << "  - median: " << std::sqrt(Median(verr2_wrt_prior)) << '\n';
-  }
-
-  return true;
-}
-
 template <typename CostFunctor>
 ceres::CostFunction* CreatePositionPriorCostFunction(
     const PosePrior& pose_prior, const Sim3d& normalized_from_metric) {
@@ -719,7 +648,8 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     }
 
     const std::vector<PosePrior> active_pose_priors =
-        AlignToPosePositionPriors(priors.pose_priors);
+        AlignReconstructionToPosePositionPriors(
+            options_, config_, reconstruction_, priors.pose_priors);
     if (!active_pose_priors.empty()) {
       // Center the reconstruction while constructing residuals to avoid
       // numerical instability at large metric coordinate offsets (e.g. UTM);
@@ -987,44 +917,6 @@ class DefaultBundleAdjuster : public CeresBundleAdjuster {
     }
 
     THROW_CHECK_EQ(num_config_observations_added, num_config_track_elements);
-  }
-
-  // Aligns the reconstruction to the position priors and returns the priors to
-  // add to the problem, or none if the priors are disabled or not usable.
-  std::vector<PosePrior> AlignToPosePositionPriors(
-      std::vector<PosePrior> pose_priors) {
-    if (!options_.pose_prior.use_position) {
-      return {};
-    }
-
-    // Convert WGS84 priors to ENU before filtering so that the ENU origin does
-    // not depend on which subset of images is optimized.
-    ConvertPosePriorsToENU(pose_priors);
-    pose_priors = FilterPosePriorsInConfig(std::move(pose_priors), config_);
-    SetPosePriorPositionCovariances(
-        options_.pose_prior.position_stddev,
-        options_.pose_prior.overwrite_position_covariance,
-        pose_priors);
-    if (pose_priors.size() < 3) {
-      return {};
-    }
-
-    if (!HasVariableRigFromWorldPose(options_, config_, reconstruction_)) {
-      LOG_IF(WARNING,
-             options_.refine_rig_from_world &&
-                 options_.constant_rig_from_world_rotation)
-          << "Position priors require variable rig_from_world rotations; "
-             "ignoring position priors.";
-      return {};
-    }
-
-    if (!AlignReconstruction(options_.pose_prior.position_alignment_ransac,
-                             pose_priors,
-                             reconstruction_)) {
-      return {};
-    }
-
-    return pose_priors;
   }
 
   void AddPosePositionPriorsToProblem(

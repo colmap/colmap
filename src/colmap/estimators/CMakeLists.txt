@@ -10,7 +10,9 @@ set(ESTIMATORS_SRCS
     bundle_adjustment.h bundle_adjustment.cc
     bundle_adjustment_caspar.h bundle_adjustment_caspar.cc
     bundle_adjustment_ceres.h bundle_adjustment_ceres.cc
+    bundle_adjustment_cunls.h bundle_adjustment_cunls.cc
     ceres_loss_function.h ceres_loss_function.cc
+    loss_function_kernels.h
     coordinate_frame.h coordinate_frame.cc
     covariance.h covariance.cc
     fundamental_matrix_degensac.h fundamental_matrix_degensac.cc
@@ -50,6 +52,27 @@ if(CASPAR_ENABLED)
     target_link_libraries(colmap_estimators PUBLIC caspar_lib_core)
 endif()
 
+if(CUNLS_ENABLED)
+    target_sources(colmap_estimators PRIVATE
+        bundle_adjustment_cunls_solver.h bundle_adjustment_cunls_solver.cu)
+    set_source_files_properties(
+        bundle_adjustment_cunls_solver.cu
+        PROPERTIES COMPILE_OPTIONS
+            "$<$<COMPILE_LANGUAGE:CUDA>:--ftz=false;--prec-div=true;--prec-sqrt=true>"
+    )
+    if(FETCH_CUNLS)
+        target_link_libraries(colmap_estimators PRIVATE
+            $<BUILD_INTERFACE:cunls::cunls>
+            $<INSTALL_INTERFACE:cunls::cunls>)
+    else()
+        target_link_libraries(colmap_estimators PRIVATE cunls::cunls)
+    endif()
+    if(IS_MSVC)
+        target_compile_options(colmap_estimators PRIVATE
+            $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8,/Zc:preprocessor>)
+    endif()
+endif()
+
 if(CUDA_ENABLED)
     target_link_libraries(colmap_estimators PUBLIC colmap_util_cuda)
 endif()
@@ -73,6 +96,13 @@ if(CASPAR_ENABLED)
     COLMAP_ADD_TEST(
         NAME bundle_adjustment_caspar_test
         SRCS bundle_adjustment_caspar_test.cc
+        LINK_LIBS colmap_estimators
+    )
+endif()
+if(CUNLS_ENABLED)
+    COLMAP_ADD_TEST(
+        NAME bundle_adjustment_cunls_test
+        SRCS bundle_adjustment_cunls_test.cc
         LINK_LIBS colmap_estimators
     )
 endif()

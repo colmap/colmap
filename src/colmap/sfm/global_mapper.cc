@@ -61,6 +61,11 @@ BundleAdjustmentOptions RefinementBundleAdjustmentOptions(
     custom_ba_options.ceres->solver_options.max_num_iterations = 50;
     custom_ba_options.ceres->solver_options.max_linear_solver_iterations = 100;
   }
+  if (custom_ba_options.cunls) {
+    custom_ba_options.cunls->loss_function_type =
+        CeresLossFunctionType::TRIVIAL;
+    custom_ba_options.cunls->max_num_iterations = 50;
+  }
   return custom_ba_options;
 }
 
@@ -96,6 +101,9 @@ BundleAdjustmentOptions GlobalMapperOptions::BundleAdjustment() const {
   }
   if (opts.caspar) {
     opts.caspar->gpu_index = ba_gpu_index;
+  }
+  if (opts.cunls) {
+    opts.cunls->gpu_index = ba_gpu_index;
   }
   return opts;
 }

@@ -10,6 +10,7 @@
 #include "colmap/controllers/option_manager.h"
 #include "colmap/controllers/single_view_calibration.h"
 #include "colmap/controllers/undistorters.h"
+#include "colmap/estimators/bundle_adjustment_cunls.h"
 #include "colmap/estimators/view_graph_calibration.h"
 #include "colmap/feature/aliked.h"
 #include "colmap/feature/flexglue.h"
@@ -179,8 +180,14 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.feature_extraction->use_gpu = options_.use_gpu;
   option_manager_.feature_matching->use_gpu = options_.use_gpu;
   option_manager_.mapper->ba_use_gpu = options_.use_gpu;
+  THROW_CHECK(IsBundleAdjustmentBackendAvailable(options_.ba_backend))
+      << "Bundle adjustment backend "
+      << BundleAdjustmentBackendToString(options_.ba_backend)
+      << " is not enabled in this build of COLMAP.";
   option_manager_.mapper->ba_local_backend = options_.ba_backend;
   option_manager_.mapper->ba_global_backend = options_.ba_backend;
+  option_manager_.global_mapper->mapper.bundle_adjustment.backend =
+      options_.ba_backend;
   if (option_manager_.bundle_adjustment->ceres) {
     option_manager_.bundle_adjustment->ceres->use_gpu = options_.use_gpu;
   }
@@ -191,8 +198,12 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.patch_match_stereo->gpu_index = options_.gpu_index;
 #endif
   option_manager_.mapper->ba_gpu_index = options_.gpu_index;
+  option_manager_.global_mapper->mapper.ba_gpu_index = options_.gpu_index;
   if (option_manager_.bundle_adjustment->ceres) {
     option_manager_.bundle_adjustment->ceres->gpu_index = options_.gpu_index;
+  }
+  if (option_manager_.bundle_adjustment->cunls) {
+    option_manager_.bundle_adjustment->cunls->gpu_index = options_.gpu_index;
   }
 }
 

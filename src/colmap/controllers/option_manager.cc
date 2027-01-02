@@ -14,6 +14,7 @@
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #endif
 #include "colmap/estimators/bundle_adjustment_ceres.h"
+#include "colmap/estimators/bundle_adjustment_cunls.h"
 #include "colmap/estimators/global_positioning.h"
 #include "colmap/estimators/gravity_refinement.h"
 #include "colmap/estimators/rotation_averaging_ceres.h"
@@ -48,6 +49,14 @@ namespace {
 template <typename T>
 std::string EnumHelpText(const std::vector<T>& values) {
   return "{" + VectorToCSV(values) + "}";
+}
+
+BundleAdjustmentBackend AvailableBackendFromString(std::string_view value) {
+  const auto backend = BundleAdjustmentBackendFromString(value);
+  THROW_CHECK(IsBundleAdjustmentBackendAvailable(backend))
+      << "Bundle adjustment backend " << value
+      << " is not enabled in this build of COLMAP.";
+  return backend;
 }
 
 // The user-facing camera model names (e.g. "SIMPLE_PINHOLE") differ from the
@@ -694,8 +703,32 @@ void OptionManager::AddBundleAdjustmentOptions() {
   AddDefaultEnumOption("BundleAdjustment.backend",
                        &bundle_adjustment->backend,
                        BundleAdjustmentBackendToString,
-                       BundleAdjustmentBackendFromString,
-                       EnumHelpText(BundleAdjustmentBackendStrings()));
+                       AvailableBackendFromString,
+                       EnumHelpText(BundleAdjustmentBackendStrings(
+                           IsBundleAdjustmentBackendAvailable)));
+#ifdef COLMAP_CUNLS_ENABLED
+  AddDefaultEnumOption("BundleAdjustmentCuNLS.loss_function_type",
+                       &bundle_adjustment->cunls->loss_function_type,
+                       CeresLossFunctionTypeToString,
+                       CeresLossFunctionTypeFromString,
+                       EnumHelpText(CeresLossFunctionTypeStrings()));
+  AddDefaultOption("BundleAdjustmentCuNLS.loss_function_scale",
+                   &bundle_adjustment->cunls->loss_function_scale);
+  AddDefaultOption("BundleAdjustmentCuNLS.loss_function_weight",
+                   &bundle_adjustment->cunls->loss_function_weight);
+  AddDefaultEnumOption(
+      "BundleAdjustmentCuNLS.prior_position_loss_function_type",
+      &bundle_adjustment->cunls->prior_position_loss_function_type,
+      CeresLossFunctionTypeToString,
+      CeresLossFunctionTypeFromString,
+      EnumHelpText(CeresLossFunctionTypeStrings()));
+  AddDefaultOption("BundleAdjustmentCuNLS.prior_position_loss_scale",
+                   &bundle_adjustment->cunls->prior_position_loss_scale);
+  AddDefaultOption("BundleAdjustmentCuNLS.gpu_index",
+                   &bundle_adjustment->cunls->gpu_index);
+  AddDefaultOption("BundleAdjustmentCuNLS.max_num_iterations",
+                   &bundle_adjustment->cunls->max_num_iterations);
+#endif  // COLMAP_CUNLS_ENABLED
 
   // Ceres-specific options
   AddDefaultEnumOption(
@@ -857,13 +890,15 @@ void OptionManager::AddMapperOptions() {
   AddDefaultEnumOption("Mapper.ba_local_backend",
                        &mapper->ba_local_backend,
                        BundleAdjustmentBackendToString,
-                       BundleAdjustmentBackendFromString,
-                       EnumHelpText(BundleAdjustmentBackendStrings()));
+                       AvailableBackendFromString,
+                       EnumHelpText(BundleAdjustmentBackendStrings(
+                           IsBundleAdjustmentBackendAvailable)));
   AddDefaultEnumOption("Mapper.ba_global_backend",
                        &mapper->ba_global_backend,
                        BundleAdjustmentBackendToString,
-                       BundleAdjustmentBackendFromString,
-                       EnumHelpText(BundleAdjustmentBackendStrings()));
+                       AvailableBackendFromString,
+                       EnumHelpText(BundleAdjustmentBackendStrings(
+                           IsBundleAdjustmentBackendAvailable)));
   AddDefaultOption("Mapper.ba_min_num_residuals_for_cpu_multi_threading",
                    &mapper->ba_min_num_residuals_for_cpu_multi_threading);
   AddDefaultOption("Mapper.snapshot_path", &mapper->snapshot_path);
@@ -1051,8 +1086,9 @@ void OptionManager::AddGlobalMapperOptions() {
   AddDefaultEnumOption("GlobalMapper.ba_backend",
                        &global_mapper->mapper.bundle_adjustment.backend,
                        BundleAdjustmentBackendToString,
-                       BundleAdjustmentBackendFromString,
-                       EnumHelpText(BundleAdjustmentBackendStrings()));
+                       AvailableBackendFromString,
+                       EnumHelpText(BundleAdjustmentBackendStrings(
+                           IsBundleAdjustmentBackendAvailable)));
   AddDefaultOption("GlobalMapper.ba_gpu_index",
                    &global_mapper->mapper.ba_gpu_index);
   // Bundle adjustment options (Ceres-specific).

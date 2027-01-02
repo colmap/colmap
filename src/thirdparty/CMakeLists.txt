@@ -255,4 +255,46 @@ if(CASPAR_ENABLED AND CUDA_ENABLED)
     message(STATUS "Caspar source dir: ${CASPAR_GEN_DIR}")
 endif()
 
+if(CUNLS_ENABLED AND FETCH_CUNLS)
+    include(FetchContent)
+    set(_cunls_fetch_args "")
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.28")
+        set(_cunls_fetch_args "SYSTEM")
+    endif()
+    FetchContent_Declare(cunls
+        URL https://github.com/nvidia-isaac/cuNLS/archive/43bb3322832896be9223388e3232f91c69658ec0.tar.gz
+        URL_HASH SHA256=871a36c6d64785ec1bc513a74017db5b8aeab7b3f3ae99327d8db1ab396ea97c
+        PATCH_COMMAND ${CMAKE_COMMAND}
+            -DCUNLS_SOURCE_DIR=.
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/patch_cunls.cmake"
+        ${_cunls_fetch_args}
+    )
+    message(STATUS "Configuring cuNLS...")
+    set(_cunls_prev_build_shared "${BUILD_SHARED_LIBS}")
+    set(_cunls_prev_build_testing "${BUILD_TESTING}")
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+    set(CUNLS_ENABLE_CUDSS OFF CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(cunls)
+    set(BUILD_SHARED_LIBS "${_cunls_prev_build_shared}" CACHE BOOL "" FORCE)
+    set(BUILD_TESTING "${_cunls_prev_build_testing}" CACHE BOOL "" FORCE)
+    # Silence warnings from fetched cuNLS CUDA/C++ targets under COLMAP's WERROR.
+    foreach(_cunls_obj
+        cunls_common cunls_factor cunls_linear_solver cunls_math
+        cunls_minimizer cunls_state cunls_robustifier)
+        if(TARGET ${_cunls_obj})
+            if(IS_MSVC)
+                target_compile_options(${_cunls_obj} PRIVATE
+                    $<$<COMPILE_LANGUAGE:CXX>:/W0>
+                    $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/W0>)
+            else()
+                target_compile_options(${_cunls_obj} PRIVATE
+                    $<$<COMPILE_LANGUAGE:CXX>:-w>
+                    $<$<COMPILE_LANGUAGE:CUDA>:-w>)
+            endif()
+        endif()
+    endforeach()
+    message(STATUS "Configuring cuNLS... done")
+endif()
+
 set(CLANG_TIDY_EXE ${CLANG_TIDY_EXE_TEMP})

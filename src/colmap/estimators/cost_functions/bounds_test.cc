@@ -264,5 +264,50 @@ TEST(CameraParamBoundsBufferCostFunction,
   }
 }
 
+TEST(ClampAndFreezeCameraParamBounds, ClampsFreezesAndValidates) {
+  CameraParamBounds bounds;
+  bounds.lower = {10.0, -1.0, 0.5};
+  bounds.upper = {100.0, 1.0, 0.5};
+  std::vector<double> params = {5.0, 2.5, 0.9};
+  std::vector<bool> is_const = {false, true, false};
+
+  ClampAndFreezeCameraParamBounds(
+      bounds, span<double>(params.data(), params.size()), is_const);
+  EXPECT_DOUBLE_EQ(params[0], 10.0);
+  EXPECT_DOUBLE_EQ(params[1], 2.5);  // Constant param untouched.
+  EXPECT_DOUBLE_EQ(params[2], 0.5);
+  EXPECT_FALSE(is_const[0]);
+  EXPECT_TRUE(is_const[1]);
+  EXPECT_TRUE(is_const[2]);  // Singleton lower == upper freezes parameter.
+
+  // Inverted bounds, NaN bounds, NaN param, and wrong span size throw.
+  CameraParamBounds inverted = bounds;
+  inverted.lower[0] = 200.0;
+  std::vector<bool> free_mask = {false, false, false};
+  EXPECT_THROW(
+      ClampAndFreezeCameraParamBounds(
+          inverted, span<double>(params.data(), params.size()), free_mask),
+      std::invalid_argument);
+
+  CameraParamBounds nan_bounds = bounds;
+  nan_bounds.lower[0] = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_THROW(
+      ClampAndFreezeCameraParamBounds(
+          nan_bounds, span<double>(params.data(), params.size()), free_mask),
+      std::invalid_argument);
+
+  std::vector<double> nan_params = {
+      std::numeric_limits<double>::quiet_NaN(), 0.0, 0.5};
+  EXPECT_THROW(ClampAndFreezeCameraParamBounds(
+                   bounds,
+                   span<double>(nan_params.data(), nan_params.size()),
+                   free_mask),
+               std::invalid_argument);
+
+  EXPECT_THROW(ClampAndFreezeCameraParamBounds(
+                   bounds, span<double>(params.data(), 2), free_mask),
+               std::invalid_argument);
+}
+
 }  // namespace
 }  // namespace colmap

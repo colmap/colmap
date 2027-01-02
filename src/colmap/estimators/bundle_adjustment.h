@@ -28,7 +28,8 @@ MAKE_ENUM_CLASS_OVERLOAD_STREAM(BundleAdjustmentTerminationType,
                                 USER_FAILURE);
 
 // Backend for bundle adjustment solver.
-MAKE_ENUM_CLASS_OVERLOAD_STREAM(BundleAdjustmentBackend, 0, CERES, CASPAR);
+MAKE_ENUM_CLASS_OVERLOAD_STREAM(
+    BundleAdjustmentBackend, 0, CERES, CASPAR, CUNLS);
 MAKE_ENUM_CLASS_OVERLOAD_STREAM(CameraParamBoundsMode, 0, OFF, ON, AUTO);
 
 // Returns whether camera parameter bounds should be applied for the given
@@ -129,6 +130,7 @@ class BundleAdjustmentConfig {
 };
 
 struct CasparBundleAdjustmentOptions;
+struct CuNLSBundleAdjustmentOptions;
 
 struct BundleAdjustmentBackendOptions {
   // Ceres-specific options (only used when backend == CERES).
@@ -137,6 +139,10 @@ struct BundleAdjustmentBackendOptions {
   // Caspar-specific options (only used when backend == CASPAR).
   // Type defined in bundle_adjustment_caspar.h.
   std::shared_ptr<CasparBundleAdjustmentOptions> caspar;
+
+  // cuNLS-specific options (only used when backend == CUNLS).
+  // Type defined in bundle_adjustment_cunls.h.
+  std::shared_ptr<CuNLSBundleAdjustmentOptions> cunls;
 
   BundleAdjustmentBackendOptions();
   BundleAdjustmentBackendOptions(const BundleAdjustmentBackendOptions& other);
@@ -270,6 +276,12 @@ class BundleAdjuster {
 
   virtual std::shared_ptr<BundleAdjustmentSummary> Solve() = 0;
 
+  // Returns the Sim3d mapping from the metric prior frame into the solver's
+  // internal frame when position priors are active, or std::nullopt otherwise.
+  virtual std::optional<Sim3d> NormalizedFromMetric() const {
+    return std::nullopt;
+  }
+
   const BundleAdjustmentOptions& Options() const;
   const BundleAdjustmentConfig& Config() const;
 
@@ -277,6 +289,21 @@ class BundleAdjuster {
   BundleAdjustmentOptions options_;
   BundleAdjustmentConfig config_;
 };
+
+// Returns whether the given bundle adjustment backend was compiled into this
+// build of COLMAP.
+bool IsBundleAdjustmentBackendAvailable(BundleAdjustmentBackend backend);
+
+// Converts WGS84 pose priors to ENU, filters them to configured camera images,
+// fills/overwrites position covariances, checks that at least 3 priors and a
+// variable rig_from_world pose exist, and Sim3d-aligns `reconstruction` into
+// the metric prior frame (setting HasMetricScale(true)). Returns the active
+// priors, or empty if disabled or alignment cannot proceed.
+std::vector<PosePrior> AlignReconstructionToPosePositionPriors(
+    const BundleAdjustmentOptions& options,
+    const BundleAdjustmentConfig& config,
+    Reconstruction& reconstruction,
+    std::vector<PosePrior> pose_priors);
 
 // Factory function to create bundle adjusters. When
 // `options.pose_prior.use_position` is enabled with at least 3 valid camera

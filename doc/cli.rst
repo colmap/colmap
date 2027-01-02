@@ -132,9 +132,9 @@ Point triangulation, image registration, and bundle adjustment write their
 usable partial results before exiting. Stereo fusion writes non-empty partial
 results to a sibling path containing ``.partial`` so that an existing completed
 result is not overwritten. Interrupted image undistortion can be restarted by
-rerunning the same command. Ceres optimizations stop between iterations. The
-Caspar bundle-adjustment backend can only stop after its current solver
-invocation. The global mapper does not support graceful shutdown because its
+rerunning the same command. Ceres optimizations stop between iterations. Caspar
+and cuNLS can only stop after the current solver invocation. The global
+mapper does not support graceful shutdown because its
 intermediate reconstructions cannot currently be resumed.
 
 The equivalent pycolmap functions automatically handle ``SIGINT`` (Ctrl-C) by
@@ -463,9 +463,25 @@ available as ``colmap [command]``:
   pose), the output model is aligned into the prior frame, so run
   ``model_aligner`` afterwards if another target coordinate frame is needed;
   otherwise, a warning is logged and the priors are ignored.
-  The solver backend is selected via ``--BundleAdjustment.backend`` (``CERES``
-  or ``CASPAR``). Caspar [caspar]_ is an experimental GPU-accelerated backend;
-  see :doc:`faq` for details and limitations.
+  Select the solver via ``--BundleAdjustment.backend``. Ceres is the default.
+  See :doc:`faq` for details on the experimental Caspar [caspar]_ backend.
+
+  The optional `cuNLS <https://github.com/nvidia-isaac/cuNLS>`_ backend
+  requires CUDA 12.6 or newer. Install cuNLS and configure COLMAP with
+  ``-DCUNLS_ENABLED=ON`` and, if needed, ``-Dcunls_DIR=<config-directory>``
+  pointing to the installed cuNLS CMake package. To refine an existing model,
+  create a separate output directory and run::
+
+      colmap bundle_adjuster --input_path sparse/0 --output_path refined \
+          --BundleAdjustment.backend CUNLS \
+          --BundleAdjustmentCuNLS.gpu_index -1 \
+          --BundleAdjustmentCuNLS.max_num_iterations 50
+
+  cuNLS supports standalone and mapper (local and global) bundle adjustment of
+  models with all COLMAP camera models, variable and constant
+  ``sensor_from_rig`` extrinsics, camera parameter bounds, camera position
+  priors, and all COLMAP robust loss functions (``TRIVIAL``, ``SOFT_L1``,
+  ``CAUCHY``, ``HUBER``, ``GEMAN_MCCLURE``).
 
 - ``database_cleaner``: Clean specific or all database tables.
 

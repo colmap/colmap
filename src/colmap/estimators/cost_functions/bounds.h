@@ -4,6 +4,7 @@
 
 #include "colmap/sensor/models.h"
 #include "colmap/util/logging.h"
+#include "colmap/util/types.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,34 @@
 #include <ceres/ceres.h>
 
 namespace colmap {
+
+// Clamps refined camera parameters into validated bounds, freezing any
+// parameter whose feasible interval is a singleton (lower == upper).
+inline void ClampAndFreezeCameraParamBounds(const CameraParamBounds& bounds,
+                                            span<double> params,
+                                            std::vector<bool>& is_const) {
+  const size_t num_params = bounds.lower.size();
+  THROW_CHECK_EQ(bounds.upper.size(), num_params);
+  THROW_CHECK_EQ(params.size(), num_params);
+  THROW_CHECK_EQ(is_const.size(), num_params);
+  for (size_t idx = 0; idx < num_params; ++idx) {
+    if (is_const[idx]) {
+      continue;
+    }
+    const double lo = bounds.lower[idx];
+    const double hi = bounds.upper[idx];
+    THROW_CHECK(!std::isnan(lo) && !std::isnan(hi))
+        << "Camera parameter bounds must not be NaN at index " << idx;
+    THROW_CHECK_LE(lo, hi) << "Inverted camera parameter bounds at index "
+                           << idx << ": " << lo << " > " << hi;
+    THROW_CHECK(!std::isnan(params[idx]))
+        << "Camera parameter must not be NaN at index " << idx;
+    params[idx] = std::clamp(params[idx], lo, hi);
+    if (lo == hi) {
+      is_const[idx] = true;
+    }
+  }
+}
 
 // One-sided linear buffer residual on the outer margins of bounded camera
 // parameters (typically b = kBufferFrac * (u - l) with weight kWeight, capped

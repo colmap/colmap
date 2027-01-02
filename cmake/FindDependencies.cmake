@@ -367,7 +367,7 @@ if(CUDA_ENABLED AND CUDA_FOUND)
     # values native/all/all-major cannot be resolved statically here, so they only
     # get a warning (nvcc may fall back to an older default arch in build
     # environments without a visible GPU >= 7.0, e.g. containerized builds).
-    if(CASPAR_ENABLED)
+    if(CASPAR_ENABLED AND NOT DEFINED COLMAP_PACKAGE_PREFIX_DIR)
         foreach(_caspar_arch IN LISTS CMAKE_CUDA_ARCHITECTURES)
             string(REGEX MATCH "^([0-9]+)" _caspar_arch_num "${_caspar_arch}")
             if(_caspar_arch_num AND _caspar_arch_num LESS 70)
@@ -442,6 +442,34 @@ if(CUDA_ENABLED AND CUDA_FOUND)
                     "archs: ${CMAKE_CUDA_ARCHITECTURES})")
 else()
     set(CUDA_ENABLED OFF)
+endif()
+
+if(CUNLS_ENABLED)
+    if(NOT CUDA_ENABLED OR CUDAToolkit_VERSION VERSION_LESS 12.6)
+        message(FATAL_ERROR "CUNLS_ENABLED requires CUDA_ENABLED=ON and CUDA 12.6 or newer")
+    endif()
+    if(NOT DEFINED COLMAP_PACKAGE_PREFIX_DIR)
+        foreach(_cunls_arch IN LISTS CMAKE_CUDA_ARCHITECTURES)
+            string(REGEX MATCH "^([0-9]+)" _cunls_arch_num "${_cunls_arch}")
+            if(_cunls_arch_num AND _cunls_arch_num LESS 75)
+                message(FATAL_ERROR
+                    "CUNLS_ENABLED requires CUDA architecture >= 75 (compute "
+                    "capability 7.5), but CMAKE_CUDA_ARCHITECTURES contains "
+                    "'${_cunls_arch}'. Set -DCMAKE_CUDA_ARCHITECTURES to 75+.")
+            endif()
+        endforeach()
+        if(CMAKE_CUDA_ARCHITECTURES MATCHES "native|all|all-major")
+            message(WARNING
+                "CUNLS_ENABLED with CMAKE_CUDA_ARCHITECTURES='${CMAKE_CUDA_ARCHITECTURES}': "
+                "cuNLS requires compute capability >= 7.5, which cannot be "
+                "verified statically for this value. Set -DCMAKE_CUDA_ARCHITECTURES "
+                "explicitly (e.g. 75, 80, 86, 89).")
+        endif()
+    endif()
+    if(NOT FETCH_CUNLS)
+        find_package(cunls CONFIG REQUIRED)
+    endif()
+    list(APPEND COLMAP_COMPILE_DEFINITIONS COLMAP_CUNLS_ENABLED)
 endif()
 
 if(ONNX_ENABLED)

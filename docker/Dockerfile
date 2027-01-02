@@ -8,7 +8,7 @@ ARG NVIDIA_CUDA_VERSION=12.9.2
 #
 FROM nvidia/cuda:${NVIDIA_CUDA_VERSION}-devel-ubuntu${UBUNTU_VERSION} AS builder
 
-ARG CUDA_ARCHITECTURES=all-major
+ARG CUDA_ARCHITECTURES="75-real;80-real;86-real;89-real;90-real;100-real;120"
 ARG CCACHE_MAXSIZE=500M
 ENV QT_XCB_GL_INTEGRATION=xcb_egl
 ENV CCACHE_DIR=/colmap/build/.ccache
@@ -61,6 +61,8 @@ RUN cd /colmap && \
     cd build && \
     cmake .. \
         -GNinja \
+        -DCASPAR_ENABLED=ON \
+        -DCUNLS_ENABLED=ON \
         -DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCHITECTURES} \
         -DCMAKE_INSTALL_PREFIX=/colmap-install \
         -DBLA_VENDOR=Intel10_64lp && \
