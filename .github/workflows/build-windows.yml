@@ -133,7 +133,7 @@ jobs:
           # nvptxcompiler, and thrust (Thrust/CUB headers, on Windows the
           # subpackage is "thrust", not "cccl"). We avoid a full install to
           # skip the large math/Nsight subpackages COLMAP does not use.
-          $subPackages = "nvcc", "crt", "nvvm", "nvptxcompiler", "thrust", "nvtx", "cudart", "curand", "curand_dev", "nvrtc_dev" | ForEach-Object { "${_}_${version}" }
+          $subPackages = "nvcc", "crt", "nvvm", "nvptxcompiler", "thrust", "nvtx", "cudart", "curand", "curand_dev", "cublas", "cublas_dev", "cusolver", "cusolver_dev", "cusparse", "cusparse_dev", "nvrtc_dev" | ForEach-Object { "${_}_${version}" }
           $process = Start-Process -FilePath $installer -ArgumentList (@("-s") + $subPackages) -Wait -PassThru
           if ($process.ExitCode -ne 0) {
             throw "CUDA installer failed with exit code $($process.ExitCode)"
@@ -193,6 +193,7 @@ jobs:
             -DTESTS_ENABLED=${{ matrix.config.testsEnabled }} `
             -DGUI_ENABLED=ON `
             -DCUDA_ENABLED=${{ matrix.config.cudaEnabled }} `
+            -DCUNLS_ENABLED=${{ matrix.config.cudaEnabled }} `
             -DCMAKE_CUDA_ARCHITECTURES=all-major `
             -DCUDAToolkit_ROOT="${{ steps.cuda-toolkit.outputs.CUDA_PATH }}" `
             -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake" `
@@ -208,7 +209,7 @@ jobs:
         run: |
           ./vcpkg/vcpkg.exe integrate install
           cd build
-          $EXCLUDED_TESTS = "(feature/sift_test)|(util/opengl_utils_test)|(mvs/gpu_mat_test)"
+          $EXCLUDED_TESTS = "(feature/sift_test)|(util/opengl_utils_test)|(mvs/gpu_mat_test)|(estimators/bundle_adjustment_cunls_test)"
           ctest -E ${EXCLUDED_TESTS} --output-on-failure
 
       - name: Export package
@@ -248,6 +249,10 @@ jobs:
           if ($${{ matrix.config.cudaEnabled }}) {
               cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/cudart64_*.dll" install/bin
               cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/curand64_*.dll" install/bin
+              cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/cublas64_*.dll" install/bin
+              cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/cublasLt64_*.dll" install/bin
+              cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/cusolver64_*.dll" install/bin
+              cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/cusparse64_*.dll" install/bin
           }
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue install/include,install/lib,install/share
 

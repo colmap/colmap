@@ -264,6 +264,9 @@ if(CUNLS_ENABLED AND FETCH_CUNLS)
     FetchContent_Declare(cunls
         URL https://github.com/nvidia-isaac/cuNLS/archive/43bb3322832896be9223388e3232f91c69658ec0.tar.gz
         URL_HASH SHA256=871a36c6d64785ec1bc513a74017db5b8aeab7b3f3ae99327d8db1ab396ea97c
+        PATCH_COMMAND ${CMAKE_COMMAND}
+            -DCUNLS_SOURCE_DIR=.
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/patch_cunls.cmake"
         ${_cunls_fetch_args}
     )
     message(STATUS "Configuring cuNLS...")
@@ -280,9 +283,15 @@ if(CUNLS_ENABLED AND FETCH_CUNLS)
         cunls_common cunls_factor cunls_linear_solver cunls_math
         cunls_minimizer cunls_state cunls_robustifier)
         if(TARGET ${_cunls_obj})
-            target_compile_options(${_cunls_obj} PRIVATE
-                $<$<COMPILE_LANGUAGE:CXX>:-w>
-                $<$<COMPILE_LANGUAGE:CUDA>:-w>)
+            if(IS_MSVC)
+                target_compile_options(${_cunls_obj} PRIVATE
+                    $<$<COMPILE_LANGUAGE:CXX>:/W0>
+                    $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/W0>)
+            else()
+                target_compile_options(${_cunls_obj} PRIVATE
+                    $<$<COMPILE_LANGUAGE:CXX>:-w>
+                    $<$<COMPILE_LANGUAGE:CUDA>:-w>)
+            endif()
         endif()
     endforeach()
     message(STATUS "Configuring cuNLS... done")
