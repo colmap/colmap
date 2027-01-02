@@ -373,7 +373,7 @@ TEST(Ply, RoundTripTextPlyMesh) {
   const auto test_file = test_dir / "mesh.ply";
 
   PlyMesh original_mesh;
-  original_mesh.vertices.emplace_back(0.0f, 0.0f, 0.0f);
+  original_mesh.vertices.emplace_back(0.0f, 0.0f, 0.0f, 0, 17, 255);
   original_mesh.vertices.emplace_back(1.0f, 0.0f, 0.0f);
   original_mesh.vertices.emplace_back(0.0f, 1.0f, 0.0f);
   original_mesh.vertices.emplace_back(1.0f, 1.0f, 1.0f);
@@ -393,8 +393,10 @@ TEST(Ply, RoundTripTextPlyMesh) {
                      original_mesh.vertices[i].x,
                      original_mesh.vertices[i].y,
                      original_mesh.vertices[i].z);
-    // No colors in file, should get defaults.
-    ExpectColorEq(loaded_mesh.vertices[i], 200, 200, 200);
+    ExpectColorEq(loaded_mesh.vertices[i],
+                  original_mesh.vertices[i].r,
+                  original_mesh.vertices[i].g,
+                  original_mesh.vertices[i].b);
   }
 
   for (size_t i = 0; i < original_mesh.faces.size(); ++i) {
@@ -412,7 +414,7 @@ TEST(Ply, RoundTripBinaryPlyMesh) {
   const auto test_file = test_dir / "mesh.ply";
 
   PlyMesh original_mesh;
-  original_mesh.vertices.emplace_back(0.0f, 0.0f, 0.0f);
+  original_mesh.vertices.emplace_back(0.0f, 0.0f, 0.0f, 0, 17, 255);
   original_mesh.vertices.emplace_back(1.0f, 0.0f, 0.0f);
   original_mesh.vertices.emplace_back(0.0f, 1.0f, 0.0f);
   original_mesh.vertices.emplace_back(1.0f, 1.0f, 1.0f);
@@ -432,8 +434,10 @@ TEST(Ply, RoundTripBinaryPlyMesh) {
                      original_mesh.vertices[i].x,
                      original_mesh.vertices[i].y,
                      original_mesh.vertices[i].z);
-    // No colors in file, should get defaults.
-    ExpectColorEq(loaded_mesh.vertices[i], 200, 200, 200);
+    ExpectColorEq(loaded_mesh.vertices[i],
+                  original_mesh.vertices[i].r,
+                  original_mesh.vertices[i].g,
+                  original_mesh.vertices[i].b);
   }
 
   for (size_t i = 0; i < original_mesh.faces.size(); ++i) {
