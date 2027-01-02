@@ -1078,6 +1078,10 @@ TEST(Reconstruction, UpdatePoint3DErrors) {
   reconstruction.Point3D(point3D_id).xyz = Eigen::Vector3d(0, 1, 1);
   reconstruction.UpdatePoint3DErrors();
   EXPECT_EQ(reconstruction.Point3D(point3D_id).error, 1);
+  reconstruction.Frame(1).SetRigFromWorld(
+      Rigid3d(Eigen::Quaterniond::Identity(), Eigen::Vector3d(0, -1, 0)));
+  reconstruction.UpdatePoint3DErrors();
+  EXPECT_EQ(reconstruction.Point3D(point3D_id).error, 0);
 }
 
 TEST(Reconstruction, DeleteAllPoints2DAndPoints3D) {
