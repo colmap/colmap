@@ -18,13 +18,11 @@ set(_cunls_cmake "${CUNLS_SOURCE_DIR}/CMakeLists.txt")
 if(EXISTS "${_cunls_cmake}")
     file(READ "${_cunls_cmake}" _content)
     if(NOT _content MATCHES "if\\(MSVC\\)")
-        set(_anchor
-"set(CUNLS_WARNING_OPTIONS
+        set(_anchor [[set(CUNLS_WARNING_OPTIONS
   $<$<COMPILE_LANGUAGE:CXX>:-Wall>
   $<$<COMPILE_LANGUAGE:CXX>:-Wextra>
-  $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall,-Wextra>)")
-        set(_replacement
-"if(MSVC)
+  $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall,-Wextra>)]])
+        set(_replacement [[if(MSVC)
   set(CUNLS_WARNING_OPTIONS
     $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
     $<$<COMPILE_LANGUAGE:CXX>:/bigobj>
@@ -36,7 +34,7 @@ else()
     $<$<COMPILE_LANGUAGE:CXX>:-Wall>
     $<$<COMPILE_LANGUAGE:CXX>:-Wextra>
     $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall,-Wextra>)
-endif()")
+endif()]])
         string(REPLACE "${_anchor}" "${_replacement}" _patched "${_content}")
         if(_patched STREQUAL _content)
             message(FATAL_ERROR
@@ -52,21 +50,20 @@ set(_bundle_cmake "${CUNLS_SOURCE_DIR}/cmake/BundleStaticDeps.cmake")
 if(EXISTS "${_bundle_cmake}")
     file(READ "${_bundle_cmake}" _content)
     if(NOT _content MATCHES "if\\(MSVC\\)")
-        set(_anchor "function(bundle_static_dependencies target)")
-        set(_replacement
-"function(bundle_static_dependencies target)
+        set(_anchor [[function(bundle_static_dependencies target)]])
+        set(_replacement [[function(bundle_static_dependencies target)
   if(MSVC)
-    set(inputs \"$<TARGET_FILE:${target}>\")
+    set(inputs "$<TARGET_FILE:${target}>")
     foreach(dep IN LISTS ARGN)
-      list(APPEND inputs \"$<TARGET_FILE:${dep}>\")
+      list(APPEND inputs "$<TARGET_FILE:${dep}>")
     endforeach()
-    set(merged \"$<TARGET_FILE_DIR:${target}>/${target}_merged.lib\")
+    set(merged "$<TARGET_FILE_DIR:${target}>/${target}_merged.lib")
     add_custom_command(TARGET ${target} POST_BUILD
-      COMMAND \"\${CMAKE_AR}\" /NOLOGO \"/OUT:\${merged}\" \${inputs}
-      COMMAND \"\${CMAKE_COMMAND}\" -E rename \"\${merged}\" \"$<TARGET_FILE:${target}>\"
+      COMMAND "${CMAKE_AR}" /NOLOGO "/OUT:${merged}" ${inputs}
+      COMMAND "${CMAKE_COMMAND}" -E rename "${merged}" "$<TARGET_FILE:${target}>"
       VERBATIM)
     return()
-  endif()")
+  endif()]])
         string(REPLACE "${_anchor}" "${_replacement}" _patched "${_content}")
         if(_patched STREQUAL _content)
             message(FATAL_ERROR
