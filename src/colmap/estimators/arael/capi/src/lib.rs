@@ -532,6 +532,9 @@ pub struct CSparseOptions {
     /// Where the GPU assembly writes the model's data (GpuStaging):
     /// 0 pinned host memory (the default), 1 ordinary host memory.
     pub gpu_staging: u32,
+    /// The most bytes of its memory the GPU holds for the solves
+    /// (GpuDevice::with_memory_limit); 0, the default, for no limit.
+    pub gpu_memory_limit: u64,
     /// Pairing of kept blocks. Zero is Off and one is Auto.
     pub schur_grouping: u32,
     pub schur_grouping_max_width: u32,
@@ -618,7 +621,7 @@ impl CSparseOptions {
                 0 => arael::simple_lm::GpuStaging::Pinned,
                 1 => arael::simple_lm::GpuStaging::Pageable,
                 t => panic!("unknown gpu_staging tag {t}"),
-            })))
+            }).with_memory_limit((self.gpu_memory_limit > 0).then_some(self.gpu_memory_limit as usize))))
             .with_gpu_assembly(self.gpu_assembly);
         let cg = arael::simple_lm::CgParams {
             tol: self.cg_tol,
@@ -705,6 +708,7 @@ pub unsafe extern "C" fn ba_problem_sparse_options(out: *mut CSparseOptions) {
             None | Some(arael::simple_lm::GpuStaging::Pinned) => 0,
             Some(arael::simple_lm::GpuStaging::Pageable) => 1,
         },
+        gpu_memory_limit: d.gpu.as_ref().and_then(|g| g.memory_limit()).unwrap_or(0) as u64,
         schur_grouping: match d.schur_grouping {
             arael::simple_lm::SchurGrouping::Off => 0,
             arael::simple_lm::SchurGrouping::Auto => 1,
@@ -1135,6 +1139,10 @@ pub struct CGpuReport {
     /// GpuSolve, how the GPU solved the system: 0 not at all (work 0),
     /// 1 an f64 factor, 2 an f32 factor, 3 conjugate gradients.
     pub solve: u32,
+    /// GpuElimination, how the GPU eliminated the variables of a Schur
+    /// solve: 0 none were, 1 at once, 2 in batches, 3 in batches with
+    /// their Hessian tiles.
+    pub elimination: u32,
     pub f32_system: bool,
     /// GpuWork: 0 unused, 1 the damped solves, 2 the assembly, the damped
     /// solves and the LM loop.
@@ -1418,7 +1426,7 @@ pub unsafe extern "C" fn ba_problem_result_plan(d: *const ResultDetail, out: *mu
 /// with `out` untouched for a solve without a GPU.
 #[no_mangle]
 pub unsafe extern "C" fn ba_problem_result_gpu(d: *const ResultDetail, out: *mut CGpuReport) -> bool {
-    use arael::simple_lm::{HostAssembly, GpuBackend, GpuSolve, GpuWide, GpuWork};
+    use arael::simple_lm::{HostAssembly, GpuBackend, GpuElimination, GpuSolve, GpuWide, GpuWork};
     let dd = &*d;
     let Some(g) = &dd.result.gpu else { return false };
     // `_` arms: a value newer than this interface, its tag Other.
@@ -1444,6 +1452,13 @@ pub unsafe extern "C" fn ba_problem_result_gpu(d: *const ResultDetail, out: *mut
             Some(GpuSolve::Factor { f32: false }) => 1,
             Some(GpuSolve::Factor { f32: true }) => 2,
             Some(GpuSolve::ConjugateGradients) => 3,
+            Some(_) => 4,
+        },
+        elimination: match g.elimination {
+            None => 0,
+            Some(GpuElimination::AtOnce) => 1,
+            Some(GpuElimination::Batches) => 2,
+            Some(GpuElimination::HessianBatches) => 3,
             Some(_) => 4,
         },
         f32_system: g.f32_system,
@@ -1694,7 +1709,7 @@ pub extern "C" fn ba_problem_gpu_flush() {
 /// The solver ABI revision and model ID. Returns a static C string.
 #[no_mangle]
 pub extern "C" fn ba_problem_arael_abi() -> *const c_char {
-    c"3:c5cb1959b8177a58d528f229992d591f".as_ptr()
+    c"4:c5cb1959b8177a58d528f229992d591f".as_ptr()
 }
 
 /// The arael version the shim was built with; `pre` points at a static
@@ -9334,6 +9349,9 @@ pub struct CSparseOptions {
     /// Where the GPU assembly writes the model's data (GpuStaging):
     /// 0 pinned host memory (the default), 1 ordinary host memory.
     pub gpu_staging: u32,
+    /// The most bytes of its memory the GPU holds for the solves
+    /// (GpuDevice::with_memory_limit); 0, the default, for no limit.
+    pub gpu_memory_limit: u64,
     /// Pairing of kept blocks. Zero is Off and one is Auto.
     pub schur_grouping: u32,
     pub schur_grouping_max_width: u32,
@@ -9420,7 +9438,7 @@ impl CSparseOptions {
                 0 => arael::simple_lm::GpuStaging::Pinned,
                 1 => arael::simple_lm::GpuStaging::Pageable,
                 t => panic!("unknown gpu_staging tag {t}"),
-            })))
+            }).with_memory_limit((self.gpu_memory_limit > 0).then_some(self.gpu_memory_limit as usize))))
             .with_gpu_assembly(self.gpu_assembly);
         let cg = arael::simple_lm::CgParams {
             tol: self.cg_tol,
@@ -9507,6 +9525,7 @@ pub unsafe extern "C" fn ba_problem_f32_sparse_options(out: *mut CSparseOptions)
             None | Some(arael::simple_lm::GpuStaging::Pinned) => 0,
             Some(arael::simple_lm::GpuStaging::Pageable) => 1,
         },
+        gpu_memory_limit: d.gpu.as_ref().and_then(|g| g.memory_limit()).unwrap_or(0) as u64,
         schur_grouping: match d.schur_grouping {
             arael::simple_lm::SchurGrouping::Off => 0,
             arael::simple_lm::SchurGrouping::Auto => 1,
@@ -9937,6 +9956,10 @@ pub struct CGpuReport {
     /// GpuSolve, how the GPU solved the system: 0 not at all (work 0),
     /// 1 an f64 factor, 2 an f32 factor, 3 conjugate gradients.
     pub solve: u32,
+    /// GpuElimination, how the GPU eliminated the variables of a Schur
+    /// solve: 0 none were, 1 at once, 2 in batches, 3 in batches with
+    /// their Hessian tiles.
+    pub elimination: u32,
     pub f32_system: bool,
     /// GpuWork: 0 unused, 1 the damped solves, 2 the assembly, the damped
     /// solves and the LM loop.
@@ -10220,7 +10243,7 @@ pub unsafe extern "C" fn ba_problem_f32_result_plan(d: *const ResultDetail, out:
 /// with `out` untouched for a solve without a GPU.
 #[no_mangle]
 pub unsafe extern "C" fn ba_problem_f32_result_gpu(d: *const ResultDetail, out: *mut CGpuReport) -> bool {
-    use arael::simple_lm::{HostAssembly, GpuBackend, GpuSolve, GpuWide, GpuWork};
+    use arael::simple_lm::{HostAssembly, GpuBackend, GpuElimination, GpuSolve, GpuWide, GpuWork};
     let dd = &*d;
     let Some(g) = &dd.result.gpu else { return false };
     // `_` arms: a value newer than this interface, its tag Other.
@@ -10246,6 +10269,13 @@ pub unsafe extern "C" fn ba_problem_f32_result_gpu(d: *const ResultDetail, out: 
             Some(GpuSolve::Factor { f32: false }) => 1,
             Some(GpuSolve::Factor { f32: true }) => 2,
             Some(GpuSolve::ConjugateGradients) => 3,
+            Some(_) => 4,
+        },
+        elimination: match g.elimination {
+            None => 0,
+            Some(GpuElimination::AtOnce) => 1,
+            Some(GpuElimination::Batches) => 2,
+            Some(GpuElimination::HessianBatches) => 3,
             Some(_) => 4,
         },
         f32_system: g.f32_system,
@@ -10496,7 +10526,7 @@ pub extern "C" fn ba_problem_f32_gpu_flush() {
 /// The solver ABI revision and model ID. Returns a static C string.
 #[no_mangle]
 pub extern "C" fn ba_problem_f32_arael_abi() -> *const c_char {
-    c"3:07aced9e5dd1ae62a26cce09d27608a6".as_ptr()
+    c"4:07aced9e5dd1ae62a26cce09d27608a6".as_ptr()
 }
 
 /// The arael version the shim was built with; `pre` points at a static

@@ -331,7 +331,7 @@ jobs:
         if: matrix.config.araelEnabled
         run: |
           set -x
-          cargo install cargo-arael --version 0.11.1 --locked
+          cargo install cargo-arael --version 0.11.2 --locked
           cd src/colmap/estimators/arael
           export CARGO_TARGET_DIR=${{ github.workspace }}/build/arael-model
           # The generated interface matches the model.

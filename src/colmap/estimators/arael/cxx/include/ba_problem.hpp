@@ -20,7 +20,7 @@
 
 namespace colmap_arael::ba_problem {
 
-static_assert(arael::solver_abi_revision == 3,
+static_assert(arael::solver_abi_revision == 4,
               "BaProblem and arael/solver.hpp have different ABIs. Regenerate the bindings.");
 
 /// The arael value vocabulary this interface uses, re-exported so a
@@ -80,6 +80,7 @@ using arael::GpuBackend;
 using arael::GpuWide;
 using arael::GpuStaging;
 using arael::GpuSolve;
+using arael::GpuElimination;
 using arael::GpuWork;
 using arael::HostAssembly;
 using arael::GpuReport;
@@ -910,8 +911,8 @@ int32_t ba_problem_session_assemble_covariance_with(BaProblemSession*, BaProblem
 inline void require_abi() {
     static const bool checked = [] {
         const char* actual = ba_problem_arael_abi();
-        if (!actual || std::strcmp(actual, "3:c5cb1959b8177a58d528f229992d591f") != 0)
-            throw std::runtime_error(std::string("BaProblem ABI mismatch, expected 3:c5cb1959b8177a58d528f229992d591f, got ") +
+        if (!actual || std::strcmp(actual, "4:c5cb1959b8177a58d528f229992d591f") != 0)
+            throw std::runtime_error(std::string("BaProblem ABI mismatch, expected 4:c5cb1959b8177a58d528f229992d591f, got ") +
                                      (actual ? actual : "null") +
                                      ". Regenerate the bindings and rebuild the library and client.");
         return true;

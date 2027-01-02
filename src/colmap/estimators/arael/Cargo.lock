@@ -22,9 +22,9 @@ dependencies = [
 
 [[package]]
 name = "arael"
-version = "0.11.1"
+version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5bf276942773e3b15bb5b9934a2ded10b2c73bf1eedd41b8bc4ecb17e1d2e0e4"
+checksum = "c74a14e229e9d72f809cf6dce3ea965038856ffa1a8bc9b951934bd0e8254888"
 dependencies = [
  "arael-faer",
  "arael-gpu",
@@ -45,9 +45,9 @@ dependencies = [
 
 [[package]]
 name = "arael-faer"
-version = "0.11.1"
+version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78b79c46e2c820c602ebcc584158d15e13b2b7a72be63ce0e58330d8eb7d824f"
+checksum = "91f0dacc9d3c4c5a6d13cc66520f9ef71da7136873532356e4beb13650a49f64"
 dependencies = [
  "faer",
  "nano-gemm",
@@ -56,9 +56,9 @@ dependencies = [
 
 [[package]]
 name = "arael-gpu"
-version = "0.11.1"
+version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5d8e45bacea01456468049c30def4a6ad6af9b00866788fb4373e333ffd7dc7"
+checksum = "2ffb4879915df56b2252a43216f73dd03268b5b27c197a502e4387fb84edf755"
 dependencies = [
  "arael-faer",
  "bytemuck",
@@ -72,9 +72,9 @@ dependencies = [
 
 [[package]]
 name = "arael-macros"
-version = "0.11.1"
+version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a01afa0c9df6f9796ede8f36ed90ede645f6b168e733f9c3f42a021e607c82d2"
+checksum = "b2907a8d2246ed337441854f109e52e73c166188f09ad5f97c9e38574161981e"
 dependencies = [
  "arael-sym",
  "arael-sym-macros",
@@ -85,18 +85,18 @@ dependencies = [
 
 [[package]]
 name = "arael-sym"
-version = "0.11.1"
+version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7ad7f4d99eb042b941118aab81212966fbcdad74848adb6b064091c6f3e423f"
+checksum = "2d7ef085c5c65f51e124a13ec1b834c26b271bfaca31819e86ea487a7fd4ef67"
 dependencies = [
  "arael-sym-macros",
 ]
 
 [[package]]
 name = "arael-sym-macros"
-version = "0.11.1"
+version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34ab6f74ae41f4fe089596db3f27f486358c145e2eceef06e5f6610059a61315"
+checksum = "aff69b67d2f25f4bd196efe79e8dd3e652f0cedd0952dee1d825ed526e654015"
 dependencies = [
  "proc-macro2",
  "quote",

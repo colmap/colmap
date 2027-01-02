@@ -1,4 +1,4 @@
-The files in capi/src/ and cxx/ are written by cargo-arael 0.11.1 from the
+The files in capi/src/ and cxx/ are written by cargo-arael 0.11.2 from the
 model in src/lib.rs. The headers in cxx/include/arael/ are copies of the ones in
 cargo-arael (https://github.com/harakas/arael), and the other files contain
 parts of its templates. The licence of cargo-arael:

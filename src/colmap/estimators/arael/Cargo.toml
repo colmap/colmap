@@ -5,7 +5,7 @@ members = [".", "capi"]
 [workspace.dependencies]
 # threads: BundleAdjustmentArael.num_threads runs solves on several
 # threads
-arael = { version = "0.11.1", features = ["threads"] }
+arael = { version = "0.11.2", features = ["threads"] }
 
 [profile.release]
 codegen-units = 1

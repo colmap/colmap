@@ -14,7 +14,7 @@ Run the commands below from COLMAP's root directory. After a change to
 `src/lib.rs`, regenerate the interface and commit it with the change:
 
 ```
-cargo install cargo-arael --version 0.11.1 --locked
+cargo install cargo-arael --version 0.11.2 --locked
 (cd src/colmap/estimators/arael && cargo fmt -p colmap-arael && cargo arael export)
 ```
 

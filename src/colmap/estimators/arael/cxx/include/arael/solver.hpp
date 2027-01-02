@@ -459,6 +459,10 @@ struct SparseOptionsT {
     GpuWide gpu_wide;
     /// Where the GPU assembly writes the model's data; Pinned by default.
     GpuStaging gpu_staging;
+    /// The most bytes of its memory the GPU holds for the solves, in use or
+    /// free; 0, the default, for no limit. A solve that would pass it
+    /// eliminates the variables in batches, in less memory and more time.
+    uint64_t gpu_memory_limit;
     /// Try compatible pairs with forced Schur and automatic ordering.
     SchurGrouping schur_grouping;
     /// Maximum combined live width of a pair, eight by default.
@@ -705,6 +709,25 @@ enum class GpuSolve : uint32_t {
     Other = 4,
 };
 
+/// How a GPU eliminated the variables of a Schur solve
+/// (GpuReport::elimination). The solver takes the first of these that the
+/// GPU has the memory for (SparseOptions::gpu_memory_limit); each takes
+/// less memory and more time than the one before.
+enum class GpuElimination : uint32_t {
+    /// No variables were eliminated, or the solve did not use the GPU.
+    None = 0,
+    /// All of them at once.
+    AtOnce = 1,
+    /// In batches, one after another.
+    Batches = 2,
+    /// In batches, and the Hessian's tiles between the eliminated and the
+    /// kept variables are formed for one batch at a time, again in each
+    /// attempt. Only where the GPU assembles (GpuWork::Loop).
+    HessianBatches = 3,
+    /// A value newer than this interface.
+    Other = 4,
+};
+
 /// How much of a solve ran on its GPU (GpuReport::work).
 enum class GpuWork : uint32_t {
     /// Nothing. The solve took a route that runs on the host (the
@@ -767,6 +790,9 @@ struct GpuReport {
     GpuWide wide;
     /// How the GPU solved the system.
     GpuSolve solve;
+    /// How the GPU eliminated the variables of a Schur solve: at once, or
+    /// in batches where its memory was short.
+    GpuElimination elimination;
     /// Whether the system the GPU formed and solved is f32; otherwise it
     /// is in the wide scalar (docs/SOLVERS.md#precision).
     bool f32_system;
@@ -930,4 +956,4 @@ struct CovError {
 
 } // namespace arael
 
-namespace arael { constexpr unsigned solver_abi_revision = 3; }
+namespace arael { constexpr unsigned solver_abi_revision = 4; }
