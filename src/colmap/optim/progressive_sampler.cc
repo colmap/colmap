@@ -45,7 +45,8 @@ void ProgressiveSampler::Sample(std::vector<size_t>* sampled_idxs) {
   sampled_idxs->reserve(num_samples_);
 
   // Compute T_n_p_ using recurrent relation in equation 3 (second part).
-  if (t_ == T_n_p_ && n_ < total_num_samples_) {
+  // The current prefix includes draw T_n_p_; grow after exhausting its budget.
+  if (t_ > T_n_p_ && n_ < total_num_samples_) {
     const double T_n_plus_1 = T_n_ * (n_ + 1.0) / (n_ + 1.0 - num_samples_);
     T_n_p_ += std::ceil(T_n_plus_1 - T_n_);
     T_n_ = T_n_plus_1;
