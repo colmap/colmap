@@ -24,6 +24,25 @@ Bitmap CreateTestBitmap(bool as_rgb) {
   return bitmap;
 }
 
+ImageReader::Status ReadNext(ImageReader& image_reader,
+                             Rig* rig,
+                             Camera* camera,
+                             Image* image,
+                             PosePrior* pose_prior,
+                             Bitmap* bitmap,
+                             Bitmap* mask) {
+  return image_reader.ProcessNext(
+      image_reader.Read(image_reader.NextIndex(),
+                        /*max_image_size=*/-1,
+                        /*read_mask=*/mask != nullptr),
+      rig,
+      camera,
+      image,
+      pose_prior,
+      bitmap,
+      mask);
+}
+
 class ParameterizedImageReaderTests
     : public ::testing::TestWithParam<std::tuple</*num_images=*/int,
                                                  /*with_masks=*/bool,
@@ -89,8 +108,8 @@ TEST_P(ParameterizedImageReaderTests, Nominal) {
   Bitmap mask;
   for (int i = 0; i < kNumImages; ++i) {
     EXPECT_EQ(image_reader.NextIndex(), i);
-    const auto status =
-        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
+    const auto status = ReadNext(
+        image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask);
     if (kWithExistingImages) {
       EXPECT_EQ(status, ImageReader::Status::IMAGE_EXISTS);
       continue;
@@ -114,7 +133,8 @@ TEST_P(ParameterizedImageReaderTests, Nominal) {
   }
 
   EXPECT_THROW(
-      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+      ReadNext(
+          image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
       std::invalid_argument);
   EXPECT_EQ(database->NumRigs(), kNumImages);
   EXPECT_EQ(database->NumCameras(), kNumImages);
@@ -180,8 +200,8 @@ TEST(ImageReaderTest, SingleCamera) {
   Bitmap mask;
 
   for (int i = 0; i < 3; ++i) {
-    const auto status =
-        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
+    const auto status = ReadNext(
+        image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask);
     ASSERT_EQ(status, ImageReader::Status::SUCCESS);
   }
 
@@ -214,13 +234,13 @@ TEST(ImageReaderTest, SingleCameraDimensionError) {
   Bitmap mask;
 
   // First image succeeds
-  auto status =
-      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
+  auto status = ReadNext(
+      image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask);
   ASSERT_EQ(status, ImageReader::Status::SUCCESS);
 
   // Second image fails due to dimension mismatch
-  status =
-      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
+  status = ReadNext(
+      image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask);
   EXPECT_EQ(status, ImageReader::Status::CAMERA_SINGLE_DIM_ERROR);
 }
 
@@ -254,8 +274,8 @@ TEST(ImageReaderTest, SingleCameraPerFolder) {
 
   NodeHashMap<std::string, camera_t> folder_cameras;
   for (int i = 0; i < 4; ++i) {
-    const auto status =
-        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
+    const auto status = ReadNext(
+        image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask);
     ASSERT_EQ(status, ImageReader::Status::SUCCESS);
     const std::string folder = GetParentDir(image.Name()).string();
     if (folder_cameras.count(folder) == 0) {
@@ -294,8 +314,8 @@ TEST(ImageReaderTest, SingleCameraPerImage) {
   Bitmap mask;
 
   for (int i = 0; i < 3; ++i) {
-    const auto status =
-        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
+    const auto status = ReadNext(
+        image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask);
     ASSERT_EQ(status, ImageReader::Status::SUCCESS);
     EXPECT_EQ(camera.camera_id, i + 1);  // Each image gets its own camera
   }
@@ -338,8 +358,8 @@ TEST(ImageReaderTest, ExistingCameraId) {
   Bitmap mask;
 
   for (int i = 0; i < 2; ++i) {
-    const auto status =
-        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
+    const auto status = ReadNext(
+        image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask);
     ASSERT_EQ(status, ImageReader::Status::SUCCESS);
     EXPECT_EQ(camera.camera_id, existing_camera.camera_id);
     EXPECT_EQ(camera.params, existing_camera.params);
@@ -371,8 +391,8 @@ TEST(ImageReaderTest, ManualCameraParams) {
   Bitmap bitmap;
   Bitmap mask;
 
-  const auto status =
-      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
+  const auto status = ReadNext(
+      image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask);
   ASSERT_EQ(status, ImageReader::Status::SUCCESS);
   EXPECT_EQ(camera.model_id, PinholeCameraModel::model_id);
   EXPECT_EQ(camera.params[0], 500.0);
@@ -397,8 +417,9 @@ TEST(ImageReaderTest, ExplicitImageNames) {
     test_bitmap.Write(options.image_path / (std::to_string(i) + ".png"));
   }
 
-  // Only select a subset of images
-  options.image_names = {"1.png", "3.png"};
+  // Only select a subset of images (including unsorted duplicates to verify
+  // sorting and deduplication).
+  options.image_names = {"3.png", "1.png", "1.png"};
 
   ImageReader image_reader(options, database.get());
   EXPECT_EQ(image_reader.NumImages(), 2);
@@ -410,13 +431,13 @@ TEST(ImageReaderTest, ExplicitImageNames) {
   Bitmap bitmap;
   Bitmap mask;
 
-  auto status =
-      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
+  auto status = ReadNext(
+      image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask);
   ASSERT_EQ(status, ImageReader::Status::SUCCESS);
   EXPECT_EQ(image.Name(), "1.png");
 
-  status =
-      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
+  status = ReadNext(
+      image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask);
   ASSERT_EQ(status, ImageReader::Status::SUCCESS);
   EXPECT_EQ(image.Name(), "3.png");
 }
@@ -443,8 +464,8 @@ TEST(ImageReaderTest, BitmapError) {
   Bitmap bitmap;
   Bitmap mask;
 
-  const auto status =
-      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
+  const auto status = ReadNext(
+      image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask);
   EXPECT_EQ(status, ImageReader::Status::BITMAP_ERROR);
 }
 
@@ -471,8 +492,8 @@ TEST(ImageReaderTest, MaskErrorMissing) {
   Bitmap bitmap;
   Bitmap mask;
 
-  const auto status =
-      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
+  const auto status = ReadNext(
+      image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask);
   EXPECT_EQ(status, ImageReader::Status::MASK_ERROR);
 }
 
@@ -503,8 +524,8 @@ TEST(ImageReaderTest, MaskErrorInvalid) {
   Bitmap bitmap;
   Bitmap mask;
 
-  const auto status =
-      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask);
+  const auto status = ReadNext(
+      image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask);
   EXPECT_EQ(status, ImageReader::Status::MASK_ERROR);
 }
 
@@ -539,7 +560,8 @@ TEST(ImageReaderTest, SingleCameraPerFolderNested) {
 
   for (int i = 0; i < 3; ++i) {
     ASSERT_EQ(
-        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ReadNext(
+            image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
         ImageReader::Status::SUCCESS);
     cam_by_name[image.Name()] = camera.camera_id;
   }
@@ -550,7 +572,8 @@ TEST(ImageReaderTest, SingleCameraPerFolderNested) {
   // A parent-folder image with mismatched dimensions must fail even after
   // visiting a nested folder with those dimensions.
   EXPECT_EQ(
-      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+      ReadNext(
+          image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
       ImageReader::Status::CAMERA_SINGLE_DIM_ERROR);
 }
 
@@ -591,14 +614,16 @@ TEST(ImageReaderTest, ExistingCameraIdAfterReprocessingExistingImage) {
 
   // b.png keeps its existing camera.
   ASSERT_EQ(
-      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+      ReadNext(
+          image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
       ImageReader::Status::SUCCESS);
   EXPECT_EQ(image.Name(), "b.png");
   EXPECT_EQ(camera.camera_id, cam2_id);
 
   // c.png is new and must use existing_camera_id (cam1_id), not cam2_id.
   ASSERT_EQ(
-      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+      ReadNext(
+          image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
       ImageReader::Status::SUCCESS);
   EXPECT_EQ(image.Name(), "c.png");
   EXPECT_EQ(camera.camera_id, cam1_id);
@@ -630,7 +655,8 @@ TEST(ImageReaderTest, ExistingCameraIdDimensionError) {
   Bitmap bitmap;
   Bitmap mask;
   EXPECT_EQ(
-      image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+      ReadNext(
+          image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
       ImageReader::Status::CAMERA_SINGLE_DIM_ERROR);
 }
 
@@ -673,8 +699,9 @@ TEST(ImageReaderTest, ResumePopulatesCameraGroup) {
       PosePrior pose_prior;
       Bitmap bitmap;
       Bitmap mask;
-      ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
-                ImageReader::Status::SUCCESS);
+      ASSERT_EQ(
+          ReadNext(reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
+          ImageReader::Status::SUCCESS);
       initial_camera_id = camera.camera_id;
       const image_t image_id = database->WriteImage(image);
       database->WriteKeypoints(image_id, FeatureKeypoints(1));
@@ -693,10 +720,12 @@ TEST(ImageReaderTest, ResumePopulatesCameraGroup) {
       PosePrior pose_prior;
       Bitmap bitmap;
       Bitmap mask;
-      ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
-                ImageReader::Status::IMAGE_EXISTS);
-      ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
-                ImageReader::Status::SUCCESS);
+      ASSERT_EQ(
+          ReadNext(reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
+          ImageReader::Status::IMAGE_EXISTS);
+      ASSERT_EQ(
+          ReadNext(reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
+          ImageReader::Status::SUCCESS);
       EXPECT_EQ(camera.camera_id, initial_camera_id);
     }
     EXPECT_EQ(database->NumCameras(), 1);
@@ -741,10 +770,12 @@ TEST(ImageReaderTest, ReprocessingGroupDimensionConflict) {
     PosePrior pose_prior;
     Bitmap bitmap;
     Bitmap mask;
-    ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
-              ImageReader::Status::SUCCESS);
-    EXPECT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
-              ImageReader::Status::CAMERA_SINGLE_DIM_ERROR);
+    ASSERT_EQ(
+        ReadNext(reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ImageReader::Status::SUCCESS);
+    EXPECT_EQ(
+        ReadNext(reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ImageReader::Status::CAMERA_SINGLE_DIM_ERROR);
   }
 }
 
@@ -777,7 +808,8 @@ TEST(ImageReaderTest, SingleCameraPerResolution) {
   FlatHashMap<std::string, std::pair<camera_t, rig_t>> seen;
   for (int i = 0; i < 4; ++i) {
     ASSERT_EQ(
-        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ReadNext(
+            image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
         ImageReader::Status::SUCCESS);
     seen[image.Name()] = {camera.camera_id, rig.RigId()};
   }
@@ -852,7 +884,8 @@ TEST(ImageReaderTest, SingleCameraPerResolutionRespectsExif) {
   FlatHashMap<std::string, camera_t> cam_by_name;
   for (int i = 0; i < 9; ++i) {
     ASSERT_EQ(
-        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ReadNext(
+            image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
         ImageReader::Status::SUCCESS);
     cam_by_name[image.Name()] = camera.camera_id;
   }
@@ -900,7 +933,8 @@ TEST(ImageReaderTest, SingleCameraPerFolderAndResolution) {
   FlatHashMap<std::string, camera_t> cam_by_name;
   for (int i = 0; i < 5; ++i) {
     ASSERT_EQ(
-        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ReadNext(
+            image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
         ImageReader::Status::SUCCESS);
     cam_by_name[image.Name()] = camera.camera_id;
   }
@@ -943,8 +977,9 @@ TEST(ImageReaderTest, SingleCameraPerResolutionResumeMixedExif) {
     Bitmap bitmap;
     Bitmap mask;
     for (int i = 0; i < 2; ++i) {
-      ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
-                ImageReader::Status::SUCCESS);
+      ASSERT_EQ(
+          ReadNext(reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
+          ImageReader::Status::SUCCESS);
       pass1_cams[image.Name()] = camera.camera_id;
       const image_t image_id = database->WriteImage(image);
       database->WriteKeypoints(image_id, FeatureKeypoints(1));
@@ -968,16 +1003,20 @@ TEST(ImageReaderTest, SingleCameraPerResolutionResumeMixedExif) {
     PosePrior pose_prior;
     Bitmap bitmap;
     Bitmap mask;
-    ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
-              ImageReader::Status::IMAGE_EXISTS);
-    ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
-              ImageReader::Status::IMAGE_EXISTS);
-    ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
-              ImageReader::Status::SUCCESS);
+    ASSERT_EQ(
+        ReadNext(reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ImageReader::Status::IMAGE_EXISTS);
+    ASSERT_EQ(
+        ReadNext(reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ImageReader::Status::IMAGE_EXISTS);
+    ASSERT_EQ(
+        ReadNext(reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ImageReader::Status::SUCCESS);
     EXPECT_EQ(image.Name(), "2_no_exif.png");
     EXPECT_EQ(camera.camera_id, pass1_cams["0_no_exif.png"]);
-    ASSERT_EQ(reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
-              ImageReader::Status::SUCCESS);
+    ASSERT_EQ(
+        ReadNext(reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ImageReader::Status::SUCCESS);
     EXPECT_EQ(image.Name(), "3_exif.jpg");
     EXPECT_EQ(camera.camera_id, pass1_cams["1_exif.jpg"]);
   }
@@ -1067,7 +1106,8 @@ TEST(ImageReaderTest, AutoModeExifGrouping) {
   FlatHashMap<std::string, camera_t> cam_by_name;
   for (int i = 0; i < 8; ++i) {
     ASSERT_EQ(
-        image_reader.Next(&rig, &camera, &image, &pose_prior, &bitmap, &mask),
+        ReadNext(
+            image_reader, &rig, &camera, &image, &pose_prior, &bitmap, &mask),
         ImageReader::Status::SUCCESS);
     cam_by_name[image.Name()] = camera.camera_id;
   }
@@ -1079,6 +1119,84 @@ TEST(ImageReaderTest, AutoModeExifGrouping) {
   EXPECT_EQ(cam_by_name["4_phys_a.jpg"], cam_by_name["5_phys_b.jpg"]);
   EXPECT_EQ(cam_by_name["6_f35_a.jpg"], cam_by_name["7_f35_b.jpg"]);
   EXPECT_NE(cam_by_name["4_phys_a.jpg"], cam_by_name["6_f35_a.jpg"]);
+}
+
+TEST(ImageReaderTest, ReadOutOfOrderAndDownscale) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  const auto test_dir = CreateTestDir();
+  ImageReaderOptions options;
+  options.image_path = test_dir / "images";
+  options.camera_mode = CameraMode::SINGLE;
+  CreateDirIfNotExists(options.image_path);
+
+  Bitmap src(200, 100, /*as_rgb=*/true);
+  src.Fill(BitmapColor<uint8_t>(40, 80, 120));
+  ASSERT_TRUE(src.Write(options.image_path / "0.png"));
+  ASSERT_TRUE(src.Write(options.image_path / "1.png"));
+
+  ImageReader reader(options, database.get());
+  ASSERT_EQ(reader.NumImages(), 2);
+
+  // Read image 1 first (out of order), then image 0 with max_image_size = 100.
+  auto raw1 = reader.Read(/*image_index=*/1, /*max_image_size=*/100);
+  auto raw0 = reader.Read(/*image_index=*/0, /*max_image_size=*/100);
+
+  Rig rig;
+  Camera camera;
+  Image image;
+  PosePrior pose_prior;
+  Bitmap bitmap;
+  Bitmap mask;
+
+  // Passing raw1 while NextIndex() == 0 must throw without advancing index.
+  EXPECT_THROW(
+      reader.ProcessNext(
+          std::move(raw1), &rig, &camera, &image, &pose_prior, &bitmap, &mask),
+      std::invalid_argument);
+  EXPECT_EQ(reader.NextIndex(), 0);
+
+  // Consuming raw0 yields downscaled bitmap (100x50) with full-res camera
+  // dimensions (200x100).
+  ASSERT_EQ(
+      reader.ProcessNext(
+          std::move(raw0), &rig, &camera, &image, &pose_prior, &bitmap, &mask),
+      ImageReader::Status::SUCCESS);
+  EXPECT_EQ(camera.width, 200);
+  EXPECT_EQ(camera.height, 100);
+  EXPECT_EQ(bitmap.Width(), 100);
+  EXPECT_EQ(bitmap.Height(), 50);
+  EXPECT_EQ(reader.NextIndex(), 1);
+
+  // Verify skip_pixels fallback: if features exist during Read() but are
+  // removed before ProcessNext(), ProcessNext() falls back to reading full
+  // pixels.
+  image.SetName("1.png");
+  image.SetCameraId(camera.camera_id);
+  const image_t img1_id = database->WriteImage(image);
+  database->WriteKeypoints(img1_id, FeatureKeypoints(1));
+  database->WriteDescriptors(
+      img1_id,
+      FeatureDescriptors(FeatureExtractorType::SIFT,
+                         FeatureDescriptorsData::Zero(1, 128)));
+
+  auto raw1_skip = reader.Read(/*image_index=*/1, /*max_image_size=*/100);
+  EXPECT_TRUE(raw1_skip.skip_pixels);
+  EXPECT_EQ(raw1_skip.bitmap, nullptr);
+
+  database->ClearKeypoints();
+  ASSERT_EQ(reader.ProcessNext(std::move(raw1_skip),
+                               &rig,
+                               &camera,
+                               &image,
+                               &pose_prior,
+                               &bitmap,
+                               &mask),
+            ImageReader::Status::SUCCESS);
+  EXPECT_EQ(camera.width, 200);
+  EXPECT_EQ(camera.height, 100);
+  EXPECT_EQ(bitmap.Width(), 100);
+  EXPECT_EQ(bitmap.Height(), 50);
+  EXPECT_EQ(reader.NextIndex(), 2);
 }
 
 }  // namespace

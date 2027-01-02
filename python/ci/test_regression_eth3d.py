@@ -53,19 +53,19 @@ def check_small_errors_or_exit(
             rotation_error, proj_center_error = map(float, line.split(","))
             num_images += 1
             if rotation_error > max_rotation_error:
-                logging.info(
-                    "Exceeded rotation error threshold:", rotation_error
+                logging.error(
+                    "Exceeded rotation error threshold: %s", rotation_error
                 )
                 error = True
             if proj_center_error > max_proj_center_error:
-                logging.info(
-                    "Exceeded projection center error threshold:",
+                logging.error(
+                    "Exceeded projection center error threshold: %s",
                     proj_center_error,
                 )
                 error = True
 
     if num_images != expected_num_images:
-        logging.error("Unexpected number of images:", num_images)
+        logging.error("Unexpected number of images: %s", num_images)
         error = True
 
     if error:
@@ -73,7 +73,7 @@ def check_small_errors_or_exit(
 
 
 def process_dataset(args: argparse.Namespace, dataset_name: str) -> None:
-    logging.info("Processing dataset:", dataset_name)
+    logging.info("Processing dataset: %s", dataset_name)
 
     workspace_path = os.path.join(
         os.path.realpath(args.workspace_path), dataset_name
@@ -191,6 +191,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO)
     args = parse_args()
 
     for dataset_name in args.dataset_names:

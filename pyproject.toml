@@ -1,4 +1,6 @@
 [build-system]
+# Unpinned packages here (scikit-build-core, numpy) are pinned in CI via
+# python/ci/constraints.txt so published wheel metadata stays unconstrained.
 requires = [
     "scikit-build-core>=1.0",
     "pybind11==3.1.0",
@@ -52,12 +54,12 @@ before-build = "python {project}/python/ci/install-build-requirements.py"
 # pillow and requests are imported by the TartanAir packaging script, whose
 # tests are otherwise silently skipped. py7zr is imported by the benchmark
 # downloader.
-test-requires = "pytest>=8.0 mypy==2.4.0 enlighten==1.14.1 pillow requests py7zr"
+test-requires = "pytest==9.2.0 mypy==2.4.0 enlighten==1.14.1 pillow==13.0.0 requests==2.34.2 py7zr==1.1.5"
 test-command = """\
     python -c "import pycolmap; print(pycolmap.__version__)" && \
     cd {project} && \
     mypy --package pycolmap && \
-    mypy --install-types --non-interactive python benchmark doc && \
+    mypy python benchmark doc && \
     mypy src/pycolmap src/thirdparty/Symforce-Caspar/caspar_generate.py && \
     pytest\
 """
@@ -70,7 +72,7 @@ before-all = "{project}/python/ci/install-colmap-macos.sh"
 
 [tool.cibuildwheel.windows]
 before-all = "pwsh -File {project}/python/ci/install-colmap-windows.ps1"
-before-build = "python {project}/python/ci/install-build-requirements.py && pip install delvewheel"
+before-build = "python {project}/python/ci/install-build-requirements.py && pip install delvewheel==1.13.4"
 test-command = "pwsh -File {project}/python/ci/test-colmap-windows.ps1"
 
 [tool.pytest.ini_options]

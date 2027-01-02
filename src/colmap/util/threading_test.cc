@@ -1058,6 +1058,26 @@ TEST(JobQueue, StopConsumer) {
   EXPECT_FALSE(job_queue.Pop().IsValid());
 }
 
+TEST(JobQueue, StopUnblocksWait) {
+  JobQueue<int> job_queue;
+  EXPECT_TRUE(job_queue.Push(0));
+  EXPECT_TRUE(job_queue.Push(1));
+
+  Barrier wait_barrier;
+  std::thread waiter_thread([&job_queue, &wait_barrier]() {
+    wait_barrier.Wait();
+    job_queue.Wait();
+  });
+
+  wait_barrier.Wait();
+  job_queue.Stop();
+  waiter_thread.join();
+
+  // Wait() on an already-stopped non-empty queue returns immediately.
+  EXPECT_EQ(job_queue.Size(), 2);
+  job_queue.Wait();
+}
+
 TEST(JobQueue, Clear) {
   JobQueue<int> job_queue(1);
 
