@@ -496,7 +496,8 @@ be ``mask_path/abc/012.jpg.png``.
 2. Passing ``camera_mask_path`` to a single mask image. This single mask is applied to all images.
 
 In both cases no features will be extracted in regions,
-where the mask image is black (pixel intensity value 0 in grayscale).
+where the mask image is black (pixel intensity value 0 in grayscale). If the mask has
+a different resolution than the image, it is stretched to the size of the image.
 
 
 Image orientation and EXIF
