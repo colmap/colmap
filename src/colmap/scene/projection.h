@@ -44,6 +44,7 @@ double CalculateAngularReprojectionError(
 //
 // The angular error is the angle between the observed viewing ray and the
 // actual viewing ray from the camera center to the 3D point.
+// Returns pi if the transformed 3D point is zero or non-finite.
 double CalculateAngularReprojectionError(const Eigen::Vector3d& cam_ray,
                                          const Eigen::Vector3d& point3D,
                                          const Rigid3d& cam_from_world);

@@ -7,12 +7,52 @@
 #include "colmap/util/eigen_alignment.h"
 
 #include <cmath>
+#include <limits>
 
 #include <Eigen/Core>
 #include <gtest/gtest.h>
 
 namespace colmap {
 namespace {
+
+TEST(CalculateAngularReprojectionError, StableAcrossAnglesAndScales) {
+  const Rigid3d cam_from_world;
+  const Eigen::Matrix3x4d cam_from_world_mat = cam_from_world.ToMatrix();
+  const Eigen::Vector3d cam_ray = Eigen::Vector3d::UnitZ();
+  for (const double angle :
+       {1e-12, 1e-8, 0.3, static_cast<double>(EIGEN_PI) - 1e-8}) {
+    for (const double scale : {1e-200, 1.0, 1e200}) {
+      SCOPED_TRACE(testing::Message()
+                   << "angle=" << angle << " scale=" << scale);
+      const Eigen::Vector3d point3D =
+          scale * Eigen::Vector3d(std::sin(angle), 0, std::cos(angle));
+      EXPECT_NEAR(
+          CalculateAngularReprojectionError(cam_ray, point3D, cam_from_world),
+          angle,
+          1e-14);
+      EXPECT_NEAR(CalculateAngularReprojectionError(
+                      cam_ray, point3D, cam_from_world_mat),
+                  angle,
+                  1e-14);
+    }
+  }
+}
+
+TEST(CalculateAngularReprojectionError, InvalidViewingDirections) {
+  const Rigid3d cam_from_world;
+  const Eigen::Matrix3x4d cam_from_world_mat = cam_from_world.ToMatrix();
+  const Eigen::Vector3d cam_ray = Eigen::Vector3d::UnitZ();
+  for (const Eigen::Vector3d& point3D :
+       {Eigen::Vector3d::Zero().eval(),
+        Eigen::Vector3d(0, 0, std::numeric_limits<double>::infinity())}) {
+    EXPECT_DOUBLE_EQ(
+        CalculateAngularReprojectionError(cam_ray, point3D, cam_from_world),
+        EIGEN_PI);
+    EXPECT_DOUBLE_EQ(
+        CalculateAngularReprojectionError(cam_ray, point3D, cam_from_world_mat),
+        EIGEN_PI);
+  }
+}
 
 TEST(CalculateSquaredReprojectionError, Nominal) {
   const Rigid3d cam_from_world(Eigen::Quaterniond::Identity(),
