@@ -119,8 +119,9 @@ namespace {
 // system accumulates term^T term.
 inline Eigen::Matrix4d TriangulationDltTerm(
     const Eigen::Matrix3x4d& cam_from_world, const Eigen::Vector3d& cam_ray) {
+  // Apply the rank-one projection without forming a 3x3 outer product.
   const Eigen::Matrix3x4d term =
-      cam_from_world - cam_ray * cam_ray.transpose() * cam_from_world;
+      cam_from_world - cam_ray * (cam_ray.transpose() * cam_from_world);
   return term.transpose() * term;
 }
 
