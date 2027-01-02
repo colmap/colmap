@@ -62,7 +62,8 @@ if [ "${BUILD_CUDA_ENABLED}" = "true" ] || [ "${BUILD_CUDA_ENABLED}" = "ON" ]; t
         "libcurand-devel-${CUDA_PKG_VERSION}" \
         "libcublas-devel-${CUDA_PKG_VERSION}" \
         "libcusolver-devel-${CUDA_PKG_VERSION}" \
-        "libcusparse-devel-${CUDA_PKG_VERSION}"
+        "libcusparse-devel-${CUDA_PKG_VERSION}" \
+        "libnvjitlink-devel-${CUDA_PKG_VERSION}"
 fi
 
 source scl_source enable gcc-toolset-12

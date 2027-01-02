@@ -69,7 +69,7 @@ if(CUNLS_ENABLED)
     endif()
     if(IS_MSVC)
         target_compile_options(colmap_estimators PRIVATE
-            $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>)
+            $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8,/Zc:preprocessor>)
     endif()
 endif()
 

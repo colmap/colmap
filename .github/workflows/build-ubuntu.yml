@@ -250,7 +250,8 @@ jobs:
               libcurand-dev-12-9 \
               libcublas-dev-12-9 \
               libcusolver-dev-12-9 \
-              libcusparse-dev-12-9
+              libcusparse-dev-12-9 \
+              libnvjitlink-dev-12-9
             echo "/usr/local/cuda-12.9/bin" >> $GITHUB_PATH
             echo "CUDAToolkit_ROOT=/usr/local/cuda-12.9" >> $GITHUB_ENV
             echo "CUDA_HOME=/usr/local/cuda-12.9" >> $GITHUB_ENV

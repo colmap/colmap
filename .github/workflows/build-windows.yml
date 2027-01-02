@@ -133,7 +133,7 @@ jobs:
           # nvptxcompiler, and thrust (Thrust/CUB headers, on Windows the
           # subpackage is "thrust", not "cccl"). We avoid a full install to
           # skip the large math/Nsight subpackages COLMAP does not use.
-          $subPackages = "nvcc", "crt", "nvvm", "nvptxcompiler", "thrust", "nvtx", "cudart", "curand", "curand_dev", "cublas", "cublas_dev", "cusolver", "cusolver_dev", "cusparse", "cusparse_dev", "nvrtc_dev" | ForEach-Object { "${_}_${version}" }
+          $subPackages = "nvcc", "crt", "nvvm", "nvptxcompiler", "thrust", "nvtx", "cudart", "curand", "curand_dev", "cublas", "cublas_dev", "cusolver", "cusolver_dev", "cusparse", "cusparse_dev", "nvjitlink", "nvrtc_dev" | ForEach-Object { "${_}_${version}" }
           $process = Start-Process -FilePath $installer -ArgumentList (@("-s") + $subPackages) -Wait -PassThru
           if ($process.ExitCode -ne 0) {
             throw "CUDA installer failed with exit code $($process.ExitCode)"
@@ -253,6 +253,7 @@ jobs:
               cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/cublasLt64_*.dll" install/bin
               cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/cusolver64_*.dll" install/bin
               cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/cusparse64_*.dll" install/bin
+              cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/nvJitLink_*.dll" install/bin
           }
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue install/include,install/lib,install/share
 

@@ -27,7 +27,8 @@ if(EXISTS "${_cunls_cmake}")
     $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
     $<$<COMPILE_LANGUAGE:CXX>:/bigobj>
     $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>
-    $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8,/bigobj,/Zc:__cplusplus>)
+    $<$<COMPILE_LANGUAGE:CXX>:/Zc:preprocessor>
+    $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8,/bigobj,/Zc:__cplusplus,/Zc:preprocessor>)
   add_compile_definitions(NOMINMAX _USE_MATH_DEFINES)
 else()
   set(CUNLS_WARNING_OPTIONS
