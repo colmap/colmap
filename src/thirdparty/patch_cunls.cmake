@@ -23,6 +23,7 @@ if(EXISTS "${_cunls_cmake}")
   $<$<COMPILE_LANGUAGE:CXX>:-Wextra>
   $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall,-Wextra>)]])
         set(_replacement [[if(MSVC)
+  set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
   set(CUNLS_WARNING_OPTIONS
     $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
     $<$<COMPILE_LANGUAGE:CXX>:/bigobj>

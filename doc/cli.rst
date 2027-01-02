@@ -481,9 +481,7 @@ available as ``colmap [command]``:
   models with all COLMAP camera models, variable and constant
   ``sensor_from_rig`` extrinsics, camera parameter bounds, camera position
   priors, and all COLMAP robust loss functions (``TRIVIAL``, ``SOFT_L1``,
-  ``CAUCHY``, ``HUBER``, ``GEMAN_MCCLURE``). The solver works in single
-  precision in a centered and scaled coordinate system. COLMAP checks the
-  objective in double precision before applying an update.
+  ``CAUCHY``, ``HUBER``, ``GEMAN_MCCLURE``).
 
 - ``database_cleaner``: Clean specific or all database tables.
 

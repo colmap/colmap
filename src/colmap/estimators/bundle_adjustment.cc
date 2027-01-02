@@ -320,22 +320,19 @@ bool BundleAdjustmentCameraBoundsOptions::Check() const {
 }
 
 bool IsBundleAdjustmentBackendAvailable(const BundleAdjustmentBackend backend) {
-  switch (backend) {
-    case BundleAdjustmentBackend::CERES:
-      return true;
-    case BundleAdjustmentBackend::CASPAR:
-#ifdef CASPAR_ENABLED
-      return true;
-#else
-      return false;
-#endif
-    case BundleAdjustmentBackend::CUNLS:
-#ifdef COLMAP_CUNLS_ENABLED
-      return true;
-#else
-      return false;
-#endif
+  if (backend == BundleAdjustmentBackend::CERES) {
+    return true;
   }
+#ifdef CASPAR_ENABLED
+  if (backend == BundleAdjustmentBackend::CASPAR) {
+    return true;
+  }
+#endif
+#ifdef COLMAP_CUNLS_ENABLED
+  if (backend == BundleAdjustmentBackend::CUNLS) {
+    return true;
+  }
+#endif
   return false;
 }
 

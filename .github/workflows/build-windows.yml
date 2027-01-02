@@ -145,6 +145,9 @@ jobs:
           echo "CUDA_PATH=${cudaPath}" >> "${env:GITHUB_OUTPUT}"
           echo "CUDA_PATH=${cudaPath}" >> "${env:GITHUB_ENV}"
           echo "${cudaPath}/bin" >> "${env:GITHUB_PATH}"
+          if (Test-Path "${cudaPath}/bin/x64") {
+            echo "${cudaPath}/bin/x64" >> "${env:GITHUB_PATH}"
+          }
 
       - name: Setup vcpkg
         shell: pwsh
@@ -194,6 +197,7 @@ jobs:
             -DGUI_ENABLED=ON `
             -DCUDA_ENABLED=${{ matrix.config.cudaEnabled }} `
             -DCUNLS_ENABLED=${{ matrix.config.cudaEnabled }} `
+            -DCMAKE_CUDA_RUNTIME_LIBRARY=Shared `
             -DCMAKE_CUDA_ARCHITECTURES=all-major `
             -DCUDAToolkit_ROOT="${{ steps.cuda-toolkit.outputs.CUDA_PATH }}" `
             -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake" `
@@ -210,7 +214,7 @@ jobs:
           ./vcpkg/vcpkg.exe integrate install
           cd build
           $EXCLUDED_TESTS = "(feature/sift_test)|(util/opengl_utils_test)|(mvs/gpu_mat_test)|(estimators/bundle_adjustment_cunls_test)"
-          ctest -E ${EXCLUDED_TESTS} --output-on-failure
+          ctest -E ${EXCLUDED_TESTS} --timeout 300 --output-on-failure
 
       - name: Export package
         if: matrix.config.exportPackage
@@ -247,13 +251,14 @@ jobs:
               throw "Missing Qt SVG image format plugin (imageformats/qsvg.dll); SVG icons would not render."
           }
           if ($${{ matrix.config.cudaEnabled }}) {
-              cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/cudart64_*.dll" install/bin
-              cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/curand64_*.dll" install/bin
-              cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/cublas64_*.dll" install/bin
-              cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/cublasLt64_*.dll" install/bin
-              cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/cusolver64_*.dll" install/bin
-              cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/cusparse64_*.dll" install/bin
-              cp "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin/nvJitLink_*.dll" install/bin
+              $cudaBin = "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}/bin"
+              foreach ($pattern in @("cudart64_*.dll", "curand64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll", "cusolver64_*.dll", "cusparse64_*.dll", "nvJitLink_*.dll")) {
+                  $found = Get-ChildItem -Path $cudaBin -Recurse -Filter $pattern -File
+                  if (-not $found) {
+                      throw "Missing CUDA runtime DLL matching $pattern under $cudaBin"
+                  }
+                  Copy-Item $found.FullName install/bin
+              }
           }
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue install/include,install/lib,install/share
 
