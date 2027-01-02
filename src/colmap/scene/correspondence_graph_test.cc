@@ -50,6 +50,30 @@ TEST(CorrespondenceGraph, Print) {
 
 class CorrespondenceGraphFinalizeTest : public testing::TestWithParam<bool> {};
 
+TEST_P(CorrespondenceGraphFinalizeTest, DuplicatesAfterOtherPairs) {
+  CorrespondenceGraph graph;
+  for (image_t image_id = 0; image_id < 3; ++image_id) {
+    graph.AddImage(image_id, 3);
+  }
+  TwoViewGeometry first_pair;
+  first_pair.inlier_matches = {{0, 0}, {1, 1}};
+  graph.AddTwoViewGeometry(0, 1, first_pair);
+  TwoViewGeometry second_pair;
+  second_pair.inlier_matches = {{0, 0}, {0, 1}, {0, 0}, {1, 2}, {0, 2}, {0, 1}};
+  graph.AddTwoViewGeometry(0, 2, second_pair);
+  if (GetParam()) {
+    graph.Finalize();
+  }
+  EXPECT_EQ(graph.NumCorrespondencesForImage(0), 6);
+  EXPECT_EQ(graph.NumCorrespondencesForImage(1), 2);
+  EXPECT_EQ(graph.NumCorrespondencesForImage(2), 4);
+  EXPECT_EQ(graph.NumMatchesBetweenImages(0, 1), 2);
+  EXPECT_EQ(graph.NumMatchesBetweenImages(0, 2), 4);
+  FeatureMatches matches;
+  graph.ExtractMatchesBetweenImages(0, 2, matches);
+  EXPECT_EQ(matches, (FeatureMatches{{0, 0}, {0, 1}, {0, 2}, {1, 2}}));
+}
+
 TEST_P(CorrespondenceGraphFinalizeTest, TwoView) {
   const bool finalize = GetParam();
   CorrespondenceGraph correspondence_graph;
