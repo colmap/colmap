@@ -2,6 +2,7 @@
 
 #include "colmap/estimators/bundle_adjustment.h"
 
+#include "colmap/estimators/bundle_adjustment_arael.h"
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 
@@ -109,7 +110,8 @@ void BindBundleAdjuster(py::module& m) {
   auto PyBundleAdjustmentBackend =
       py::enum_<BundleAdjustmentBackend>(m, "BundleAdjustmentBackend")
           .value("CERES", BundleAdjustmentBackend::CERES)
-          .value("CASPAR", BundleAdjustmentBackend::CASPAR);
+          .value("CASPAR", BundleAdjustmentBackend::CASPAR)
+          .value("ARAEL", BundleAdjustmentBackend::ARAEL);
   AddStringToEnumConstructor(PyBundleAdjustmentBackend);
 
   auto PyCameraParamBoundsMode =
@@ -318,6 +320,205 @@ void BindBundleAdjuster(py::module& m) {
                          "Which GPU to use for solving the problem.");
   MakeDataclass(PyCasparBundleAdjustmentOptions);
 
+  // arael-specific bundle adjustment options
+  auto PyAraelBundleAdjustmentPreset =
+      py::enum_<AraelBundleAdjustmentPreset>(m, "AraelBundleAdjustmentPreset")
+          .value("DEFAULTS", AraelBundleAdjustmentPreset::DEFAULTS)
+          .value("CONSERVATIVE", AraelBundleAdjustmentPreset::CONSERVATIVE)
+          .value("WELL_CONDITIONED",
+                 AraelBundleAdjustmentPreset::WELL_CONDITIONED)
+          .value("ILL_CONDITIONED",
+                 AraelBundleAdjustmentPreset::ILL_CONDITIONED);
+  AddStringToEnumConstructor(PyAraelBundleAdjustmentPreset);
+
+  auto PyAraelDriver = py::enum_<AraelDriver>(m, "AraelDriver")
+                           .value("PRESET", AraelDriver::PRESET)
+                           .value("NIELSEN", AraelDriver::NIELSEN);
+  AddStringToEnumConstructor(PyAraelDriver);
+
+  auto PyAraelSchurPolicy = py::enum_<AraelSchurPolicy>(m, "AraelSchurPolicy")
+                                .value("AUTO", AraelSchurPolicy::AUTO)
+                                .value("FORCE", AraelSchurPolicy::FORCE)
+                                .value("NEVER", AraelSchurPolicy::NEVER);
+  AddStringToEnumConstructor(PyAraelSchurPolicy);
+
+  auto PyAraelSchurGrouping =
+      py::enum_<AraelSchurGrouping>(m, "AraelSchurGrouping")
+          .value("OFF", AraelSchurGrouping::OFF)
+          .value("AUTO", AraelSchurGrouping::AUTO);
+  AddStringToEnumConstructor(PyAraelSchurGrouping);
+
+  auto PyAraelSchurSolve =
+      py::enum_<AraelSchurSolve>(m, "AraelSchurSolve")
+          .value("FACTORIZE", AraelSchurSolve::FACTORIZE)
+          .value("ITERATIVE", AraelSchurSolve::ITERATIVE)
+          .value("ITERATIVE_IMPLICIT", AraelSchurSolve::ITERATIVE_IMPLICIT)
+          .value("AUTO", AraelSchurSolve::AUTO);
+  AddStringToEnumConstructor(PyAraelSchurSolve);
+
+  auto PyAraelOrdering =
+      py::enum_<AraelOrdering>(m, "AraelOrdering")
+          .value("AUTO", AraelOrdering::AUTO)
+          .value("AMD", AraelOrdering::AMD)
+          .value("MARGINALIZE_FIRST", AraelOrdering::MARGINALIZE_FIRST)
+          .value("NATURAL", AraelOrdering::NATURAL)
+          .value("NESTED_DISSECTION", AraelOrdering::NESTED_DISSECTION);
+  AddStringToEnumConstructor(PyAraelOrdering);
+
+  auto PyAraelGpu = py::enum_<AraelGpu>(m, "AraelGpu")
+                        .value("NONE", AraelGpu::NONE)
+                        .value("AUTO", AraelGpu::AUTO)
+                        .value("CUDA", AraelGpu::CUDA)
+                        .value("HIP", AraelGpu::HIP)
+                        .value("METAL", AraelGpu::METAL);
+  AddStringToEnumConstructor(PyAraelGpu);
+
+  auto PyAraelPrecision = py::enum_<AraelPrecision>(m, "AraelPrecision")
+                              .value("AUTO", AraelPrecision::AUTO)
+                              .value("F64", AraelPrecision::F64)
+                              .value("F32", AraelPrecision::F32);
+  AddStringToEnumConstructor(PyAraelPrecision);
+
+  using AraelBAOpts = AraelBundleAdjustmentOptions;
+  auto PyAraelBundleAdjustmentOptions =
+      py::classh<AraelBAOpts>(m, "AraelBundleAdjustmentOptions")
+          .def(py::init<>())
+          .def_readwrite("preset",
+                         &AraelBAOpts::preset,
+                         "The damping and stopping defaults.")
+          .def_readwrite("driver",
+                         &AraelBAOpts::driver,
+                         "The damping schedule: Nielsen's, or the preset's "
+                         "own (PRESET).")
+          .def_readwrite("initial_lambda",
+                         &AraelBAOpts::initial_lambda,
+                         "Initial damping; a non-positive value selects the "
+                         "default.")
+          .def_readwrite("lambda_floor",
+                         &AraelBAOpts::lambda_floor,
+                         "Minimum damping; a non-positive value selects the "
+                         "default.")
+          .def_readwrite("min_diagonal",
+                         &AraelBAOpts::min_diagonal,
+                         "Minimum damping scale of a parameter; a "
+                         "non-positive value disables it.")
+          .def_readwrite("max_num_iterations",
+                         &AraelBAOpts::max_num_iterations,
+                         "Maximum number of LM iterations; 0 only evaluates "
+                         "the cost.")
+          .def_readwrite("rel_precision",
+                         &AraelBAOpts::rel_precision,
+                         "An accepted step that improves the cost by less "
+                         "than this fraction is small.")
+          .def_readwrite("patience",
+                         &AraelBAOpts::patience,
+                         "Number of consecutive small steps that end the "
+                         "solve; a non-positive value keeps the preset's.")
+          .def_readwrite("num_threads",
+                         &AraelBAOpts::num_threads,
+                         "Number of threads; -1 and 0 use every core.")
+          .def_readwrite("schur_policy",
+                         &AraelBAOpts::schur_policy,
+                         "Whether each step eliminates the points first; "
+                         "AUTO lets arael decide.")
+          .def_readwrite("schur_grouping",
+                         &AraelBAOpts::schur_grouping,
+                         "Whether arael may combine a pose and its private "
+                         "camera parameters in one block of the reduced "
+                         "system.")
+          .def_readwrite("schur_solve",
+                         &AraelBAOpts::schur_solve,
+                         "How the reduced camera system is solved: by a "
+                         "factorization, or iteratively by conjugate "
+                         "gradients on the assembled or the implicit "
+                         "system. AUTO takes ITERATIVE from an image count "
+                         "on.")
+          .def_readwrite("min_num_images_iterative_cpu",
+                         &AraelBAOpts::min_num_images_iterative_cpu,
+                         "Number of images from which schur_solve AUTO uses "
+                         "conjugate gradients on the host.")
+          .def_readwrite("min_num_images_iterative_gpu",
+                         &AraelBAOpts::min_num_images_iterative_gpu,
+                         "Number of images from which schur_solve AUTO uses "
+                         "conjugate gradients on a GPU.")
+          .def_readwrite("cg_tol",
+                         &AraelBAOpts::cg_tol,
+                         "Conjugate gradients stop when the preconditioned "
+                         "squared residual falls to this fraction of its "
+                         "initial value.")
+          .def_readwrite("max_cg_iterations",
+                         &AraelBAOpts::max_cg_iterations,
+                         "Maximum number of conjugate gradient iterations.")
+          .def_readwrite("ordering",
+                         &AraelBAOpts::ordering,
+                         "The elimination order of the factorized system.")
+          .def_readwrite("precision",
+                         &AraelBAOpts::precision,
+                         "F64, or F32, which stores and solves the normal "
+                         "equations in f32 (see is_arael_f32_available). "
+                         "AUTO is normally F32 on a GPU and F64 on the "
+                         "host.")
+          .def_readwrite("mixed_precision",
+                         &AraelBAOpts::mixed_precision,
+                         "Factorize the reduced system in f32 and refine "
+                         "each step against it in the precision of the "
+                         "solve.")
+          .def_readwrite("gpu",
+                         &AraelBAOpts::gpu,
+                         "The GPU to solve on: NONE (the host), AUTO (the "
+                         "machine's preferred one), or a runtime by name.")
+          .def_readwrite("gpu_index",
+                         &AraelBAOpts::gpu_index,
+                         "The GPU of the runtime; -1 selects the preferred "
+                         "GPU with AUTO and GPU 0 with a runtime by name.")
+          .def_readwrite("gpu_assembly",
+                         &AraelBAOpts::gpu_assembly,
+                         "Whether the GPU also assembles the normal "
+                         "equations.")
+          .def("check", &AraelBAOpts::Check);
+  MakeDataclass(PyAraelBundleAdjustmentOptions);
+
+  using AraelBASummary = AraelBundleAdjustmentSummary;
+  auto PyAraelBundleAdjustmentSummary =
+      py::classh<AraelBASummary, BASummary>(m, "AraelBundleAdjustmentSummary")
+          .def(py::init<>())
+          .def_readwrite("precision", &AraelBASummary::precision, "F64 or F32.")
+          .def_readwrite("num_effective_parameters",
+                         &AraelBASummary::num_effective_parameters)
+          .def_readwrite("num_iterations", &AraelBASummary::num_iterations)
+          .def_readwrite("num_accepted_iterations",
+                         &AraelBASummary::num_accepted_iterations)
+          .def_readwrite("num_factorization_failures",
+                         &AraelBASummary::num_factorization_failures,
+                         "Iterations whose damped system did not factorize.")
+          .def_readwrite("num_rejected_steps",
+                         &AraelBASummary::num_rejected_steps,
+                         "Iterations whose step raised the cost.")
+          .def_readwrite("initial_cost", &AraelBASummary::initial_cost)
+          .def_readwrite("final_cost", &AraelBASummary::final_cost)
+          .def_readwrite("termination_reason",
+                         &AraelBASummary::termination_reason)
+          .def_readwrite("linear_solver",
+                         &AraelBASummary::linear_solver,
+                         "The linear solver used, in words.")
+          .def_readwrite("gpu",
+                         &AraelBASummary::gpu,
+                         "What ran on the GPU; empty without one.")
+          .def_readwrite("time",
+                         &AraelBASummary::time,
+                         "Wall time of arael's solve in seconds, without "
+                         "building the model and writing the result back.");
+  MakeDataclass(PyAraelBundleAdjustmentSummary);
+
+  m.def("is_arael_available",
+        &IsAraelAvailable,
+        "Whether COLMAP is built with the arael backend.");
+
+  m.def("is_arael_f32_available",
+        &IsAraelF32Available,
+        "Whether the build has arael's single-precision model, which "
+        "AraelBundleAdjustmentOptions.precision F32 needs.");
+
   // Solver-agnostic pose-prior options for bundle adjustment
   using BAPosePriorOpts = BundleAdjustmentPosePriorOptions;
   auto PyBundleAdjustmentPosePriorOptions =
@@ -436,6 +637,9 @@ void BindBundleAdjuster(py::module& m) {
           .def_readwrite("caspar",
                          &BAOpts::caspar,
                          "Caspar-specific bundle adjustment options.")
+          .def_readwrite("arael",
+                         &BAOpts::arael,
+                         "arael-specific bundle adjustment options.")
           .def("check", &BAOpts::Check);
   MakeDataclass(PyBundleAdjustmentOptions);
 

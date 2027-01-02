@@ -2,10 +2,12 @@
 
 #include "colmap/estimators/bundle_adjustment.h"
 
+#include "colmap/estimators/bundle_adjustment_arael.h"
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 #include "colmap/sensor/models.h"
 #include "colmap/util/hash_containers.h"
+#include "colmap/util/misc.h"
 
 namespace colmap {
 
@@ -243,7 +245,8 @@ const BundleAdjustmentConfig& BundleAdjuster::Config() const { return config_; }
 
 BundleAdjustmentBackendOptions::BundleAdjustmentBackendOptions()
     : ceres(std::make_shared<CeresBundleAdjustmentOptions>()),
-      caspar(std::make_shared<CasparBundleAdjustmentOptions>()) {}
+      caspar(std::make_shared<CasparBundleAdjustmentOptions>()),
+      arael(std::make_shared<AraelBundleAdjustmentOptions>()) {}
 
 BundleAdjustmentBackendOptions::BundleAdjustmentBackendOptions(
     const BundleAdjustmentBackendOptions& other) {
@@ -253,6 +256,7 @@ BundleAdjustmentBackendOptions::BundleAdjustmentBackendOptions(
   if (other.caspar) {
     caspar = std::make_shared<CasparBundleAdjustmentOptions>(*other.caspar);
   }
+  arael = CloneSharedPtr(other.arael);
 }
 
 BundleAdjustmentBackendOptions& BundleAdjustmentBackendOptions::operator=(
@@ -270,6 +274,7 @@ BundleAdjustmentBackendOptions& BundleAdjustmentBackendOptions::operator=(
   } else {
     caspar.reset();
   }
+  arael = CloneSharedPtr(other.arael);
   return *this;
 }
 
@@ -313,7 +318,11 @@ bool BundleAdjustmentOptions::Check() const {
   CHECK_OPTION(!pose_prior.use_position ||
                backend != BundleAdjustmentBackend::CASPAR);
   CHECK_OPTION(camera_bounds.mode != CameraParamBoundsMode::ON ||
-               backend != BundleAdjustmentBackend::CASPAR);
+               backend == BundleAdjustmentBackend::CERES);
+  if (backend == BundleAdjustmentBackend::ARAEL) {
+    CHECK_OPTION(THROW_CHECK_NOTNULL(arael)->Check());
+  }
+  // The other backends read the loss functions from the Ceres options.
   return THROW_CHECK_NOTNULL(ceres)->Check();
 }
 
@@ -328,6 +337,9 @@ std::unique_ptr<BundleAdjuster> CreateDefaultBundleAdjuster(
           options, config, reconstruction, priors);
     case BundleAdjustmentBackend::CASPAR:
       return CreateDefaultCasparBundleAdjuster(options, config, reconstruction);
+    case BundleAdjustmentBackend::ARAEL:
+      return CreateDefaultAraelBundleAdjuster(
+          options, config, reconstruction, priors);
   }
   LOG(FATAL_THROW) << "Unknown bundle adjustment backend: "
                    << static_cast<int>(options.backend);

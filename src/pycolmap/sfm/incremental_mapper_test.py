@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
+import copy
 from pathlib import Path
 
 import pytest
@@ -195,6 +196,25 @@ def test_incremental_pipeline_options_ba_global_backend_readwrite() -> None:
     assert options.ba_global_backend == pycolmap.BundleAdjustmentBackend.CERES
     options.ba_global_backend = pycolmap.BundleAdjustmentBackend.CASPAR
     assert options.ba_global_backend == pycolmap.BundleAdjustmentBackend.CASPAR
+
+
+def test_incremental_pipeline_options_arael() -> None:
+    options = pycolmap.IncrementalPipelineOptions()
+    options.ba_local_backend = pycolmap.BundleAdjustmentBackend.ARAEL
+    options.ba_global_backend = pycolmap.BundleAdjustmentBackend.ARAEL
+    options.ba_arael.gpu = pycolmap.AraelGpu.CUDA
+    global_options = options.get_global_bundle_adjustment()
+    assert global_options.arael.gpu == pycolmap.AraelGpu.CUDA
+    # Without arael there is no GPU that could assemble the local problems.
+    local_options = options.get_local_bundle_adjustment()
+    assert local_options.arael.gpu == (
+        pycolmap.AraelGpu.CUDA
+        if pycolmap.is_arael_available()
+        else pycolmap.AraelGpu.NONE
+    )
+    copied = copy.deepcopy(options)
+    copied.ba_arael.gpu = pycolmap.AraelGpu.NONE
+    assert options.ba_arael.gpu == pycolmap.AraelGpu.CUDA
 
 
 @pytest.mark.parametrize("dense_cpu_threshold", [50, 0])

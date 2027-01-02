@@ -39,6 +39,7 @@ jobs:
             guiEnabled: true,
             cudaEnabled: false,
             casparEnabled: false,
+            araelEnabled: false,
             e2eTests: false,
             checkCodeFormat: false,
             coverageEnabled: false,
@@ -52,6 +53,7 @@ jobs:
             guiEnabled: true,
             cudaEnabled: false,
             casparEnabled: false,
+            araelEnabled: true,
             e2eTests: false,
             checkCodeFormat: true,
             coverageEnabled: true,
@@ -65,6 +67,7 @@ jobs:
             guiEnabled: true,
             cudaEnabled: false,
             casparEnabled: false,
+            araelEnabled: false,
             e2eTests: true,
             checkCodeFormat: true,
             coverageEnabled: false,
@@ -78,6 +81,7 @@ jobs:
             guiEnabled: false,
             cudaEnabled: true,
             casparEnabled: true,
+            araelEnabled: false,
             e2eTests: false,
             checkCodeFormat: false,
             coverageEnabled: false,
@@ -91,6 +95,7 @@ jobs:
             guiEnabled: false,
             cudaEnabled: false,
             casparEnabled: false,
+            araelEnabled: false,
             e2eTests: false,
             checkCodeFormat: false,
             coverageEnabled: false,
@@ -104,6 +109,7 @@ jobs:
             guiEnabled: false,
             cudaEnabled: false,
             casparEnabled: false,
+            araelEnabled: false,
             e2eTests: false,
             checkCodeFormat: false,
             coverageEnabled: false,
@@ -141,7 +147,7 @@ jobs:
         with:
           mode: restore
           path: ${{ env.COMPILER_CACHE_DIR }}
-          key-suffix: ${{ matrix.config.os }}-${{ matrix.config.cmakeBuildType }}-qt_${{ matrix.config.qtVersion }}-gui_${{ matrix.config.guiEnabled }}-cuda_${{ matrix.config.cudaEnabled }}-asan_${{ matrix.config.asanEnabled }}-coverage_${{ matrix.config.coverageEnabled }}-caspar_${{ matrix.config.casparEnabled }}
+          key-suffix: ${{ matrix.config.os }}-${{ matrix.config.cmakeBuildType }}-qt_${{ matrix.config.qtVersion }}-gui_${{ matrix.config.guiEnabled }}-cuda_${{ matrix.config.cudaEnabled }}-asan_${{ matrix.config.asanEnabled }}-coverage_${{ matrix.config.coverageEnabled }}-caspar_${{ matrix.config.casparEnabled }}-arael_${{ matrix.config.araelEnabled }}
 
       - name: Install compiler cache
         run: |
@@ -278,6 +284,8 @@ jobs:
             -DWERROR_ENABLED=ON \
             -DCUDA_ENABLED=${{ matrix.config.cudaEnabled }} \
             -DCASPAR_ENABLED=${{ matrix.config.casparEnabled }} \
+            -DARAEL_ENABLED=${{ matrix.config.araelEnabled }} \
+            -DARAEL_GPU=cpu \
             -DGUI_ENABLED=${{ matrix.config.guiEnabled }} \
             -DASAN_ENABLED=${{ matrix.config.asanEnabled }} \
             -DCOVERAGE_ENABLED=${{ matrix.config.coverageEnabled }} \
@@ -318,6 +326,18 @@ jobs:
           sleep 3
           cd build
           ctest -E "$ctestExclusions" --output-on-failure
+
+      - name: Check arael model
+        if: matrix.config.araelEnabled
+        run: |
+          set -x
+          cargo install cargo-arael --version 0.11.2 --locked
+          cd src/colmap/estimators/arael
+          export CARGO_TARGET_DIR=${{ github.workspace }}/build/arael-model
+          # The generated interface matches the model.
+          cargo arael check
+          # The model can be assembled on a GPU.
+          cargo test --features f32 --test device_form
 
       - name: Run E2E tests
         if: matrix.config.e2eTests

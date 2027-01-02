@@ -2,6 +2,7 @@
 
 #include "colmap/sfm/global_mapper.h"
 
+#include "colmap/estimators/bundle_adjustment_arael.h"
 #include "colmap/scene/database_cache.h"
 #include "colmap/scene/database_sqlite.h"
 #include "colmap/scene/reconstruction_matchers.h"
@@ -210,6 +211,18 @@ TEST(GlobalMapperOptions, RefineSensorFromRigPropagatesToSubOptions) {
   EXPECT_FALSE(options.RotationAveraging().refine_sensor_from_rig);
   EXPECT_FALSE(options.GlobalPositioning().refine_sensor_from_rig);
   EXPECT_FALSE(options.BundleAdjustment().refine_sensor_from_rig);
+}
+
+// Every thread count of COLMAP is one for arael: 0 and -1 are every core.
+TEST(GlobalMapperOptions, AraelTakesEveryThreadCount) {
+  GlobalMapperOptions options;
+  options.bundle_adjustment.backend = BundleAdjustmentBackend::ARAEL;
+  for (const int num_threads : {-1, 0, 1}) {
+    SCOPED_TRACE(num_threads);
+    options.num_threads = num_threads;
+    EXPECT_TRUE(options.BundleAdjustment().Check());
+    EXPECT_EQ(options.BundleAdjustment().arael->num_threads, num_threads);
+  }
 }
 
 TEST(GlobalMapperOptions, RetriangulationSyncsCameraBoundsWhenEnabled) {

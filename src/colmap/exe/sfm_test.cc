@@ -2,6 +2,7 @@
 
 #include "colmap/exe/sfm.h"
 
+#include "colmap/estimators/bundle_adjustment_arael.h"
 #include "colmap/scene/database.h"
 #include "colmap/scene/reconstruction_matchers.h"
 #include "colmap/scene/synthetic.h"
@@ -128,6 +129,55 @@ TEST(PointTriangulator, DoesNotOverwriteInputWhenCancelledAfterClearingPoints) {
   EXPECT_TRUE(ExistsFile(partial_output_path / "cameras.bin"));
   EXPECT_TRUE(ExistsFile(partial_output_path / "images.bin"));
   EXPECT_TRUE(ExistsFile(partial_output_path / "points3D.bin"));
+}
+
+// Bounds that arael does not support show only with the reconstruction. They
+// are an error of the command and not an abort.
+TEST(BundleAdjuster, ReportsUnsupportedCameraBoundsOfArael) {
+  if (!IsAraelAvailable()) {
+    GTEST_SKIP() << "COLMAP is built without the arael backend";
+  }
+  Reconstruction reconstruction;
+  SyntheticDatasetOptions synthetic_options;
+  synthetic_options.num_rigs = 1;
+  synthetic_options.num_cameras_per_rig = 1;
+  synthetic_options.num_frames_per_rig = 3;
+  synthetic_options.num_points3D = 50;
+  synthetic_options.camera_model_id = EUCMCameraModel::model_id;
+  synthetic_options.camera_params =
+      CameraModelInitializeParams(EUCMCameraModel::model_id,
+                                  /*focal_length=*/1000,
+                                  synthetic_options.camera_width,
+                                  synthetic_options.camera_height);
+  SynthesizeDataset(synthetic_options, &reconstruction);
+  const auto test_path = CreateTestDir();
+  const auto input_path = test_path / "input";
+  CreateDirIfNotExists(input_path);
+  reconstruction.Write(input_path);
+
+  for (const auto& [bounds, exit_code] :
+       {std::pair("AUTO", EXIT_FAILURE), std::pair("OFF", EXIT_SUCCESS)}) {
+    SCOPED_TRACE(bounds);
+    const auto output_path = test_path / bounds;
+    CreateDirIfNotExists(output_path);
+    std::vector<std::string> args = {"bundle_adjuster",
+                                     "--input_path",
+                                     input_path.string(),
+                                     "--output_path",
+                                     output_path.string(),
+                                     "--BundleAdjustment.backend",
+                                     "ARAEL",
+                                     "--BundleAdjustment.bound_camera_params",
+                                     bounds};
+    std::vector<char*> argv;
+    for (std::string& arg : args) {
+      argv.push_back(arg.data());
+    }
+    EXPECT_EQ(RunBundleAdjuster(static_cast<int>(argv.size()), argv.data()),
+              exit_code);
+    EXPECT_EQ(std::filesystem::is_empty(output_path),
+              exit_code == EXIT_FAILURE);
+  }
 }
 
 TEST(IncrementalMapper, WritesInterruptedReconstruction) {

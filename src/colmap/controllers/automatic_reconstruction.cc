@@ -10,6 +10,7 @@
 #include "colmap/controllers/option_manager.h"
 #include "colmap/controllers/single_view_calibration.h"
 #include "colmap/controllers/undistorters.h"
+#include "colmap/estimators/bundle_adjustment_arael.h"
 #include "colmap/estimators/view_graph_calibration.h"
 #include "colmap/feature/aliked.h"
 #include "colmap/feature/flexglue.h"
@@ -183,6 +184,18 @@ AutomaticReconstructionController::AutomaticReconstructionController(
   option_manager_.mapper->ba_global_backend = options_.ba_backend;
   if (option_manager_.bundle_adjustment->ceres) {
     option_manager_.bundle_adjustment->ceres->use_gpu = options_.use_gpu;
+  }
+  if (options_.ba_backend == BundleAdjustmentBackend::ARAEL) {
+    option_manager_.global_mapper->mapper.bundle_adjustment.backend =
+        options_.ba_backend;
+    // Shared by all mappers. A solve runs on one GPU, the first of the list.
+    AraelBundleAdjustmentOptions& arael_options =
+        *option_manager_.bundle_adjustment->arael;
+    arael_options.gpu = options_.use_gpu ? AraelGpu::AUTO : AraelGpu::NONE;
+    const std::vector<int> gpu_indices = CSVToVector<int>(options_.gpu_index);
+    if (!gpu_indices.empty()) {
+      arael_options.gpu_index = gpu_indices.front();
+    }
   }
 
   option_manager_.feature_extraction->gpu_index = options_.gpu_index;

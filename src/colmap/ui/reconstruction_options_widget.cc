@@ -5,6 +5,7 @@
 #include "colmap/controllers/global_pipeline.h"
 #include "colmap/controllers/hierarchical_pipeline.h"
 #include "colmap/controllers/incremental_pipeline.h"
+#include "colmap/estimators/bundle_adjustment_arael.h"
 
 namespace colmap {
 namespace {
@@ -143,42 +144,8 @@ class IncrementalMapperBundleAdjustmentOptionsWidget : public OptionsWidget {
                     1e-6,
                     6);
 
-#ifdef CASPAR_ENABLED
-    {
-      auto* backend_combo = new QComboBox(this);
-      backend_combo->addItem("CERES");
-      backend_combo->addItem("CASPAR");
-      backend_combo->setCurrentIndex(
-          static_cast<int>(options->mapper->ba_local_backend));
-      connect(backend_combo,
-              QOverload<int>::of(&QComboBox::currentIndexChanged),
-              [options](int idx) {
-                options->mapper->ba_local_backend =
-                    static_cast<BundleAdjustmentBackend>(idx);
-              });
-      AddWidgetRow("local_backend", backend_combo);
-    }
-#endif
-
-    AddSpacer();
-
-#ifdef CASPAR_ENABLED
-    AddSection("Global Bundle Adjustment Backend");
-    {
-      auto* backend_combo = new QComboBox(this);
-      backend_combo->addItem("CERES");
-      backend_combo->addItem("CASPAR");
-      backend_combo->setCurrentIndex(
-          static_cast<int>(options->mapper->ba_global_backend));
-      connect(backend_combo,
-              QOverload<int>::of(&QComboBox::currentIndexChanged),
-              [options](int idx) {
-                options->mapper->ba_global_backend =
-                    static_cast<BundleAdjustmentBackend>(idx);
-              });
-      AddWidgetRow("global_backend", backend_combo);
-    }
-#endif
+    QComboBox* local_backend_combo = AddOptionBundleAdjustmentBackend(
+        &options->mapper->ba_local_backend, "local_backend");
 
     AddSpacer();
 
@@ -198,6 +165,16 @@ class IncrementalMapperBundleAdjustmentOptionsWidget : public OptionsWidget {
                     1,
                     1e-6,
                     6);
+    QComboBox* global_backend_combo = AddOptionBundleAdjustmentBackend(
+        &options->mapper->ba_global_backend, "global_backend");
+    if (IsAraelAvailable()) {
+      // Local bundle adjustment uses these options as well.
+      AraelBundleAdjustmentOptions* arael = options->mapper->ba_arael.get();
+      AddOptionAraelGpu(arael);
+      ShowOptionsWithBackend(BundleAdjustmentBackend::ARAEL,
+                             {local_backend_combo, global_backend_combo},
+                             {&arael->gpu, &arael->gpu_index});
+    }
   }
 };
 
@@ -400,6 +377,15 @@ class GlobalMapperBundleAdjustmentOptionsWidget : public OptionsWidget {
     AddOptionBool(
         &options->global_mapper->mapper.ba_skip_joint_optimization_stage,
         "skip_joint_optimization_stage");
+    QComboBox* backend_combo =
+        AddOptionBundleAdjustmentBackend(&bundle_adjustment.backend, "backend");
+    if (IsAraelAvailable()) {
+      AraelBundleAdjustmentOptions* arael = bundle_adjustment.arael.get();
+      AddOptionAraelGpu(arael);
+      ShowOptionsWithBackend(BundleAdjustmentBackend::ARAEL,
+                             {backend_combo},
+                             {&arael->gpu, &arael->gpu_index});
+    }
 
     if (bundle_adjustment.ceres) {
       AddSpacer();

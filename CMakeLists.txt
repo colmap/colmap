@@ -45,6 +45,9 @@ option(ALL_SOURCE_TARGET "Whether to create a target for all source files (for V
 # Experimental
 option(CASPAR_ENABLED "Whether to enable CASPAR-accelerated bundle adjustment" OFF)
 option(CASPAR_USE_DOUBLE "Use double precision in Caspar solver" OFF)
+option(ARAEL_ENABLED "Whether to enable the arael bundle adjustment backend (requires a Rust toolchain)" OFF)
+option(ARAEL_F32 "Whether the arael backend includes its single-precision model" ON)
+set(ARAEL_GPU "auto" CACHE STRING "GPU runtimes of the arael backend: auto (metal on macOS, cuda and hip elsewhere), none, or a list of cuda, hip, metal, cpu")
 
 # Disables default features, as we specify each required feature manually below.
 list(APPEND VCPKG_MANIFEST_FEATURES "core")
@@ -480,6 +483,9 @@ endif()
 if(CASPAR_ENABLED AND CUDA_ENABLED)
     list(APPEND COLMAP_EXPORT_LIBS caspar_lib_core)
 endif()
+if(ARAEL_ENABLED)
+    list(APPEND COLMAP_EXPORT_LIBS colmap_arael)
+endif()
 
 # Add unified interface library target to export.
 add_library(colmap INTERFACE)
@@ -524,7 +530,9 @@ install(
 install(
     DIRECTORY src/colmap
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-    FILES_MATCHING PATTERN "*.h")
+    FILES_MATCHING PATTERN "*.h"
+    PATTERN "estimators/arael" EXCLUDE
+    PATTERN "bundle_adjustment_arael_internal.h" EXCLUDE)
 install(
     DIRECTORY src/thirdparty
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/colmap

@@ -9,6 +9,7 @@
 #include "colmap/controllers/image_reader.h"
 #include "colmap/controllers/incremental_pipeline.h"
 #include "colmap/controllers/pairing.h"
+#include "colmap/estimators/bundle_adjustment_arael.h"
 #include "colmap/sensor/models.h"
 #ifdef CASPAR_ENABLED
 #include "colmap/estimators/bundle_adjustment_caspar.h"
@@ -83,6 +84,7 @@ OptionManager::OptionManager(bool add_project_options)
   bundle_adjustment = std::make_shared<BundleAdjustmentOptions>();
   mapper = std::make_shared<IncrementalPipelineOptions>();
   global_mapper = std::make_shared<GlobalPipelineOptions>();
+  ShareAraelOptions();
   hierarchical_mapper = std::make_shared<HierarchicalPipelineOptions>();
   gravity_refiner = std::make_shared<GravityRefinerOptions>();
   reconstruction_clusterer =
@@ -775,12 +777,111 @@ void OptionManager::AddBundleAdjustmentOptions() {
   AddDefaultOption("BundleAdjustmentCaspar.gpu_index",
                    &bundle_adjustment->caspar->gpu_index);
 #endif  // CASPAR_ENABLED
+
+  AddBundleAdjustmentAraelOptions();
+}
+
+void OptionManager::AddBundleAdjustmentAraelOptions() {
+  if (!IsAraelAvailable() ||
+      !RegisterOptionGroupOnce("bundle_adjustment_arael")) {
+    return;
+  }
+
+  if (!bundle_adjustment->arael) {
+    // The mappers can still share the options that were set.
+    if (mapper->ba_arael == global_mapper->mapper.bundle_adjustment.arael) {
+      bundle_adjustment->arael = mapper->ba_arael;
+    }
+    if (!bundle_adjustment->arael) {
+      bundle_adjustment->arael =
+          std::make_shared<AraelBundleAdjustmentOptions>();
+    }
+    ShareAraelOptions();
+  }
+
+  AddDefaultEnumOption("BundleAdjustmentArael.preset",
+                       &bundle_adjustment->arael->preset,
+                       AraelBundleAdjustmentPresetToString,
+                       AraelBundleAdjustmentPresetFromString,
+                       EnumHelpText(AraelBundleAdjustmentPresetStrings()));
+  AddDefaultEnumOption("BundleAdjustmentArael.driver",
+                       &bundle_adjustment->arael->driver,
+                       AraelDriverToString,
+                       AraelDriverFromString,
+                       EnumHelpText(AraelDriverStrings()));
+  AddDefaultOption("BundleAdjustmentArael.initial_lambda",
+                   &bundle_adjustment->arael->initial_lambda);
+  AddDefaultOption("BundleAdjustmentArael.lambda_floor",
+                   &bundle_adjustment->arael->lambda_floor);
+  AddDefaultOption("BundleAdjustmentArael.min_diagonal",
+                   &bundle_adjustment->arael->min_diagonal);
+  AddDefaultOption("BundleAdjustmentArael.max_num_iterations",
+                   &bundle_adjustment->arael->max_num_iterations);
+  AddDefaultOption("BundleAdjustmentArael.rel_precision",
+                   &bundle_adjustment->arael->rel_precision);
+  AddDefaultOption("BundleAdjustmentArael.patience",
+                   &bundle_adjustment->arael->patience);
+  AddDefaultOption("BundleAdjustmentArael.num_threads",
+                   &bundle_adjustment->arael->num_threads);
+  AddDefaultEnumOption("BundleAdjustmentArael.schur_policy",
+                       &bundle_adjustment->arael->schur_policy,
+                       AraelSchurPolicyToString,
+                       AraelSchurPolicyFromString,
+                       EnumHelpText(AraelSchurPolicyStrings()));
+  AddDefaultEnumOption("BundleAdjustmentArael.schur_grouping",
+                       &bundle_adjustment->arael->schur_grouping,
+                       AraelSchurGroupingToString,
+                       AraelSchurGroupingFromString,
+                       EnumHelpText(AraelSchurGroupingStrings()));
+  AddDefaultEnumOption("BundleAdjustmentArael.schur_solve",
+                       &bundle_adjustment->arael->schur_solve,
+                       AraelSchurSolveToString,
+                       AraelSchurSolveFromString,
+                       EnumHelpText(AraelSchurSolveStrings()));
+  AddDefaultOption("BundleAdjustmentArael.min_num_images_iterative_cpu",
+                   &bundle_adjustment->arael->min_num_images_iterative_cpu);
+  AddDefaultOption("BundleAdjustmentArael.min_num_images_iterative_gpu",
+                   &bundle_adjustment->arael->min_num_images_iterative_gpu);
+  AddDefaultOption("BundleAdjustmentArael.cg_tol",
+                   &bundle_adjustment->arael->cg_tol);
+  AddDefaultOption("BundleAdjustmentArael.max_cg_iterations",
+                   &bundle_adjustment->arael->max_cg_iterations);
+  AddDefaultEnumOption("BundleAdjustmentArael.ordering",
+                       &bundle_adjustment->arael->ordering,
+                       AraelOrderingToString,
+                       AraelOrderingFromString,
+                       EnumHelpText(AraelOrderingStrings()));
+  AddDefaultEnumOption("BundleAdjustmentArael.precision",
+                       &bundle_adjustment->arael->precision,
+                       AraelPrecisionToString,
+                       AraelPrecisionFromString,
+                       EnumHelpText(AraelPrecisionStrings()));
+  AddDefaultOption("BundleAdjustmentArael.mixed_precision",
+                   &bundle_adjustment->arael->mixed_precision);
+  AddDefaultEnumOption("BundleAdjustmentArael.gpu",
+                       &bundle_adjustment->arael->gpu,
+                       AraelGpuToString,
+                       AraelGpuFromString,
+                       EnumHelpText(AraelGpuStrings([](const AraelGpu gpu) {
+                         return gpu != AraelGpu::CPU;  // For the tests only.
+                       })));
+  AddDefaultOption("BundleAdjustmentArael.gpu_index",
+                   &bundle_adjustment->arael->gpu_index);
+  AddDefaultOption("BundleAdjustmentArael.gpu_assembly",
+                   &bundle_adjustment->arael->gpu_assembly);
+}
+
+void OptionManager::ShareAraelOptions() {
+  mapper->ba_arael = bundle_adjustment->arael;
+  global_mapper->mapper.bundle_adjustment.arael = bundle_adjustment->arael;
 }
 
 void OptionManager::AddMapperOptions() {
   if (!RegisterOptionGroupOnce("mapper")) {
     return;
   }
+
+  AddBundleAdjustmentAraelOptions();
 
   AddDefaultOption("Mapper.min_num_matches", &mapper->min_num_matches);
   AddDefaultOption("Mapper.ignore_watermarks", &mapper->ignore_watermarks);
@@ -950,6 +1051,8 @@ void OptionManager::AddGlobalMapperOptions() {
   if (!RegisterOptionGroupOnce("global_mapper")) {
     return;
   }
+
+  AddBundleAdjustmentAraelOptions();
 
   // Global mapper options.
   AddDefaultOption("GlobalMapper.image_list_path",
@@ -1412,9 +1515,17 @@ void OptionManager::ResetOptions(const bool reset_paths) {
   *spatial_pairing = SpatialPairingOptions();
   *transitive_pairing = TransitivePairingOptions();
   *imported_pairing = ImportedPairingOptions();
+  // The arael options are reset in place: the widgets of the GUI point to them.
+  const std::shared_ptr<AraelBundleAdjustmentOptions> arael =
+      bundle_adjustment->arael;
   *bundle_adjustment = BundleAdjustmentOptions();
+  if (arael) {
+    *arael = AraelBundleAdjustmentOptions();
+    bundle_adjustment->arael = arael;
+  }
   *mapper = IncrementalPipelineOptions();
   *global_mapper = GlobalPipelineOptions();
+  ShareAraelOptions();
   *hierarchical_mapper = HierarchicalPipelineOptions();
   *gravity_refiner = GravityRefinerOptions();
   *reconstruction_clusterer = ReconstructionClusteringOptions();

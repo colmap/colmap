@@ -2,6 +2,7 @@
 
 #include "colmap/estimators/bundle_adjustment.h"
 
+#include "colmap/estimators/bundle_adjustment_arael.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 #include "colmap/geometry/rigid3_matchers.h"
 #include "colmap/scene/reconstruction_matchers.h"
@@ -65,6 +66,9 @@ std::vector<BundleAdjustmentBackend> BundleAdjustmentBackends() {
 #ifdef CASPAR_ENABLED
   backends.push_back(BundleAdjustmentBackend::CASPAR);
 #endif
+  if (IsAraelAvailable()) {
+    backends.push_back(BundleAdjustmentBackend::ARAEL);
+  }
   return backends;
 }
 
@@ -79,6 +83,7 @@ TEST(BundleAdjustmentOptions, Copy) {
   options.camera_bounds.max_focal_length_ratio = 5.0;
   options.camera_bounds.max_extra_param = 0.5;
   options.ceres->solver_options.max_num_iterations = 42;
+  options.arael->max_num_iterations = 43;
 
   BundleAdjustmentOptions copy = options;
 
@@ -92,9 +97,11 @@ TEST(BundleAdjustmentOptions, Copy) {
   EXPECT_EQ(copy.camera_bounds.max_focal_length_ratio, 5.0);
   EXPECT_EQ(copy.camera_bounds.max_extra_param, 0.5);
   EXPECT_EQ(copy.ceres->solver_options.max_num_iterations, 42);
+  EXPECT_EQ(copy.arael->max_num_iterations, 43);
 
   // Verify deep copy of shared_ptr (different pointer instances)
   EXPECT_NE(options.ceres.get(), copy.ceres.get());
+  EXPECT_NE(options.arael.get(), copy.arael.get());
 }
 
 TEST(BundleAdjustmentOptions, PriorCheck) {
@@ -122,6 +129,18 @@ TEST(BundleAdjustmentOptions, PriorCheck) {
 
   options.ceres->prior_position_loss_scale = 0.0;
   EXPECT_FALSE(options.Check());
+}
+
+TEST(BundleAdjustmentOptions, AraelCheck) {
+  BundleAdjustmentOptions options;
+  options.arael->max_num_iterations = -1;
+  EXPECT_TRUE(options.Check());
+  options.backend = BundleAdjustmentBackend::ARAEL;
+  EXPECT_FALSE(options.Check());
+  options.arael->max_num_iterations = 0;
+  EXPECT_TRUE(options.Check());
+  options.arael = nullptr;
+  EXPECT_THROW(options.Check(), std::invalid_argument);
 }
 
 TEST(BundleAdjustmentSummary, IsSolutionUsable) {
@@ -893,13 +912,16 @@ TEST(BundleAdjustmentOptions, BoundsCheck) {
   EXPECT_FALSE(ShouldBoundCameraParams(CameraParamBoundsMode::ON,
                                        EquirectangularCameraModel::model_id));
 
-  options.backend = BundleAdjustmentBackend::CASPAR;
-  options.camera_bounds.mode = CameraParamBoundsMode::OFF;
-  EXPECT_TRUE(options.Check());
-  options.camera_bounds.mode = CameraParamBoundsMode::AUTO;
-  EXPECT_TRUE(options.Check());
-  options.camera_bounds.mode = CameraParamBoundsMode::ON;
-  EXPECT_FALSE(options.Check());
+  for (const BundleAdjustmentBackend backend :
+       {BundleAdjustmentBackend::CASPAR, BundleAdjustmentBackend::ARAEL}) {
+    options.backend = backend;
+    options.camera_bounds.mode = CameraParamBoundsMode::OFF;
+    EXPECT_TRUE(options.Check());
+    options.camera_bounds.mode = CameraParamBoundsMode::AUTO;
+    EXPECT_TRUE(options.Check());
+    options.camera_bounds.mode = CameraParamBoundsMode::ON;
+    EXPECT_FALSE(options.Check());
+  }
   options.camera_bounds.mode = CameraParamBoundsMode::OFF;
   options.backend = BundleAdjustmentBackend::CERES;
 

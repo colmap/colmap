@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "colmap/estimators/bundle_adjustment_arael.h"
 #include "colmap/math/math.h"
 #include "colmap/scene/camera.h"
 #include "colmap/scene/reconstruction_manager.h"
@@ -21,8 +22,27 @@ namespace colmap {
 
 class Timer;
 
+struct IncrementalPipelineBackendOptions {
+  // The arael options of local and global bundle adjustment, with arael's GPU:
+  // ba_use_gpu and ba_gpu_index do not apply to it. Local bundle adjustment
+  // stays on the host if the GPU cannot assemble the model
+  // (AraelGpuCanAssemble). The iteration limits and the thread count of
+  // IncrementalPipelineOptions override theirs.
+  std::shared_ptr<AraelBundleAdjustmentOptions> ba_arael;
+
+  IncrementalPipelineBackendOptions();
+  IncrementalPipelineBackendOptions(
+      const IncrementalPipelineBackendOptions& other);
+  IncrementalPipelineBackendOptions& operator=(
+      const IncrementalPipelineBackendOptions& other);
+  IncrementalPipelineBackendOptions(IncrementalPipelineBackendOptions&& other) =
+      default;
+  IncrementalPipelineBackendOptions& operator=(
+      IncrementalPipelineBackendOptions&& other) = default;
+};
+
 // NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding)
-struct IncrementalPipelineOptions {
+struct IncrementalPipelineOptions : public IncrementalPipelineBackendOptions {
   // The minimum number of matches for inlier matches to be considered.
   int min_num_matches = 15;
 

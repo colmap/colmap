@@ -3,6 +3,7 @@
 #include "colmap/sfm/incremental_mapper.h"
 
 #include "colmap/estimators/bundle_adjustment.h"
+#include "colmap/estimators/bundle_adjustment_arael.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 #include "colmap/estimators/generalized_pose.h"
 #include "colmap/estimators/pose.h"
@@ -1091,6 +1092,12 @@ bool IncrementalMapper::AdjustGlobalBundle(
     custom_ba_options.ceres->solver_options.parameter_tolerance /= 10;
     custom_ba_options.ceres->solver_options.max_num_iterations *= 2;
     custom_ba_options.ceres->solver_options.max_linear_solver_iterations = 200;
+  }
+  if (is_small_reconstruction &&
+      custom_ba_options.backend == BundleAdjustmentBackend::ARAEL) {
+    THROW_CHECK_NOTNULL(custom_ba_options.arael);
+    custom_ba_options.arael->rel_precision /= 10;
+    custom_ba_options.arael->max_num_iterations *= 2;
   }
 
   // Avoid degeneracies in bundle adjustment.

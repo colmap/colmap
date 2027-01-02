@@ -2,6 +2,7 @@
 
 #include "colmap/controllers/incremental_pipeline.h"
 
+#include "colmap/estimators/bundle_adjustment_arael.h"
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/bundle_adjustment_ceres.h"
 #include "colmap/geometry/rigid3_matchers.h"
@@ -940,12 +941,159 @@ TEST(IncrementalPipelineOptions, EffBaMaxNumIterations) {
   options.ba_global_backend = BundleAdjustmentBackend::CASPAR;
   EXPECT_EQ(options.EffBaLocalMaxNumIterations(), caspar_default);
   EXPECT_EQ(options.EffBaGlobalMaxNumIterations(), caspar_default);
+  options.ba_local_backend = BundleAdjustmentBackend::ARAEL;
+  options.ba_global_backend = BundleAdjustmentBackend::ARAEL;
+  options.ba_arael->max_num_iterations = 77;
+  EXPECT_EQ(options.EffBaLocalMaxNumIterations(), 77);
+  EXPECT_EQ(options.EffBaGlobalMaxNumIterations(), 77);
 
   // Explicit values win regardless of backend.
   options.ba_local_max_num_iterations = 7;
   options.ba_global_max_num_iterations = 13;
   EXPECT_EQ(options.EffBaLocalMaxNumIterations(), 7);
   EXPECT_EQ(options.EffBaGlobalMaxNumIterations(), 13);
+}
+
+// Local and global bundle adjustment take ba_arael's options, but for the
+// thread count. Local bundle adjustment leaves a GPU that cannot assemble the
+// model.
+TEST(IncrementalPipelineOptions, PropagatesAraelOptions) {
+  IncrementalPipelineOptions options;
+  options.ba_local_backend = BundleAdjustmentBackend::ARAEL;
+  options.ba_global_backend = BundleAdjustmentBackend::ARAEL;
+  options.num_threads = 3;
+  options.ba_arael->num_threads = 1;
+  options.ba_arael->schur_solve = AraelSchurSolve::ITERATIVE;
+  options.ba_arael->gpu = AraelGpu::CUDA;
+  options.ba_arael->max_num_iterations = 77;
+  EXPECT_EQ(options.Check(), IsAraelAvailable());
+
+  const BundleAdjustmentOptions global = options.GlobalBundleAdjustment();
+  EXPECT_NE(global.arael.get(), options.ba_arael.get());
+  EXPECT_EQ(global.arael->num_threads, 3);
+  EXPECT_EQ(global.arael->schur_solve, AraelSchurSolve::ITERATIVE);
+  EXPECT_EQ(global.arael->gpu, AraelGpu::CUDA);
+  EXPECT_EQ(global.arael->max_num_iterations, 77);
+
+  const BundleAdjustmentOptions local = options.LocalBundleAdjustment();
+  EXPECT_EQ(local.arael->num_threads, 3);
+  EXPECT_EQ(local.arael->schur_solve, AraelSchurSolve::ITERATIVE);
+  EXPECT_EQ(local.arael->gpu,
+            IsAraelAvailable() ? AraelGpu::CUDA : AraelGpu::NONE);
+  EXPECT_EQ(local.arael->max_num_iterations, 77);
+
+  // Explicitly set iteration bounds win.
+  options.ba_local_max_num_iterations = 25;
+  options.ba_global_max_num_iterations = 50;
+  EXPECT_EQ(options.LocalBundleAdjustment().arael->max_num_iterations, 25);
+  EXPECT_EQ(options.GlobalBundleAdjustment().arael->max_num_iterations, 50);
+
+  // The local bundle adjustment may have no iterations.
+  options.ba_local_max_num_iterations = 0;
+  EXPECT_EQ(options.Check(), IsAraelAvailable());
+  EXPECT_EQ(options.LocalBundleAdjustment().arael->max_num_iterations, 0);
+  EXPECT_TRUE(options.LocalBundleAdjustment().arael->Check());
+
+  // Metal cannot assemble the f64 model.
+  options.ba_arael->gpu = AraelGpu::METAL;
+  options.ba_arael->precision = AraelPrecision::F64;
+  EXPECT_EQ(options.LocalBundleAdjustment().arael->gpu, AraelGpu::NONE);
+  EXPECT_EQ(options.GlobalBundleAdjustment().arael->gpu, AraelGpu::METAL);
+}
+
+// Only what a selected arael backend uses is checked: not the options of a
+// pipeline on Ceres, nor an iteration limit that the pipeline's own replaces.
+TEST(IncrementalPipelineOptions, ChecksAraelOptionsInUse) {
+  IncrementalPipelineOptions options;
+  options.ba_arael->max_num_iterations = -1;
+  EXPECT_TRUE(options.Check());
+
+  options.ba_local_backend = BundleAdjustmentBackend::ARAEL;
+  EXPECT_FALSE(options.Check());
+  options.ba_local_max_num_iterations = 20;
+  EXPECT_EQ(options.Check(), IsAraelAvailable());
+
+  options.ba_global_backend = BundleAdjustmentBackend::ARAEL;
+  EXPECT_FALSE(options.Check());
+  options.ba_global_max_num_iterations = 50;
+  EXPECT_EQ(options.Check(), IsAraelAvailable());
+}
+
+// Every thread count of COLMAP is one for arael: 0 and -1 are every core.
+TEST(IncrementalPipelineOptions, AraelTakesEveryThreadCount) {
+  IncrementalPipelineOptions options;
+  options.ba_local_backend = BundleAdjustmentBackend::ARAEL;
+  options.ba_global_backend = BundleAdjustmentBackend::ARAEL;
+  for (const int num_threads : {-1, 0, 1}) {
+    SCOPED_TRACE(num_threads);
+    options.num_threads = num_threads;
+    EXPECT_EQ(options.Check(), IsAraelAvailable());
+    EXPECT_TRUE(options.LocalBundleAdjustment().Check());
+    EXPECT_TRUE(options.GlobalBundleAdjustment().Check());
+  }
+}
+
+TEST(IncrementalPipelineOptions, MissingAraelOptions) {
+  IncrementalPipelineOptions options;
+  options.ba_arael.reset();
+  EXPECT_TRUE(options.Check());
+  options.ba_local_backend = BundleAdjustmentBackend::ARAEL;
+  options.ba_global_backend = BundleAdjustmentBackend::ARAEL;
+  EXPECT_THROW(options.LocalBundleAdjustment(), std::invalid_argument);
+  EXPECT_THROW(options.GlobalBundleAdjustment(), std::invalid_argument);
+  EXPECT_THROW(options.EffBaLocalMaxNumIterations(), std::invalid_argument);
+  EXPECT_THROW(options.EffBaGlobalMaxNumIterations(), std::invalid_argument);
+}
+
+TEST(IncrementalPipelineOptions, CopiesHaveTheirOwnAraelOptions) {
+  IncrementalPipelineOptions options;
+  options.ba_arael->max_num_iterations = 7;
+  IncrementalPipelineOptions copy(options);
+  IncrementalPipelineOptions assigned;
+  assigned = options;
+  options.ba_arael->max_num_iterations = 8;
+  EXPECT_EQ(copy.ba_arael->max_num_iterations, 7);
+  EXPECT_EQ(assigned.ba_arael->max_num_iterations, 7);
+}
+
+TEST(IncrementalPipelineOptions, AraelBackendNeedsItsBuildOption) {
+  IncrementalPipelineOptions options;
+  options.ba_global_backend = BundleAdjustmentBackend::ARAEL;
+  EXPECT_EQ(options.Check(), IsAraelAvailable());
+}
+
+// Both backends of the pipeline on arael.
+TEST(IncrementalPipeline, AraelBackend) {
+  if (!IsAraelAvailable()) {
+    GTEST_SKIP() << "COLMAP is built without the arael backend";
+  }
+  auto database = Database::Open(CreateTestDir() / "database.db");
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 2;
+  synthetic_dataset_options.num_cameras_per_rig = 2;
+  synthetic_dataset_options.num_frames_per_rig = 7;
+  synthetic_dataset_options.num_points3D = 100;
+  SynthesizeDataset(
+      synthetic_dataset_options, &gt_reconstruction, database.get());
+  SyntheticNoiseOptions synthetic_noise_options;
+  synthetic_noise_options.point2D_stddev = 0.5;
+  SynthesizeNoise(synthetic_noise_options, &gt_reconstruction, database.get());
+
+  auto options = std::make_shared<IncrementalPipelineOptions>();
+  options->ba_local_backend = BundleAdjustmentBackend::ARAEL;
+  options->ba_global_backend = BundleAdjustmentBackend::ARAEL;
+  auto reconstruction_manager = std::make_shared<ReconstructionManager>();
+  IncrementalPipeline mapper(options, database, reconstruction_manager);
+  mapper.Run();
+
+  ASSERT_EQ(reconstruction_manager->Size(), 1);
+  EXPECT_THAT(gt_reconstruction,
+              ReconstructionNear(*reconstruction_manager->Get(0),
+                                 /*max_rotation_error_deg=*/1e-1,
+                                 /*max_proj_center_error=*/1e-1,
+                                 /*max_scale_error=*/std::nullopt,
+                                 /*num_obs_tolerance=*/0.02));
 }
 
 }  // namespace

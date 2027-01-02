@@ -704,6 +704,52 @@ The following describes practical ways to reduce bundle adjustment runtime.
      ``refine_focal_length`` and ``refine_extra_params`` to be equal. The
      ``global_mapper`` does not expose a Caspar backend selector.
 
+- **Use the arael bundle adjustment backend**
+
+  Build with ``-DARAEL_ENABLED=ON`` (see :ref:`installation <arael-backend>`) to
+  enable the experimental `arael <https://crates.io/crates/arael>`__ backend. It
+  solves on the CPU or on an NVIDIA, AMD or Apple GPU and supports all camera
+  models, rigs, position priors and the loss functions of the Ceres backend.
+  Ceres remains the default. To select arael:
+
+  - Standalone ``bundle_adjuster``: ``--BundleAdjustment.backend ARAEL``.
+  - Incremental ``mapper``: ``--Mapper.ba_local_backend ARAEL`` and/or
+    ``--Mapper.ba_global_backend ARAEL``.
+  - ``global_mapper``: ``--GlobalMapper.ba_backend ARAEL``.
+  - ``automatic_reconstructor``: ``--Mapper.ba_backend arael``.
+
+  .. Attention:: arael does not support bounds on camera parameters. It rejects
+     ``bound_camera_params`` set to ``ON``. With the default ``AUTO`` it rejects
+     ``EUCM`` cameras with variable intrinsics, which COLMAP bounds: keep their
+     intrinsics fixed, or set ``--BundleAdjustment.bound_camera_params``,
+     ``--Mapper.ba_bound_camera_params`` or
+     ``--GlobalMapper.ba_bound_camera_params`` to ``OFF`` to refine them without
+     bounds.
+
+  The first three use the CPU by default. Add ``--BundleAdjustmentArael.gpu AUTO``
+  to use a GPU if available, for example::
+
+      colmap mapper \
+          --database_path database.db \
+          --image_path images \
+          --output_path sparse \
+          --Mapper.ba_local_backend ARAEL \
+          --Mapper.ba_global_backend ARAEL \
+          --BundleAdjustmentArael.gpu AUTO
+
+  ``--BundleAdjustmentArael.gpu_index`` selects one of several GPUs;
+  ``--Mapper.ba_gpu_index`` does not apply to arael. If the GPU runs out of
+  memory on a large problem, ``--BundleAdjustmentArael.schur_solve ITERATIVE`` and
+  ``--BundleAdjustmentArael.gpu_assembly 0`` reduce what it holds.
+
+  Automatic precision normally uses f64 on the CPU and f32 on a GPU. Use
+  ``--BundleAdjustmentArael.precision F64`` to request double precision. The other
+  ``--BundleAdjustmentArael.*`` options tune the solver, among them its damping,
+  its stopping rule and its elimination order; see ``colmap mapper -h``.
+
+  ``automatic_reconstructor`` does not take the ``--BundleAdjustmentArael.*``
+  options. It uses a GPU if available, unless ``--use_gpu 0`` is set.
+
 - **Additional practical tips**
 
   - Improve initial conditions by tuning observation-filtering parameters so BA

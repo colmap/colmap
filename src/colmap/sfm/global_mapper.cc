@@ -2,6 +2,7 @@
 
 #include "colmap/sfm/global_mapper.h"
 
+#include "colmap/estimators/bundle_adjustment_arael.h"
 #include "colmap/estimators/bundle_adjustment_caspar.h"
 #include "colmap/estimators/rotation_averaging.h"
 #include "colmap/estimators/rotation_averaging_ceres.h"
@@ -96,6 +97,9 @@ BundleAdjustmentOptions GlobalMapperOptions::BundleAdjustment() const {
   }
   if (opts.caspar) {
     opts.caspar->gpu_index = ba_gpu_index;
+  }
+  if (opts.arael) {
+    opts.arael->num_threads = num_threads;
   }
   return opts;
 }

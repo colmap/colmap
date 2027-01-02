@@ -132,10 +132,10 @@ Point triangulation, image registration, and bundle adjustment write their
 usable partial results before exiting. Stereo fusion writes non-empty partial
 results to a sibling path containing ``.partial`` so that an existing completed
 result is not overwritten. Interrupted image undistortion can be restarted by
-rerunning the same command. Ceres optimizations stop between iterations. The
-Caspar bundle-adjustment backend can only stop after its current solver
-invocation. The global mapper does not support graceful shutdown because its
-intermediate reconstructions cannot currently be resumed.
+rerunning the same command. Ceres and arael optimizations stop between
+iterations. The Caspar bundle-adjustment backend can only stop after its current
+solver invocation. The global mapper does not support graceful shutdown because
+its intermediate reconstructions cannot currently be resumed.
 
 The equivalent pycolmap functions automatically handle ``SIGINT`` (Ctrl-C) by
 performing a graceful shutdown and raising ``KeyboardInterrupt``. For other
@@ -463,9 +463,10 @@ available as ``colmap [command]``:
   pose), the output model is aligned into the prior frame, so run
   ``model_aligner`` afterwards if another target coordinate frame is needed;
   otherwise, a warning is logged and the priors are ignored.
-  The solver backend is selected via ``--BundleAdjustment.backend`` (``CERES``
-  or ``CASPAR``). Caspar [caspar]_ is an experimental GPU-accelerated backend;
-  see :doc:`faq` for details and limitations.
+  The solver backend is selected via ``--BundleAdjustment.backend`` (``CERES``,
+  ``CASPAR`` or ``ARAEL``). Caspar [caspar]_ is an experimental GPU-accelerated
+  backend and arael an experimental backend for the CPU and for GPUs; see
+  :doc:`faq` for details and limitations.
 
 - ``database_cleaner``: Clean specific or all database tables.
 

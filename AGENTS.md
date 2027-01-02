@@ -26,7 +26,7 @@ COLMAP is a C++17 Structure-from-Motion (SfM) and Multi-View Stereo (MVS) pipeli
 - `estimators/cost_functions/` — Ceres cost functors & manifolds (reprojection, Sampson, alignment, pose/camera prior, bounds, motion averaging)
 - `inertial/` — `ImuPreintegrator` and visual-inertial Ceres cost functions
 - `estimators/solvers/` — minimal solvers: P3P, 5-pt essential, 7/8-pt fundamental, homography, focal-length relpose (via PoseLib)
-- `estimators/` — `BundleAdjuster` (Ceres/Caspar + pose-prior via `CreateDefaultBundleAdjuster()`), absolute/relative/generalized pose, two-view geometry, triangulation, alignment, rotation averaging, global positioning, covariance
+- `estimators/` — `BundleAdjuster` (Ceres/Caspar/arael + pose-prior via `CreateDefaultBundleAdjuster()`), absolute/relative/generalized pose, two-view geometry, triangulation, alignment, rotation averaging, global positioning, covariance
 - `retrieval/` — vocabulary tree (`VisualIndex`), inverted index, vote-and-verify
 - `sfm/` — `IncrementalMapper`, `GlobalMapper`, `IncrementalTriangulator`, `ObservationManager`
 - `mvs/` — `PatchMatch` (CUDA/HIP), depth/normal maps, `StereoFusion`, meshing (Poisson, Delaunay, advancing front), simplification, texture mapping
@@ -38,7 +38,7 @@ COLMAP is a C++17 Structure-from-Motion (SfM) and Multi-View Stereo (MVS) pipeli
 
 Requires CMake >= 3.21, C++17, Ceres >= 2.0, Boost >= 1.84 (auto-fetched via `FETCH_BOOST=ON` if older), OpenMP, and Python >= 3.11 for `pycolmap`; PoseLib, FAISS, and ONNX Runtime are fetched by default (`FETCH_*`). Full dependency list is in `cmake/FindDependencies.cmake` and `vcpkg.json`.
 
-Key CMake gates (C++ `#ifdef` macros add `COLMAP_`, plus `COLMAP_GPU_ENABLED`/`COLMAP_COREML_ENABLED`; `CASPAR_ENABLED` has no prefix): `CUDA_ENABLED` / `HIP_ENABLED` (mutually exclusive), `CASPAR_ENABLED` (CUDA arch >= 75), `ONNX_ENABLED`, `GUI_ENABLED`, `MVS_ENABLED`, `CGAL_ENABLED`, `TESTS_ENABLED`, `BENCHMARK_ENABLED`, `WERROR_ENABLED`, `{ASAN,TSAN,UBSAN}_ENABLED`.
+Key CMake gates (C++ `#ifdef` macros add `COLMAP_`, plus `COLMAP_GPU_ENABLED`/`COLMAP_COREML_ENABLED`; `CASPAR_ENABLED` and `ARAEL_ENABLED` have no prefix): `CUDA_ENABLED` / `HIP_ENABLED` (mutually exclusive), `CASPAR_ENABLED` (CUDA arch >= 75), `ARAEL_ENABLED` (requires Rust), `ONNX_ENABLED`, `GUI_ENABLED`, `MVS_ENABLED`, `CGAL_ENABLED`, `TESTS_ENABLED`, `BENCHMARK_ENABLED`, `WERROR_ENABLED`, `{ASAN,TSAN,UBSAN}_ENABLED`.
 
 ```bash
 # C++ build (-DGUI_ENABLED=OFF -DCUDA_ENABLED=OFF for minimal;

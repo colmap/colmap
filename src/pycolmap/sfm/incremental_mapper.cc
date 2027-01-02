@@ -3,6 +3,7 @@
 #include "colmap/sfm/incremental_mapper.h"
 
 #include "colmap/controllers/incremental_pipeline.h"
+#include "colmap/estimators/bundle_adjustment_arael.h"
 
 #include "pycolmap/helpers.h"
 #include "pycolmap/pybind11_extension.h"
@@ -207,6 +208,14 @@ void BindIncrementalPipeline(py::module& m) {
                      &Opts::ba_global_backend,
                      "Bundle adjustment solver backend for global bundle "
                      "adjustment.")
+      .def_readwrite("ba_arael",
+                     &Opts::ba_arael,
+                     "The arael options of local and global bundle "
+                     "adjustment, with arael's GPU: ba_use_gpu and "
+                     "ba_gpu_index do not apply to it. Local bundle "
+                     "adjustment stays on the host if the GPU cannot assemble "
+                     "the model. The iteration limits and the thread count of "
+                     "the pipeline override theirs.")
       .def_readwrite("use_prior_position",
                      &Opts::use_prior_position,
                      "Whether to use priors on the camera positions.")
