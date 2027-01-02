@@ -457,12 +457,18 @@ IncrementalPipeline::Status IncrementalPipeline::InitializeReconstruction(
     IncrementalMapper& mapper,
     const IncrementalMapper::Options& mapper_options,
     Reconstruction& reconstruction) {
-  image_t image_id1 = static_cast<image_t>(options_->init_image_id1);
-  image_t image_id2 = static_cast<image_t>(options_->init_image_id2);
+  // The provided images only initialize the first model. Otherwise, all further
+  // models would be reconstructed from the same images again.
+  image_t image_id1 = kInvalidImageId;
+  image_t image_id2 = kInvalidImageId;
+  if (reconstruction_manager_->Size() <= 1) {
+    image_id1 = static_cast<image_t>(options_->init_image_id1);
+    image_id2 = static_cast<image_t>(options_->init_image_id2);
+  }
 
   // Try to find good initial pair.
   Rigid3d cam2_from_cam1;
-  if (!options_->IsInitialPairProvided()) {
+  if (image_id1 == kInvalidImageId || image_id2 == kInvalidImageId) {
     LOG(INFO) << "Finding good initial image pair";
     const bool find_init_success = mapper.FindInitialImagePair(
         mapper_options, image_id1, image_id2, cam2_from_cam1);
@@ -851,6 +857,13 @@ IncrementalPipeline::Status IncrementalPipeline::Reconstruct(
 
       default:
         LOG(FATAL_THROW) << "Unknown reconstruction status.";
+    }
+
+    // If the provided pair did not produce a first model, there are no other
+    // pairs to try. Only retry it with relaxed constraints in the outer loop.
+    if (options_->IsInitialPairProvided() &&
+        reconstruction_manager_->Size() == 0) {
+      return Status::CONTINUE;
     }
   }
 

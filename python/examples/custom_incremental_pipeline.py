@@ -98,10 +98,13 @@ def initialize_reconstruction(
 ) -> IncrementalPipelineStatus:
     """Equivalent to IncrementalPipeline.initialize_reconstruction(...)"""
     options = controller.options
-    init_pair = (options.init_image_id1, options.init_image_id2)
+    # The provided images only initialize the first model
+    init_pair = (-1, -1)
+    if controller.reconstruction_manager.size() <= 1:
+        init_pair = (options.init_image_id1, options.init_image_id2)
 
     # Try to find good initial pair
-    if not options.is_initial_pair_provided():
+    if -1 in init_pair:
         logging.info("Finding good initial image pair")
         ret = mapper.find_initial_image_pair(mapper_options, *init_pair)
         if ret is None:
@@ -409,6 +412,14 @@ def reconstruct(
                 return IncrementalPipelineStatus.STOP
         else:
             logging.fatal(f"Unknown reconstruction status: {status}")
+
+        # If the provided pair did not produce a first model, there are no other
+        # pairs to try. Only retry it with relaxed constraints in the outer loop
+        if (
+            options.is_initial_pair_provided()
+            and reconstruction_manager.size() == 0
+        ):
+            return IncrementalPipelineStatus.CONTINUE
 
     return IncrementalPipelineStatus.CONTINUE
 
